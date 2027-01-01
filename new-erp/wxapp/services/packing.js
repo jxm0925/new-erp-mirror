@@ -20,7 +20,7 @@ function action(id, payload) {
   const old = wx.getStorageSync(storageKey);
   const job = old || { operation_id: Number(id), payload: Object.assign({}, clone(payload), { client_command_id: request.createClientCommandId('packing') }) };
   if (!old) wx.setStorageSync(storageKey, job);
-  const sameActor = () => { if (actor() !== actorId) throw new Error('登录账号已变化，请重新打开当前包装作业'); };
+  const sameActor = () => { if (actor() !== actorId) throw new Error('登录账号已变化，请重新打开当前发货作业'); };
   const finish = response => { sameActor(); if (Number(response.operation_id) !== Number(id)) throw new Error('返回结果与当前发货作业不一致'); wx.removeStorageSync(storageKey); return response; };
   let posting = false;
   const operation = Promise.resolve().then(async () => {
@@ -71,10 +71,13 @@ module.exports = {
   replaceSerial: (id, lineId, payload) => request.write(`sales/shipments/${Number(id)}/serials/${Number(lineId)}/replace`, payload, { loading: false, commandPrefix: 'replace' }),
   operations: query => get(`${base}/operations`, query),
   operation: id => get(`${base}/operations/${Number(id)}`),
+  actualMaterialCandidates: (id, query) => get(`${base}/operations/${Number(id)}/actual-materials/candidates`, Object.assign({ per_page: 10 }, query)),
+  recordActualMaterial: (id, payload) => request.request({ path: `${base}/operations/${Number(id)}/actual-materials`, method: 'POST', data: payload, loading: false }),
+  revokeActualMaterial: (id, materialId) => request.request({ path: `${base}/operations/${Number(id)}/actual-materials/${Number(materialId)}`, method: 'DELETE', loading: false }),
   people: (id, query) => get(`${base}/operations/${Number(id)}/people`, query),
   materials: (id, query) => get(`${base}/operations/${Number(id)}/material-sources`, query),
   identities: (id, query) => get(`${base}/operations/${Number(id)}/material-identities`, query),
   reworkOperations: (id, lineId, query) => get(`sales/shipments/${Number(id)}/serials/${Number(lineId)}/rework-operations`, query),
-  // 试水不合格返修合格后返回发货（回成品位再到待发区，重新试水）
+  // 检验不合格返修完成后先回成品位，再到待发区重新执行当前路线。
   repairReturn: (id, lineId, payload) => request.write(`sales/shipments/${Number(id)}/serials/${Number(lineId)}/repair-return`, payload, { loading: false, commandPrefix: 'repair' }),
 };

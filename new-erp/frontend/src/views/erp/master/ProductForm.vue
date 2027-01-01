@@ -77,7 +77,7 @@
           </el-form-item>
 
           <el-form-item label="品牌">
-            <el-input v-model.trim="form.brand" clearable placeholder="选填，如：简谈" />
+            <el-input v-model.trim="form.brand" clearable :placeholder="'选填，如：' + $brand.short_name" />
           </el-form-item>
 
           <el-form-item label="规格型号">
@@ -106,8 +106,8 @@
           <div class="header-main">
             <span class="card-icon-badge"><i class="el-icon-s-operation" /></span>
             <div>
-              <h2 class="card-title">订单默认电气配置（无 BOM 时兜底）</h2>
-              <span class="card-subtitle">仅当商品对应 SKU 未配置 BOM 条件规则时生效；若 BOM 已配条件规则，以 BOM 规则为准</span>
+              <h2 class="card-title">订单默认电气配置</h2>
+              <span class="card-subtitle">SKU 没有 BOM 选配定义时，工作电压和原水泵控制可与通用属性一起使用。</span>
             </div>
           </div>
         </div>
@@ -119,6 +119,46 @@
               <el-radio-button label="required">必填</el-radio-button>
             </el-radio-group>
           </el-form-item>
+        </div>
+      </section>
+
+      <section class="form-card order-config custom-options">
+        <div class="card-header">
+          <div class="header-main">
+            <span class="card-icon-badge"><i class="el-icon-collection-tag" /></span>
+            <div>
+              <h2 class="card-title">通用下单选配属性</h2>
+              <span class="card-subtitle">无 BOM 选配定义时在销售下单页展示。若该 SKU 已配置 BOM 选配，以 BOM 选配为准。</span>
+            </div>
+          </div>
+          <el-button type="success" plain size="small" icon="el-icon-plus" :disabled="form.custom_options.length >= 20" @click="addOption">新增属性</el-button>
+        </div>
+        <div v-for="(option, index) in form.custom_options" :key="optionKeys.get(option)" class="option-editor">
+          <div class="option-bar">
+            <strong>属性 {{ index + 1 }}</strong>
+            <el-checkbox v-model="option.is_required">必填</el-checkbox>
+            <el-checkbox v-model="option.allow_custom">允许自定义输入</el-checkbox>
+            <div class="option-actions">
+              <el-button type="text" icon="el-icon-top" :disabled="!index" @click="moveOption(index, -1)">上移</el-button>
+              <el-button type="text" icon="el-icon-bottom" :disabled="index === form.custom_options.length - 1" @click="moveOption(index, 1)">下移</el-button>
+              <el-button type="text" icon="el-icon-delete" class="danger-text" @click="form.custom_options.splice(index, 1)">删除</el-button>
+            </div>
+          </div>
+          <div class="option-grid">
+            <label>属性编码<el-input v-model.trim="option.option_code" maxlength="40" size="small" placeholder="小写字母开头，如 body_color" /></label>
+            <label>属性名称<el-input v-model.trim="option.option_name" maxlength="40" size="small" placeholder="如下单颜色" /></label>
+            <label>选项值
+              <el-select v-model="option.option_values" size="small" multiple filterable allow-create default-first-option :placeholder="option.allow_custom ? '可留空，使用文本输入' : '输入后回车添加'">
+                <el-option v-for="value in option.option_values" :key="value" :label="value" :value="value" />
+              </el-select>
+            </label>
+            <label>默认值
+              <el-input v-if="option.allow_custom && !option.option_values.length" v-model.trim="option.default_value" size="small" maxlength="100" placeholder="可选" />
+              <el-select v-else v-model="option.default_value" size="small" clearable filterable :allow-create="option.allow_custom" default-first-option placeholder="不设默认值">
+                <el-option v-for="value in option.option_values" :key="value" :label="value" :value="value" />
+              </el-select>
+            </label>
+          </div>
         </div>
       </section>
 
@@ -369,6 +409,7 @@ const empty = () => ({
   description: '',
   electric_mode: 'hidden',
   need_pump_mode: 'hidden',
+  custom_options: [],
   status: 'enabled'
 })
 
@@ -382,6 +423,8 @@ export default {
       loading: false,
       reservation: null,
       form: empty(),
+      optionKeys: new WeakMap(),
+      optionSequence: 0,
       orderFields: { electric_mode: '工作电压', need_pump_mode: '原水泵控制' },
       categories: [],
       units: [],
@@ -455,11 +498,37 @@ export default {
         const { data } = await getEntity('products', this.pageRoute.params.id)
         this.units = data.unit ? [data.unit] : []
         this.form = { ...empty(), ...data }
+        this.form.custom_options.forEach(option => this.optionKeys.set(option, ++this.optionSequence))
       } catch (e) {
         this.$message.error(e.userMessage || '商品不存在')
         if (this.isPageRouteActive) this.back()
       } finally {
         this.loading = false
+      }
+    },
+    addOption() {
+      const option = { option_code: '', option_name: '', option_values: [], default_value: null, is_required: false, allow_custom: false }
+      this.optionKeys.set(option, ++this.optionSequence)
+      this.form.custom_options.push(option)
+    },
+    moveOption(index, offset) {
+      const options = this.form.custom_options
+      options.splice(index + offset, 0, options.splice(index, 1)[0])
+    },
+    optionError() {
+      const codes = new Set(['electric', 'need_pump', 'constructor', 'prototype'])
+      const names = new Set()
+      for (const [index, option] of this.form.custom_options.entries()) {
+        const prefix = `第 ${index + 1} 项属性`
+        const { option_code: code, option_name: name, option_values: values } = option
+        if (!/^[a-z][a-z0-9_]{0,39}$/.test(code)) return prefix + '编码须以小写字母开头，只能使用小写字母、数字和下划线'
+        if (codes.has(code)) return prefix + '编码重复或为系统保留编码'
+        if (!name || names.has(name)) return prefix + '名称不能为空或重复'
+        codes.add(code)
+        names.add(name)
+        if (!values.length && !option.allow_custom) return prefix + '请添加选项值或开启自定义输入'
+        if (values.some(v => !v.trim() || [...v].length > 100)) return prefix + '选项值须为 1 至 100 个字'
+        if (option.default_value && !option.allow_custom && !values.includes(option.default_value)) return prefix + '默认值须在选项中'
       }
     },
     addDimension() {
@@ -489,12 +558,17 @@ export default {
       if (this.saving) return
       this.$refs.form.validate(async ok => {
         if (!ok) return
+        const message = this.optionError()
+        if (message) return this.$message.error(message)
         if (mode === 'save' && this.matrixDimensions.some(d => !d.name)) {
           return this.$message.error('请为已填写的规格值补充维度名称')
         }
         this.saving = true
         try {
           const productPayload = { ...this.form, status: mode === 'draft' ? 'draft' : this.form.status }
+          productPayload.custom_options = this.form.custom_options.map((option, index) => ({
+            ...option, sort_order: index + 1, default_value: option.default_value || null
+          }))
           if (!this.isEdit && this.reservation) {
             productPayload.reservation_token = this.reservation.reservation_token
             productPayload.creation_session_id = this.reservation.creation_session_id
@@ -525,6 +599,72 @@ export default {
 </script>
 
 <style scoped>
+.custom-options .card-header,
+.option-bar,
+.option-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.custom-options .card-header {
+  justify-content: space-between;
+  margin-bottom: 0;
+}
+.option-editor {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #edf1f5;
+}
+.option-bar {
+  font-size: 14px;
+  color: #334155;
+}
+.option-bar .el-checkbox {
+  margin-right: 0;
+}
+.option-actions {
+  margin-left: auto;
+}
+.option-actions .el-button {
+  margin-left: 0;
+}
+.option-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 8px;
+}
+.option-grid label {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 6px;
+  font-size: 13px;
+  color: #475569;
+}
+.option-grid .el-select,
+.option-grid .el-input {
+  min-width: 0;
+  width: 100%;
+}
+.option-grid ::v-deep .el-tag {
+  max-width: calc(100% - 8px);
+}
+.option-grid ::v-deep .el-select__tags-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1180px) {
+  .option-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 780px) {
+  .option-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .product-form-page {
   min-height: calc(100vh - 84px);
   padding: 16px 20px 84px;

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Erp;
 
 use App\Services\Erp\Ai\AiVisionProbeService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\DB;
@@ -16,6 +17,10 @@ final class CrmAnalysisProvider
 {
     public const SERVICE_CODE = 'crm_analysis_ai';
     public const CATEGORY = 'ai';
+    private const RESERVED_SERVICE_CODES = [
+        'aliyun_oss', 'dingtalk', 'ai_model_access_policy', 'ai_storage_quota',
+        'attendance_ai_memory', 'brand', 'finance', 'sso',
+    ];
 
     /** @var array<int, array<string, mixed>> */
     public const PROVIDER_PRESETS = [
@@ -88,9 +93,19 @@ final class CrmAnalysisProvider
 
     private function recordByCode(string $serviceCode)
     {
-        return DB::table('erp_third_party_services')
-            ->where('category', self::CATEGORY)
-            ->where('service_code', $serviceCode);
+        return $this->aiQuery()->where('service_code', $serviceCode);
+    }
+
+    private function newServiceCode(string $providerCode): string
+    {
+        // service_code 在所有分类中全局唯一。仅分配新标识时跨分类检查占用，不读取其他服务配置。
+        $code = self::SERVICE_CODE;
+        while (in_array($code, self::RESERVED_SERVICE_CODES, true)
+            || DB::table('erp_third_party_services')->where('service_code', $code)->lockForUpdate()->value('id') !== null) {
+            $code = 'ai_'.$providerCode.'_'.strtolower(Str::random(6));
+        }
+
+        return $code;
     }
 
     public function settings(): array
@@ -201,23 +216,16 @@ final class CrmAnalysisProvider
 
         $saved = DB::transaction(function () use ($actor, $data, $providerCode, $vendorName, $base, $primaryModel, $selectedModels, $incomingAvailable): array {
             $now = now();
-            $requestedCode = trim((string) ($data['service_code'] ?? ''));
-            $isNew = $requestedCode === '';
-
-            if ($isNew) {
-                $hasLegacy = $this->recordByCode(self::SERVICE_CODE)->exists();
-                $serviceCode = $hasLegacy
-                    ? 'ai_'.$providerCode.'_'.strtolower(Str::random(6))
-                    : self::SERVICE_CODE;
+            $serviceCode = trim((string) ($data['service_code'] ?? ''));
+            if ($serviceCode === '') {
+                $serviceCode = $this->newServiceCode($providerCode);
                 $row = null;
             } else {
-                $serviceCode = $requestedCode;
+                abort_if(in_array($serviceCode, self::RESERVED_SERVICE_CODES, true), 422, '系统保留服务标识不允许作为 AI 服务修改。');
                 $row = $this->recordByCode($serviceCode)->lockForUpdate()->first();
-                if ($row) {
-                    $expectedVersion = isset($data['version']) ? (int) $data['version'] : null;
-                    if ($expectedVersion !== null && (int) $row->business_version !== $expectedVersion) {
-                        abort(409, '配置已被其他管理员更新，请刷新后重试。');
-                    }
+                abort_unless($row, 404, '指定的 AI 模型服务配置不存在，不能使用自定义标识新建。');
+                if (isset($data['version']) && (int) $row->business_version !== (int) $data['version']) {
+                    abort(409, '配置已被其他管理员更新，请刷新后重试。');
                 }
             }
 
@@ -264,7 +272,7 @@ final class CrmAnalysisProvider
                     $otherCfg = json_decode((string) $other->config_json, true) ?: [];
                     if (! empty($otherCfg['is_default'])) {
                         $otherCfg['is_default'] = false;
-                        DB::table('erp_third_party_services')
+                        $this->aiQuery()
                             ->where('id', $other->id)
                             ->update(['config_json' => json_encode($otherCfg, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
                     }
@@ -286,7 +294,7 @@ final class CrmAnalysisProvider
             $actorName = (string) ($actor->nickname ?: $actor->username ?: '系统管理员');
 
             if ($row) {
-                DB::table('erp_third_party_services')
+                $this->aiQuery()
                     ->where('id', $row->id)
                     ->update([
                         'provider_name' => $vendorName,
@@ -300,7 +308,7 @@ final class CrmAnalysisProvider
                         'updated_at' => $now,
                     ]);
             } else {
-                $id = DB::table('erp_third_party_services')->insertGetId([
+                $values = [
                     'service_code' => $serviceCode,
                     'category' => self::CATEGORY,
                     'provider_name' => $vendorName,
@@ -313,7 +321,13 @@ final class CrmAnalysisProvider
                     'updated_by_name' => $actorName,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ];
+                try {
+                    $id = DB::table('erp_third_party_services')->insertGetId($values);
+                } catch (UniqueConstraintViolationException) {
+                    // 并发占用时回滚默认项变更。密钥与标识绑定，不能在插入时单独替换标识。
+                    abort(409, '服务标识已被占用，请刷新后重试。');
+                }
             }
 
             return [
@@ -361,13 +375,13 @@ final class CrmAnalysisProvider
                 $otherCfg = json_decode((string) $other->config_json, true) ?: [];
                 if (! empty($otherCfg['is_default'])) {
                     $otherCfg['is_default'] = false;
-                    DB::table('erp_third_party_services')
+                    $this->aiQuery()
                         ->where('id', $other->id)
                         ->update(['config_json' => json_encode($otherCfg, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
                 }
             }
 
-            DB::table('erp_third_party_services')
+            $this->aiQuery()
                 ->where('id', $target->id)
                 ->update([
                     'enabled' => true,
@@ -388,7 +402,7 @@ final class CrmAnalysisProvider
             $target = $this->recordByCode($serviceCode)->lockForUpdate()->first();
             abort_unless($target, 404, '未找到指定的 AI 厂商配置。');
 
-            DB::table('erp_third_party_services')->where('id', $target->id)->delete();
+            $this->aiQuery()->where('id', $target->id)->delete();
 
             // 若删除的是默认项，顺延一个已启用项或剩余第一项为默认
             $remaining = $this->aiQuery()->orderBy('id')->lockForUpdate()->get();
@@ -402,7 +416,7 @@ final class CrmAnalysisProvider
                     if ($promote) {
                         $c = json_decode((string) $promote->config_json, true) ?: [];
                         $c['is_default'] = true;
-                        DB::table('erp_third_party_services')
+                        $this->aiQuery()
                             ->where('id', $promote->id)
                             ->update(['config_json' => json_encode($c, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
                     }

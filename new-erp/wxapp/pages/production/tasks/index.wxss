@@ -19,34 +19,6 @@
   height: 64rpx;
 }
 
-.tasks-search {
-  position: relative;
-  background: #fff;
-  display: flex;
-  align-items: center;
-  gap: 14rpx;
-  margin-bottom: 22rpx;
-  padding: 8rpx 10rpx 8rpx 26rpx;
-  border-radius: 999rpx;
-  line-height: 1;
-}
-
-.tasks-search-input {
-  flex: 1;
-  height: 58rpx;
-  font-size: 26rpx;
-}
-
-.search-placeholder {
-  color: #94a3b8;
-}
-
-.tasks-search-clear {
-  display: flex;
-  align-items: center;
-  height: 58rpx;
-}
-
 .task-btn {
   display: inline-flex;
   flex: none;
@@ -62,10 +34,6 @@
   line-height: 1.2;
   white-space: nowrap;
   box-shadow: 0 7rpx 18rpx rgba(216, 30, 6, .18);
-}
-
-.task-btn,
-.tasks-tab.on {
   color: #fff;
   background: linear-gradient(135deg, #d81e06, #ef1008);
 }
@@ -154,6 +122,9 @@
   border: 1rpx solid transparent;
   padding: 2rpx 13rpx;
   line-height: 1.42;
+}
+
+.wo-main-card .f-tag.gray {
   color: #475569;
 }
 
@@ -161,7 +132,6 @@
   color: #fff;
 }
 
-.wo-main-card .f-tag.purple,
 .wo-main-card .f-tag.amber {
   color: #b45309;
   background: #fffbeb;
@@ -339,7 +309,6 @@
 
 .sub-card,
 .sub-card .wo-mc-title-row,
-.pack-card .task-action-row,
 .review-actions {
   margin-top: 18rpx;
 }
@@ -353,11 +322,6 @@
   font-size: 26rpx;
 }
 
-.pack-card .task-title {
-  flex-wrap: nowrap;
-  font-size: 26rpx;
-}
-
 .wo-mc-head.review-head {
   flex-wrap: wrap;
 }
@@ -366,8 +330,7 @@
   flex: auto;
 }
 
-.review-head .meta,
-.pack-card .task-copy {
+.review-head .meta {
   margin-top: 0;
 }
 

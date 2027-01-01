@@ -39,25 +39,27 @@
       </div>
       <div class="balance-asset-summary">
         <span v-if="$can('inventory.amount.view')">仓内存货 <b>¥{{ money(balanceStats.warehouse_cost_amount) }}</b></span>
-        <el-button size="small" type="text" @click="filterBalanceByStatus('in_transit')">调拨在途 {{ quantityNumber(balanceStats.in_transit_transfer_count) }} 张<template v-if="$can('inventory.amount.view')"> · ¥{{ money(balanceStats.in_transit_cost_amount) }}</template></el-button>
+        <el-button size="small" type="text" class="transit-link" @click="filterBalanceByStatus('in_transit')">调拨在途 {{ quantityNumber(balanceStats.in_transit_transfer_count) }} 张<template v-if="$can('inventory.amount.view')"> · ¥{{ money(balanceStats.in_transit_cost_amount) }}</template></el-button>
         <span v-if="$can('inventory.amount.view')">资产合计 <b>¥{{ money(balanceStats.asset_cost_amount) }}</b></span>
       </div>
 
       <section class="filter-panel balance-filter">
         <label>管理范围<el-select v-model="balanceQuery.management_scope" size="small" clearable placeholder="全部" @change="changeBalanceScope"><el-option label="工厂物料" value="factory" /><el-option label="办公用品" value="office" /></el-select></label>
-        <label>物料编码/名称<el-input v-model="balanceQuery.keyword" size="small" placeholder="支持编码、名称模糊查询" /></label>
-        <label>仓库<paged-record-select v-model="balanceQuery.warehouse" entity="warehouses" :params="{ management_scope: balanceQuery.management_scope || undefined }" title="选择仓库" placeholder="全部" @change="balanceQuery.location = ''" /></label>
-        <label>库位<paged-record-select v-model="balanceQuery.location" entity="locations" :params="{ warehouse_id: balanceQuery.warehouse || undefined, management_scope: balanceQuery.management_scope || undefined }" title="选择库位" placeholder="全部" /></label>
-        <label>批次号<el-input v-model="balanceQuery.batch" size="small" placeholder="请输入批次号" /></label>
+        <label>物料编码/名称<el-input v-model="balanceQuery.keyword" size="small" placeholder="支持编码、名称模糊查询" @keyup.enter.native="searchBalances" /></label>
+        <label>仓库<paged-record-select v-model="balanceQuery.warehouse" entity="warehouses" :params="{ management_scope: balanceQuery.management_scope || undefined }" title="选择仓库" placeholder="全部" @change="changeBalanceWarehouse" /></label>
+        <label>库位<paged-record-select v-model="balanceQuery.location" entity="locations" :params="{ warehouse_id: balanceQuery.warehouse || undefined, management_scope: balanceQuery.management_scope || undefined }" title="选择库位" placeholder="全部" @change="searchBalances" /></label>
+        <label>批次号<el-input v-model="balanceQuery.batch" size="small" placeholder="请输入批次号" @keyup.enter.native="searchBalances" /></label>
         <label>库存状态<el-select v-model="balanceQuery.status" size="small" clearable placeholder="全部状态" @change="changeBalanceStatus"><el-option label="有库存" value="has_stock" /><el-option label="有异常数量" value="has_quality" /><el-option label="调拨在途" value="in_transit" /></el-select></label>
         <label>调拨接收异常<el-select v-model="balanceQuery.has_exception" size="small" clearable placeholder="全部" @change="filterTransitException"><el-option label="有接收异常" :value="1" /><el-option label="无接收异常" :value="0" /></el-select></label>
-        <el-button size="small" type="success" class="btn-green-search" @click="searchBalances">查询</el-button>
-        <el-button size="small" @click="resetBalanceQuery">重置</el-button>
+        <div class="balance-actions">
+          <el-button size="small" type="success" class="btn-green-search" @click="searchBalances">查询</el-button>
+          <el-button size="small" @click="resetBalanceQuery">重置</el-button>
+        </div>
       </section>
 
       <!-- Main Balance Table -->
       <div v-if="!showingTransit" class="balance-main-layout">
-        <div class="table-card balance-item-table">
+        <div class="table-card balance-item-table" v-loading="balanceLoading">
           <el-table
             ref="balanceTable"
             :data="filteredBalanceRows"
@@ -66,38 +68,28 @@
             highlight-current-row
             :row-class-name="balanceRowClass"
           >
-            <el-table-column label="物料编码 / 名称" min-width="148">
+            <el-table-column label="物料 / 规格型号" min-width="122">
               <template slot-scope="{ row }">
                 <el-button size="mini" type="text" class="link-btn-green item-code-link" @click.stop="openBatchDialog(row)">{{ row.item_code }}</el-button>
                 <div>{{ row.item_name }}</div>
+                <div v-if="row.spec" class="balance-sub">{{ row.spec }}</div>
               </template>
             </el-table-column>
-            <!-- 同名物料（如不同口径的管材）只能靠规格区分，必须在列表直接展示。 -->
-            <el-table-column label="规格型号 / 范围" min-width="126">
+            <el-table-column label="批次/库位" min-width="82">
               <template slot-scope="{ row }">
-                <div>{{ row.spec || '--' }}</div>
-                <div class="balance-sub">{{ scopeLabel(row.management_scope) }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="批次 / 库位" min-width="95" align="right">
-              <template slot-scope="{ row }">
+                <div>{{ scopeLabel(row.management_scope) }}</div>
                 <div>{{ row.batch_count }} 批</div>
                 <div class="balance-sub">库位余额 {{ row.balance_count }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="库存数量" min-width="105" align="right">
+            <el-table-column label="库存数量" min-width="90" align="right">
               <template slot-scope="{ row }">
-                <div class="text-green font-bold">可用 {{ row.quantity_available }}</div>
+                <div class="text-green font-bold">可用 {{ row.quantity_available }} {{ row.unit }}</div>
                 <div class="balance-sub">账面 {{ row.quantity_on_hand }}</div>
+                <div class="balance-sub">锁定/预留 {{ row.quantity_locked }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="锁定/预留" min-width="84" align="right">
-              <template slot-scope="{ row }">
-                <div>{{ row.quantity_locked }}</div>
-                <div class="balance-sub">单位 {{ row.unit }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="长度 / 面积" min-width="102" align="right">
+            <el-table-column label="长度/面积" min-width="82" align="right">
               <template slot-scope="{ row }">
                 <template v-if="row.measure">
                   <span class="measure-strong">{{ measureMain(row.measure) }}</span>
@@ -106,19 +98,19 @@
                 <span v-else class="muted-text">--</span>
               </template>
             </el-table-column>
-            <el-table-column label="异常数量" min-width="98" align="right">
+            <el-table-column label="异常数量" min-width="76" align="right">
               <template slot-scope="{ row }">
                 <div>不合格 {{ row.quantity_defective }}</div>
                 <div>待处理 {{ row.quantity_pending }}</div>
               </template>
             </el-table-column>
-            <el-table-column :label="$can('inventory.amount.view') ? '库存金额 / 最近变动' : '最近变动时间'" min-width="146" align="right">
+            <el-table-column :label="$can('inventory.amount.view') ? '金额 / 变动' : '最近变动时间'" min-width="94" align="right">
               <template slot-scope="{ row }">
                 <div v-if="$can('inventory.amount.view')">¥{{ money(row.inventory_value) }}</div>
                 <div class="balance-sub">{{ dateTime(row.last_transaction_at) }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" :width="88 + (canAdjustStock ? 36 : 0) + (canViewAlert ? 60 : 0)" fixed="right" align="center">
+            <el-table-column label="操作" :width="68 + (canAdjustStock ? 32 : 0) + (canViewAlert ? 56 : 0)" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button size="mini" type="text" class="link-btn-green" title="查看详情" @click.stop="openBatchDialog(row)">详情</el-button>
@@ -144,38 +136,36 @@
           </div>
         </div>
       </div>
-      <div v-else class="table-card">
+      <div v-else class="table-card transit-table">
         <el-table :data="transitRows" size="mini" border empty-text="暂无在途调拨">
-          <el-table-column label="调拨单号 / 类型" min-width="152">
+          <el-table-column label="调拨单号 / 类型" min-width="126">
             <template slot-scope="{ row }">
               <div>{{ row.number }}</div>
               <div class="balance-sub">{{ row.kind === 'material_physical_transfer' ? '实物调拨' : '数量调拨' }}</div>
+              <time class="balance-sub">调出 {{ dateTime(row.dispatched_at) }}</time>
             </template>
           </el-table-column>
-          <el-table-column label="物料 / 规格" min-width="156">
+          <el-table-column label="物料 / 规格 / 批次" min-width="128">
             <template slot-scope="{ row }">
               <strong>{{ row.item_code }} {{ row.item_name }}</strong>
               <div class="balance-sub">{{ row.spec }}</div>
+              <div class="balance-sub">{{ row.batch_no || '-' }}</div>
             </template>
           </el-table-column>
-          <el-table-column prop="batch_no" label="批次号" min-width="126" />
-          <el-table-column label="调出 / 目标仓库与库位" min-width="186">
+          <el-table-column label="调出 / 目标仓库与库位" min-width="146">
             <template slot-scope="{ row }">
               <div>从 {{ row.source_warehouse_name }} / {{ row.source_location_code }}</div>
               <div>到 {{ row.target_warehouse_name }} / {{ row.target_location_code }}</div>
             </template>
           </el-table-column>
-          <el-table-column :label="$can('inventory.amount.view') ? '在途数量 / 成本' : '在途数量'" min-width="122" align="right">
+          <el-table-column :label="$can('inventory.amount.view') ? '在途数量 / 成本' : '在途数量'" min-width="106" align="right">
             <template slot-scope="{ row }">
               <div>{{ quantityNumber(row.quantity) }} {{ row.unit_name }}</div>
               <div v-if="$can('inventory.amount.view')" class="balance-sub">¥{{ money(row.cost_amount) }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="调出时间" min-width="112">
-            <template slot-scope="{ row }"><time>{{ dateTime(row.dispatched_at) }}</time></template>
-          </el-table-column>
-          <el-table-column label="接收异常" min-width="126"><template slot-scope="{ row }"><span :class="{ 'orange-text': row.receipt_exception }">{{ row.receipt_exception || '无' }}</span></template></el-table-column>
-          <el-table-column v-if="$can('inventory.inbound.confirm') || $can('inventory.transfer.view')" label="操作" width="90" fixed="right"><template slot-scope="{ row }"><el-button v-if="canViewTransit(row)" size="mini" type="text" @click="viewTransit(row)">查看调拨</el-button></template></el-table-column>
+          <el-table-column label="接收异常" min-width="98"><template slot-scope="{ row }"><span :class="{ 'orange-text': row.receipt_exception }">{{ row.receipt_exception || '无' }}</span></template></el-table-column>
+          <el-table-column v-if="$can('inventory.inbound.confirm') || $can('inventory.transfer.view')" label="操作" width="80"><template slot-scope="{ row }"><el-button v-if="canViewTransit(row)" size="mini" type="text" @click="viewTransit(row)">查看调拨</el-button></template></el-table-column>
         </el-table>
         <div class="table-footer"><span>共 {{ balancePagination.total }} 条</span><el-pagination small layout="sizes, prev, pager, next" :page-sizes="[10,20,50,100]" :current-page.sync="balancePagination.page" :page-size.sync="balancePagination.per_page" :total="balancePagination.total" @current-change="loadBalances()" @size-change="handleBalanceSizeChange" /></div>
       </div>
@@ -281,10 +271,10 @@
           </div>
           <div v-else-if="alertConfig.id" class="alert-scope-grid">
             <div class="scope-row">
-              <span>最低库存　{{ alertConfig.min_stock == null ? '—' : quantityNumber(alertConfig.min_stock) }}</span>
-              <span>安全库存　{{ alertConfig.safety_stock == null ? '—' : quantityNumber(alertConfig.safety_stock) }}</span>
-              <span>最高库存　{{ alertConfig.max_stock == null ? '—' : quantityNumber(alertConfig.max_stock) }}</span>
-              <span>建议补货量　{{ alertConfig.suggested_replenishment_qty == null ? '—' : quantityNumber(alertConfig.suggested_replenishment_qty) }}</span>
+              <span>最低库存&emsp;{{ alertConfig.min_stock == null ? '—' : quantityNumber(alertConfig.min_stock) }}</span>
+              <span>安全库存&emsp;{{ alertConfig.safety_stock == null ? '—' : quantityNumber(alertConfig.safety_stock) }}</span>
+              <span>最高库存&emsp;{{ alertConfig.max_stock == null ? '—' : quantityNumber(alertConfig.max_stock) }}</span>
+              <span>建议补货量&emsp;{{ alertConfig.suggested_replenishment_qty == null ? '—' : quantityNumber(alertConfig.suggested_replenishment_qty) }}</span>
               <span>{{ alertConfig.enabled ? '已启用' : '已停用' }}</span>
             </div>
           </div>
@@ -387,7 +377,7 @@
               </div>
               <div class="meta-row">
                 <dt>在库分布</dt>
-                <dd class="tabular">{{ quantityNumber(selectedBalance.batch_count) }} 批 · {{ quantityNumber(selectedBalance.balance_count) }} 库位</dd>
+                <dd class="tabular">{{ quantityNumber(selectedBalance.batch_count) }} 批 · {{ quantityNumber(selectedBalance.balance_count) }} 条库位余额</dd>
               </div>
               <div class="meta-row">
                 <dt>计量单位</dt>
@@ -509,7 +499,7 @@
               </div>
 
               <el-table :data="distRows" size="mini" class="detail-clean-table" empty-text="当前筛选下暂无库位库存">
-                <el-table-column label="批次 / 仓库" min-width="168">
+                <el-table-column label="批次 / 仓库" min-width="136">
                   <template slot-scope="{ row }">
                     <div class="cell-primary tabular">{{ row.batch_no || '-' }}</div>
                     <div class="cell-secondary">{{ row.warehouse_name || '-' }}</div>
@@ -586,7 +576,8 @@
                   </div>
 
                   <div v-if="batch.measure" class="trace-measure-bar">
-                    <span>{{ batchProfile && batchProfile.mode === 'length' ? '批次总长度' : '批次总面积' }}：<strong class="measure-strong">{{ measureMain(batch.measure) }}</strong></span>
+                    <span>{{ batchProfile && batchProfile.mode === 'length' ? '批次总长度' : '批次可用面积' }}：<strong class="measure-strong">{{ measureMain(batch.measure) }}</strong></span>
+                    <span v-if="batch.measure.mode === 'sheet' && measureSub(batch.measure)" class="measure-sub">{{ measureSub(batch.measure) }}</span>
                     <span v-if="batch.measure.per_unit_m" class="muted-meta">{{ batch.measure.material_form === 'REMNANT' ? '余料 · ' : '' }}每{{ selectedBalance.unit || '根' }} {{ meters(batch.measure.per_unit_m) }}</span>
                     <el-button v-if="batch.measure.length_editable && $can('inventory.physical.manage')" size="mini" type="text" class="detail-action-link" @click="openLotLengthEdit(batch)">修改每根长度</el-button>
                   </div>
@@ -685,17 +676,25 @@
               </div>
 
               <el-table :data="qualityEventRows" size="mini" class="detail-clean-table" empty-text="当前物料暂无质量处理记录">
-                <el-table-column prop="event_no" label="处理单号" min-width="140" />
-                <el-table-column prop="batch_no" label="批次号" min-width="146" />
-                <el-table-column label="方式" width="88">
-                  <template slot-scope="{ row }"><span class="warn-pill">{{ qualityHandlingText(row.handling_method) }}</span></template>
-                </el-table-column>
-                <el-table-column label="数量" width="76" align="right"><template slot-scope="{ row }"><span class="tabular">{{ quantityNumber(row.issue_qty) }}</span></template></el-table-column>
-                <el-table-column label="状态" width="98"><template slot-scope="{ row }">{{ qualityStatusText(row.event_status) }}</template></el-table-column>
-                <el-table-column label="处理时间" width="144"><template slot-scope="{ row }"><span class="tabular muted-meta">{{ dateTime(row.created_at) }}</span></template></el-table-column>
-                <el-table-column label="关联单证" min-width="130" align="right">
+                <el-table-column label="处理单号 / 问题分类" min-width="140">
                   <template slot-scope="{ row }">
-                    <el-button v-if="row.business_doc_id" size="mini" type="text" class="detail-action-link" @click="viewQualityBusinessDocument(row)">{{ row.business_doc_no || '查看处理单' }}</el-button>
+                    <div>{{ row.event_no }}</div>
+                    <div class="balance-sub">{{ qualityLabel(qualityCategories, row.issue_category) }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="batch_no" label="批次号" min-width="140" />
+                <el-table-column label="方式 / 责任方" width="104">
+                  <template slot-scope="{ row }">
+                    <span class="warn-pill">{{ qualityHandlingText(row.handling_method) }}</span>
+                    <div class="balance-sub">{{ qualityLabel(qualityParties, row.responsible_party) }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="数量" width="60" align="right"><template slot-scope="{ row }"><span class="tabular">{{ quantityNumber(row.issue_qty) }}</span></template></el-table-column>
+                <el-table-column label="状态" width="78"><template slot-scope="{ row }">{{ qualityStatusText(row.event_status) }}</template></el-table-column>
+                <el-table-column label="处理时间" width="112"><template slot-scope="{ row }"><span class="tabular muted-meta">{{ dateTime(row.created_at) }}</span></template></el-table-column>
+                <el-table-column label="关联单证" min-width="152" align="right">
+                  <template slot-scope="{ row }">
+                    <el-button v-if="row.business_doc_id" size="mini" type="text" class="detail-action-link quality-document" @click="viewQualityBusinessDocument(row)">{{ row.business_doc_no || '查看处理单' }}</el-button>
                     <span v-else class="muted-meta">--</span>
                   </template>
                 </el-table-column>
@@ -722,7 +721,7 @@
               <el-alert v-if="!$can('inventory.transaction.view')" title="当前账号暂无查看库存流水的权限，请联系管理员授权“库存流水查看”后再试。" type="info" :closable="false" show-icon />
               <template v-else>
                 <el-table :data="balanceRecentTransactions" size="mini" class="detail-clean-table" empty-text="当前物料暂无库存流水">
-                  <el-table-column label="变动时间" width="146"><template slot-scope="{ row }"><span class="tabular muted-meta">{{ dateTime(row.posted_at) }}</span></template></el-table-column>
+                  <el-table-column label="变动时间" width="112"><template slot-scope="{ row }"><span class="tabular muted-meta">{{ dateTime(row.posted_at) }}</span></template></el-table-column>
                   <el-table-column label="事务类型" min-width="112">
                     <template slot-scope="{ row }"><span class="loc-pill">{{ row.transaction_type_text || (row.change_qty >= 0 ? '采购入库' : '库存变动') }}</span></template>
                   </el-table-column>
@@ -892,13 +891,18 @@
             <dt>采购订单</dt><dd>{{ qualitySource.purchase_order_no || '-' }}</dd>
             <dt>供应商</dt><dd>{{ qualitySource.supplier_name || '-' }}</dd>
           </dl>
-          <el-alert v-if="!qualitySource.receipt_no" title="当前批次没有可追溯采购入库来源；仍可冻结处理，但不能发起退供应商或换货。" type="info" :closable="false" show-icon />
+          <el-alert v-if="qualityContextReady && !qualitySource.receipt_no" title="当前批次没有可追溯的采购入库来源，无法发起退供应商或换货。" type="info" :closable="false" show-icon />
         </section>
 
         <section v-if="qualityEvents.length" class="quality-card active-quality-card">
           <h4><b>!</b> 当前处理中质量事件</h4>
           <article v-for="event in qualityEvents" :key="event.id" class="quality-event-row">
-            <div><strong>{{ event.event_no }}</strong><span>{{ qualityHandlingText(event.handling_method) }} · {{ qualityStatusText(event.event_status) }}</span><small>处理单：{{ event.business_doc_no }}　数量：{{ Number(event.issue_qty) }} {{ event.unit_name_snapshot }}</small></div>
+            <div>
+              <strong>{{ event.event_no }}</strong>
+              <span>{{ qualityHandlingText(event.handling_method) }} · {{ qualityStatusText(event.event_status) }}</span>
+              <small>问题分类：{{ qualityLabel(qualityCategories, event.issue_category) }}&emsp;责任方：{{ qualityLabel(qualityParties, event.responsible_party) }}</small>
+              <small>处理单：{{ event.business_doc_no }}&emsp;数量：{{ Number(event.issue_qty) }} {{ event.unit_name_snapshot }}</small>
+            </div>
             <div class="quality-event-actions">
               <span class="readonly-text">请在对应采购退回/换货单中继续处理</span>
             </div>
@@ -912,8 +916,8 @@
               <el-input-number v-model="qualityForm.issue_qty" class="full-control" size="small" :min="0.00000001" :max="qualityForm.serial_no ? 1 : qualityForm.current_available" :precision="4" controls-position="right" />
             </label>
             <label>问题类别 <em>*</em>
-              <el-select v-model="qualityForm.issue_category" class="full-control" size="small" placeholder="请选择问题类别">
-                <el-option label="功能故障" value="function_failure" /><el-option label="外观损伤" value="appearance_damage" /><el-option label="性能异常" value="performance_abnormal" /><el-option label="缺少配件" value="missing_parts" /><el-option label="其他" value="other" />
+              <el-select v-model="qualityForm.issue_category" class="full-control" size="small" placeholder="请选择问题类别" :disabled="!qualityContextReady">
+                <el-option v-for="row in enabledQualityCategories" :key="row.code" :value="row.code" :label="row.label" />
               </el-select>
             </label>
             <label class="span-two">问题描述 <em>*</em>
@@ -926,8 +930,8 @@
               </el-select>
             </label>
             <label>责任方 <em>*</em>
-              <el-select v-model="qualityForm.responsible_party" class="full-control" size="small" placeholder="请选择责任方">
-                <el-option label="供应商" value="supplier" /><el-option label="仓库" value="warehouse" /><el-option label="物流" value="logistics" /><el-option label="内部使用" value="internal" /><el-option label="待判定" value="undetermined" />
+              <el-select v-model="qualityForm.responsible_party" class="full-control" size="small" placeholder="请选择责任方" :disabled="!qualityContextReady">
+                <el-option v-for="row in enabledQualityParties" :key="row.code" :value="row.code" :label="row.label" />
               </el-select>
             </label>
           </div>
@@ -953,7 +957,9 @@ import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
 import WarehouseLabelPrintDialog from '@/components/common/WarehouseLabelPrintDialog.vue'
 import { createWarehouseLabel } from '@/utils/warehouseLabels'
-import { listInventoryBalances, listInventoryItemBatches, listInventoryBalanceSerials, listInventoryTransactions, getInventoryQualityContext, listInventoryQualityEvents, createInventoryQualityEvent, getInventoryAlertPolicy, activateInventoryAlertPolicy, disableInventoryAlertPolicy, listInventoryItemPhysicals, updatePhysicalDimensions, updateMaterialLotLength } from '@/api/erp/inventory'
+import { listInventoryBalances, listInventoryItemBatches, listInventoryBalanceSerials, listInventoryTransactions, getInventoryDictionaries, getInventoryQualityContext, listInventoryQualityEvents, createInventoryQualityEvent, getInventoryAlertPolicy, activateInventoryAlertPolicy, disableInventoryAlertPolicy, listInventoryItemPhysicals, updatePhysicalDimensions, updateMaterialLotLength } from '@/api/erp/inventory'
+
+const emptyBalanceQuery = () => ({ management_scope: '', keyword: '', warehouse: '', location: '', batch: '', status: '', has_exception: '' })
 
 export default {
   name: 'InventoryBalancesView',
@@ -964,7 +970,9 @@ export default {
   data() {
     return {
       stocktakeFreezes: { data: [], total: 0, current_page: 1, overdue: false },
-      balanceQuery: { management_scope: '', keyword: '', warehouse: '', location: '', batch: '', status: '', has_exception: '' },
+      balanceQuery: emptyBalanceQuery(),
+      appliedBalanceQuery: emptyBalanceQuery(),
+      lastBalanceQuery: null,
       transitRows: [],
       balanceRequestSeq: 0,
       balancePagination: { page: 1, per_page: 10, total: 0 },
@@ -1023,6 +1031,9 @@ export default {
       qualityDrawerVisible: false,
       qualitySaving: false,
       qualityContextReady: false,
+      qualityCategories: [],
+      qualityParties: [],
+      qualityDictionarySeq: 0,
       exchangeBlockReason: '',
       qualitySource: {},
       qualitySerials: [],
@@ -1035,6 +1046,8 @@ export default {
   },
   computed: {
     canHandleQuality() { return this.$can('inventory.quality.handle') },
+    enabledQualityCategories() { return this.qualityCategories.filter(row => row.enabled) },
+    enabledQualityParties() { return this.qualityParties.filter(row => row.enabled) },
     canAdjustStock() { return this.$can('inventory.adjustment.view') && this.$can('inventory.adjustment.create') },
     canViewAlert() { return this.$can('inventory.alert.view') },
     canConfigureAlert() { return this.canViewAlert && this.$can('inventory.alert.configure') },
@@ -1082,6 +1095,7 @@ export default {
     ++this.balanceRequestSeq
     ++this.distRequestSeq
     ++this.qualityEventRequestSeq
+    ++this.qualityDictionarySeq
     ++this.recentTxRequestVersion
     ++this.itemTxRequestSeq
     ++this.batchRequestSeq
@@ -1095,12 +1109,15 @@ export default {
     },
     async loadBalances(freezePage = 1) {
       const seq = ++this.balanceRequestSeq
+      // 输入框可继续编辑，分布和批次只跟随本次实际查询；失败时仍沿用旧行的条件。
+      this.appliedBalanceQuery = { ...this.balanceQuery }
       this.balanceLoading = true
       try {
         const res = await listInventoryBalances({ ...this.balanceParams(), freeze_page: freezePage })
         if (seq !== this.balanceRequestSeq) return
         this.transitRows = this.showingTransit ? res.data.data || [] : []
         this.balanceRows = this.showingTransit ? [] : (res.data.data || []).map(this.mapBalance)
+        this.lastBalanceQuery = this.appliedBalanceQuery
         this.balanceStats = res.data.stats || this.balanceStats
         this.stocktakeFreezes = res.data.stocktake_freezes || { data: [], total: 0, current_page: 1, overdue: false }
         this.applyPagination(this.balancePagination, res.data)
@@ -1110,7 +1127,10 @@ export default {
           else if (!this.batchDialogVisible) this.selectedBalance = null
         }
       } catch (error) {
-        if (seq === this.balanceRequestSeq) this.$message.error(error.userMessage || '列表加载失败，请重试。')
+        if (seq === this.balanceRequestSeq) {
+          this.appliedBalanceQuery = this.lastBalanceQuery || emptyBalanceQuery()
+          this.$message.error(error.userMessage || '列表加载失败，请重试。')
+        }
       } finally {
         if (seq === this.balanceRequestSeq) this.balanceLoading = false
       }
@@ -1122,12 +1142,12 @@ export default {
       try {
         const res = await listInventoryBalances({
           item_id: this.selectedBalance.item_id,
-          batch_no: this.detailBatchFilter || this.balanceQuery.batch || undefined,
+          batch_no: this.detailBatchFilter || this.appliedBalanceQuery.batch || undefined,
           exact_batch: this.detailBatchFilter ? 1 : undefined,
-          warehouse_id: this.balanceQuery.warehouse || undefined,
-          location_id: this.balanceQuery.location || undefined,
-          inventory_status: this.balanceQuery.status && this.balanceQuery.status !== 'in_transit' ? this.balanceQuery.status : undefined,
-          management_scope: this.balanceQuery.management_scope || undefined,
+          warehouse_id: this.appliedBalanceQuery.warehouse || undefined,
+          location_id: this.appliedBalanceQuery.location || undefined,
+          inventory_status: this.appliedBalanceQuery.status && this.appliedBalanceQuery.status !== 'in_transit' ? this.appliedBalanceQuery.status : undefined,
+          management_scope: this.appliedBalanceQuery.management_scope || undefined,
           page: this.distPagination.page,
           per_page: this.distPagination.per_page
         })
@@ -1172,11 +1192,11 @@ export default {
         const res = await listInventoryItemBatches(this.selectedBalance.item_id, {
           page: this.batchPagination.page,
           per_page: this.batchPagination.per_page,
-          warehouse_id: this.balanceQuery.warehouse,
-          location_id: this.balanceQuery.location,
-          batch_no: this.balanceQuery.batch,
-          inventory_status: this.balanceQuery.status,
-          management_scope: this.balanceQuery.management_scope || undefined
+          warehouse_id: this.appliedBalanceQuery.warehouse,
+          location_id: this.appliedBalanceQuery.location,
+          batch_no: this.appliedBalanceQuery.batch,
+          inventory_status: this.appliedBalanceQuery.status,
+          management_scope: this.appliedBalanceQuery.management_scope || undefined
         })
         if (seq !== this.batchRequestSeq) return
         this.batchRows = (res.data.data || []).map(row => ({
@@ -1207,13 +1227,13 @@ export default {
         view: 'item',
         page: this.balancePagination.page,
         per_page: this.balancePagination.per_page,
-        keyword: this.balanceQuery.keyword,
-        warehouse_id: this.balanceQuery.warehouse,
-        location_id: this.balanceQuery.location,
-        batch_no: this.balanceQuery.batch,
-        inventory_status: this.balanceQuery.status,
-        has_exception: this.showingTransit && this.balanceQuery.has_exception !== '' ? this.balanceQuery.has_exception : undefined,
-        management_scope: this.balanceQuery.management_scope || undefined
+        keyword: this.appliedBalanceQuery.keyword,
+        warehouse_id: this.appliedBalanceQuery.warehouse,
+        location_id: this.appliedBalanceQuery.location,
+        batch_no: this.appliedBalanceQuery.batch,
+        inventory_status: this.appliedBalanceQuery.status,
+        has_exception: this.showingTransit && this.appliedBalanceQuery.has_exception !== '' ? this.appliedBalanceQuery.has_exception : undefined,
+        management_scope: this.appliedBalanceQuery.management_scope || undefined
       }
     },
     searchBalances() {
@@ -1253,6 +1273,10 @@ export default {
       if (this.$can('inventory.inbound.confirm')) this.$router.push({ path: '/inventory/inbound-confirmations', query: { kind: row.kind, id: row.id } })
       else if (row.kind === 'inventory_transfer' && this.$can('inventory.transfer.view')) this.$router.push({ path: '/inventory/transfers', query: { id: row.id } })
     },
+    changeBalanceWarehouse() {
+      this.balanceQuery.location = ''
+      this.searchBalances()
+    },
     changeBalanceScope() {
       this.balanceQuery.warehouse = ''
       this.balanceQuery.location = ''
@@ -1262,7 +1286,7 @@ export default {
       this.searchBalances()
     },
     resetBalanceQuery() {
-      this.balanceQuery = { management_scope: '', keyword: '', warehouse: '', location: '', batch: '', status: '', has_exception: '' }
+      this.balanceQuery = emptyBalanceQuery()
       this.changeBalanceScope()
     },
     handleBalanceSizeChange(size) {
@@ -1353,6 +1377,7 @@ export default {
     async refreshDetailDialog() {
       if (!this.selectedBalance) return
       await Promise.all([
+        this.loadQualityDictionaries(),
         this.loadDetailDistributions(),
         this.loadBatchRows(),
         this.loadDetailQualityEvents(),
@@ -1450,9 +1475,12 @@ export default {
     measureMain(measure) {
       if (!measure) return ''
       if (measure.mode === 'length') return measure.available_length_m === null || measure.available_length_m === undefined ? '缺少长度' : this.meters(measure.available_length_m)
-      return `${this.quantityNumber(Number(Number(measure.area_m2 || 0).toFixed(3)))} m²`
+      return measure.available_area_m2 == null ? '面积待核实' : `${this.quantityNumber(measure.available_area_m2)} m²`
     },
     measureSub(measure) {
+      if (measure && measure.mode === 'sheet' && measure.area_m2 != null && measure.area_m2 !== measure.available_area_m2) {
+        return `账面 ${this.quantityNumber(measure.area_m2)} m²`
+      }
       if (!measure || measure.mode !== 'length' || measure.length_m === null || measure.length_m === undefined) return ''
       return Number(measure.length_m) !== Number(measure.available_length_m) ? `账面 ${this.meters(measure.length_m)}` : ''
     },
@@ -1494,6 +1522,7 @@ export default {
       this.loadBatchRows()
     },
     resetBatchDialog() {
+      if (this.batchDialogVisible) return
       ++this.distRequestSeq
       ++this.batchRequestSeq
       ++this.qualityEventRequestSeq
@@ -1635,8 +1664,24 @@ export default {
     async openBatchBalanceQuality(row, method = '') {
       await this.openQualityDrawer(row, method)
     },
+    qualityLabel(options, code) {
+      return options.find(row => row.code === code)?.label || code || '-'
+    },
+    async loadQualityDictionaries() {
+      const seq = ++this.qualityDictionarySeq
+      try {
+        const { data } = await getInventoryDictionaries()
+        if (seq !== this.qualityDictionarySeq) return false
+        this.qualityCategories = data.data.quality_issue_categories
+        this.qualityParties = data.data.quality_responsible_parties
+        return true
+      } catch (error) {
+        if (seq === this.qualityDictionarySeq) this.$message.error(error.userMessage || '质检字典加载失败，请重新打开后重试。')
+        return false
+      }
+    },
     defaultQualityForm() {
-      return { inventory_balance_id: null, item_code: '', item_name: '', unit_name: '', warehouse_name: '', location_name: '', batch_no: '', current_available: 0, serial_tracking_mode: 'none', serial_no: '', issue_qty: 1, issue_category: '', issue_description: '', handling_method: '', responsible_party: 'undetermined', attachments: [] }
+      return { inventory_balance_id: null, item_code: '', item_name: '', unit_name: '', warehouse_name: '', location_name: '', batch_no: '', current_available: 0, serial_tracking_mode: 'none', serial_no: '', issue_qty: 1, issue_category: '', issue_description: '', handling_method: '', responsible_party: '', attachments: [] }
     },
     async openQualityDrawer(row, method = '') {
       if (!this.canHandleQuality) return
@@ -1650,7 +1695,7 @@ export default {
       this.qualityEvents = []
       this.qualityDrawerVisible = true
       try {
-        const response = await getInventoryQualityContext(row.id)
+        const [response, dictionariesReady] = await Promise.all([getInventoryQualityContext(row.id), this.loadQualityDictionaries()])
         if (this.qualityForm !== form) return
         this.exchangeBlockReason = response.data.exchange_block_reason || ''
         if (this.exchangeBlockReason && form.handling_method === 'exchange') form.handling_method = ''
@@ -1659,6 +1704,8 @@ export default {
         this.qualityForm.serial_tracking_mode = response.data.balance?.item?.serial_tracking_mode
           || (response.data.balance?.item?.is_serial_managed ? 'required' : 'none')
         this.qualityEvents = response.data.active_events || []
+        if (!dictionariesReady) return
+        form.responsible_party = this.enabledQualityParties.find(row => row.code === 'undetermined')?.code || ''
         this.qualityContextReady = true
       } catch (error) {
         if (this.qualityForm !== form) return
@@ -1738,9 +1785,52 @@ export default {
 
 <style scoped src="./inventory-board.css"></style>
 <style scoped>
-.balance-item-table ::v-deep .cell {
-  padding-inline: 7px;
+.balance-asset-summary .transit-link {
+  color: #008b4b;
+  white-space: normal;
+  line-height: 1.5;
+}
+.balance-asset-summary .transit-link:hover,
+.balance-asset-summary .transit-link:focus {
+  color: #00763f;
+}
+.balance-actions {
+  display: flex;
+  flex: none;
+}
+@media (max-width: 960px) {
+  /* 上下排列时按档案内容留足高度，明细独立滚动，避免表格覆盖底栏按钮。 */
+  .item-batch-dialog .detail-modal-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content minmax(320px, 1fr);
+  }
+  .item-batch-dialog .detail-workspace-body {
+    overflow: auto;
+  }
+}
+@media (min-width: 760px) and (max-width: 960px) {
+  .item-batch-dialog .profile-aside-top {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 24px;
+  }
+  .item-batch-dialog .profile-meta-dl {
+    grid-column: 2;
+    grid-row: 1 / span 5;
+    margin-top: 0;
+  }
+}
+.balance-filter,
+.balance-filter > label {
+  min-width: 0;
+  max-width: 100%;
+}
+.balance-item-table ::v-deep .cell,
+.transit-table ::v-deep .cell {
+  padding-inline: 4px;
   line-height: 1.55;
+  word-break: normal;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .table-card ::v-deep .el-table__empty-block {
@@ -1748,9 +1838,7 @@ export default {
   left: 0;
   max-width: 100%;
 }
-.table-card ::v-deep .el-table__fixed-right {
-  background: #fff;
-}
+.item-batch-dialog .quality-document,
 .balance-item-table .item-code-link {
   max-width: 100%;
   white-space: normal;
@@ -1759,10 +1847,12 @@ export default {
   overflow-wrap: anywhere;
 }
 .balance-item-table .row-actions {
-  gap: 12px;
+  gap: 6px;
+  min-width: 0;
 }
 .balance-item-table .link-btn-green {
   margin: 0;
+  border: 0;
 }
 .balance-sub,
 .table-card time {

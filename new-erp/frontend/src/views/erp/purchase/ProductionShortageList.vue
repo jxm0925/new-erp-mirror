@@ -1,5 +1,5 @@
 <template>
-  <section class="purchase-shortage-page" v-loading="loading">
+  <section class="purchase-shortage-page" v-loading="loading || selectingAll">
     <div class="shortage-main">
       <!-- 顶部页头卡片 -->
       <div class="page-head">
@@ -30,7 +30,7 @@
       <div class="erp-page-tip">
         <i class="el-icon-info" />
         <span>
-          <strong>分配规则：</strong>按工单优先级（<strong>特急 → 加急 → 普通 → 可延后</strong>）及同级创建时间先后分配可用库存与采购在途；勾选存在净缺口的物料后，可一次性合并生成一张采购需求草稿。
+          <strong>分配规则：</strong>按工单优先级（<strong>{{ priorityOptions.map(p => p.label).join(' → ') }}</strong>）及同级创建时间先后分配可用库存与采购在途；勾选存在净缺口的物料后，可一次性合并生成一张采购需求草稿。
         </span>
       </div>
 
@@ -137,6 +137,16 @@
           </div>
           <div class="batch-right">
             <el-button
+              size="mini"
+              plain
+              :disabled="loading || !summary.short_item_count"
+              :loading="selectingAll"
+              title="用当前筛选下的全部缺料替换已选项"
+              @click="selectAllShortages"
+            >
+              全选当前筛选全部缺料 ({{ summary.short_item_count || 0 }})
+            </el-button>
+            <el-button
               v-if="shortRowsInPage.length"
               size="mini"
               plain
@@ -173,9 +183,10 @@
             border
             stripe
             size="mini"
-            class="shortage-table"
+            class="shortage-table erp-scroll-columns"
             empty-text="当前筛选条件下暂无生产缺料记录"
-            @selection-change="onSelectionChange"
+            @select="onSelectionChange"
+            @select-all="onSelectionChange"
             @expand-change="onExpandChange"
           >
             <el-table-column
@@ -184,7 +195,6 @@
               width="44"
               align="center"
               :selectable="r => r.shortage_qty > 0"
-              reserve-selection
             />
             <el-table-column type="expand" width="38">
               <template slot-scope="s">
@@ -210,9 +220,7 @@
                               <i v-if="$can('production.work_order.view')" class="el-icon-top-right" />
                             </span>
                             <span :class="['status-pill', workOrderStatusClass(w.status)]">{{ w.status_label }}</span>
-                            <span v-if="w.priority === 1" class="priority-pill is-super-urgent">特急</span>
-                            <span v-else-if="w.is_urgent" class="priority-pill is-urgent">加急</span>
-                            <span v-else-if="w.priority === 4" class="priority-pill is-defer">可延后</span>
+                            <el-tag v-if="w.is_urgent || [1, 2, 4].includes(w.priority)" size="mini" :type="priorityTagType(w.priority || 2)" :title="priorityRule(w.priority || 2).description">{{ priorityText(w) }}</el-tag>
                             <span class="wo-product-name">{{ w.item_name }}</span>
                             <span class="wo-start-date">开工 {{ w.planned_start_date || '未排期' }}</span>
                           </div>
@@ -279,36 +287,34 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="物料信息" min-width="250">
+            <el-table-column label="物料信息" min-width="192">
               <template slot-scope="s">
                 <div class="item-cell">
                   <div class="item-top">
                     <span class="code-badge mono">{{ s.row.item_code }}</span>
                     <span class="item-name">{{ s.row.item_name }}</span>
-                    <span v-if="s.row.priority === 1" class="priority-pill is-super-urgent">特急</span>
-                    <span v-else-if="s.row.is_urgent" class="priority-pill is-urgent">加急</span>
-                    <span v-else-if="s.row.priority === 4" class="priority-pill is-defer">可延后</span>
+                    <el-tag v-if="s.row.is_urgent || [1, 2, 4].includes(s.row.priority)" size="mini" :type="priorityTagType(s.row.priority || 2)" :title="priorityRule(s.row.priority || 2).description">{{ priorityText(s.row) }}</el-tag>
                   </div>
                   <div class="item-spec">{{ s.row.spec || '无规格型号说明' }}</div>
                 </div>
               </template>
             </el-table-column>
 
-            <el-table-column label="还要领" width="115" align="right">
+            <el-table-column label="还要领" width="84" align="right">
               <template slot-scope="s">
                 <span class="num-main">{{ qty(s.row.need_qty) }}</span>
                 <small class="unit-txt">{{ s.row.unit_name || '' }}</small>
               </template>
             </el-table-column>
 
-            <el-table-column label="库存可用" width="115" align="right">
+            <el-table-column label="库存可用" width="88" align="right">
               <template slot-scope="s">
                 <span :class="['num-main', s.row.available_qty > 0 ? 'qty-ok' : 'qty-zero']">{{ qty(s.row.available_qty) }}</span>
                 <small class="unit-txt">{{ s.row.unit_name || '' }}</small>
               </template>
             </el-table-column>
 
-            <el-table-column label="采购在途" width="135" align="right">
+            <el-table-column label="采购在途" width="96" align="right">
               <template slot-scope="s">
                 <el-tooltip v-if="s.row.in_transit_detail" placement="top">
                   <div slot="content" class="transit-tooltip">
@@ -330,7 +336,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="净缺口" width="140" align="right">
+            <el-table-column label="净缺口" width="112" align="right">
               <template slot-scope="s">
                 <span v-if="s.row.shortage_qty > 0" class="shortage-pill">
                   缺 {{ qty(s.row.shortage_qty) }} {{ s.row.unit_name || '' }}
@@ -350,7 +356,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="工单 / 已转需求" width="135" align="center">
+            <el-table-column label="工单 / 已转需求" width="128" align="center">
               <template slot-scope="s">
                 <div class="rel-badges">
                   <span class="rel-wo-tag">{{ s.row.work_orders.length }} 张工单</span>
@@ -361,7 +367,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="165" fixed="right" align="left">
+            <el-table-column label="操作" width="160" fixed="right" align="left">
               <template slot-scope="s">
                 <div class="row-op-group">
                   <el-button
@@ -404,9 +410,7 @@
                   <span class="m-item-name">{{ row.item_name }}</span>
                 </el-checkbox>
                 <span v-else class="m-item-name">{{ row.item_name }}</span>
-                <span v-if="row.priority === 1" class="priority-pill is-super-urgent">特急</span>
-                <span v-else-if="row.is_urgent" class="priority-pill is-urgent">加急</span>
-                <span v-else-if="row.priority === 4" class="priority-pill is-defer">可延后</span>
+                <el-tag v-if="row.is_urgent || [1, 2, 4].includes(row.priority)" size="mini" :type="priorityTagType(row.priority || 2)" :title="priorityRule(row.priority || 2).description">{{ priorityText(row) }}</el-tag>
               </div>
               <span v-if="row.shortage_qty > 0" class="shortage-pill">
                 缺 {{ qty(row.shortage_qty) }} {{ row.unit_name || '' }}
@@ -485,19 +489,23 @@
 </template>
 
 <script>
+import { priorityDisplay } from '@/components/sales/salesRulesMixin'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listProductionShortages } from '../../../api/erp/purchase'
 import ShortagePurchaseDialog from './ShortagePurchaseDialog.vue'
 import { qty, errorText } from '../production/mfg-helpers'
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
+  mixins: [priorityDisplay, createTabRefreshMixin(function () {
     if (!this.loading) this.load()
   })],
   name: 'ProductionShortageList',
   components: { ShortagePurchaseDialog },
   data: () => ({
     loading: false,
+    selectingAll: false,
+    loadRevision: 0,
+    loadedKeyword: '',
     rows: [],
     total: 0,
     page: 1,
@@ -505,12 +513,13 @@ export default {
     canConvert: false,
     keyword: '',
     showAll: false,
-    picked: [],
+    selectedById: new Map(),
     singleRow: null,
     expandedIds: [],
     dialog: false
   }),
   computed: {
+    picked() { return Array.from(this.selectedById.values()) },
     dialogRows() {
       return this.singleRow ? [this.singleRow] : this.picked
     },
@@ -535,6 +544,11 @@ export default {
   created() {
     this.load()
   },
+  deactivated() {
+    this.loadRevision++
+    this.loading = this.selectingAll = false
+  },
+  beforeDestroy() { this.loadRevision++ },
   methods: {
     qty,
     workOrderStatusClass(status) {
@@ -548,23 +562,46 @@ export default {
       return Object.keys(labels).filter(k => stages[k] > 0).map(k => `${labels[k]} ${qty(stages[k])}`).join(' · ')
     },
     async load() {
+      const revision = ++this.loadRevision
+      const keyword = this.keyword.trim()
+      this.selectingAll = false
       this.loading = true
       try {
         const { data } = await listProductionShortages({
           page: this.page,
           per_page: 10,
-          keyword: this.keyword || undefined,
+          keyword: keyword || undefined,
           only_short: this.showAll ? 0 : 1
         })
+        if (revision !== this.loadRevision) return
+        const lastPage = Math.max(1, Math.ceil(Number(data.total || 0) / 10))
+        if (this.page > lastPage) {
+          this.page = lastPage
+          if (data.total > 0) return this.load()
+        }
+        this.loadedKeyword = keyword
+        this.salesRules = { order_priorities: data.order_priorities }
         this.rows = data.data || []
         this.total = data.total || 0
         this.summary = data.summary || {}
         this.canConvert = !!data.can_convert
+        if (!this.canConvert) this.onDialogVisibleChange(false)
+        // 刷新本页净缺口和换算选项，已齐套或失去转单权限的物料不再保留。
+        const selected = this.canConvert ? new Map(this.selectedById) : new Map()
+        for (const row of this.rows) {
+          if (!selected.has(row.item_id)) continue
+          if (row.shortage_qty > 0) selected.set(row.item_id, row)
+          else selected.delete(row.item_id)
+        }
+        this.selectedById = selected
+        this.$nextTick(this.syncPageSelection)
         this.expandedIds = this.expandedIds.filter(id => this.rows.some(row => row.item_id === id))
       } catch (e) {
+        if (revision !== this.loadRevision) return
+        if ([401, 403].includes(e.response?.status)) this.clearAccess()
         this.$message.error(errorText(e, '生产缺料加载失败'))
       } finally {
-        this.loading = false
+        if (revision === this.loadRevision) this.loading = false
       }
     },
     search() {
@@ -582,11 +619,27 @@ export default {
       this.search()
     },
     onPageChange(v) {
+      if (this.page === v) return
       this.page = v
       this.load()
     },
-    onSelectionChange(v) {
-      this.picked = v
+    // 换页与回显也会触发 selection-change。只消费用户的 select / select-all，
+    // 按 item_id 替换当前页的选择，不让表格清空旧行时覆盖其他页。
+    onSelectionChange(rows) {
+      const selected = new Map(this.selectedById)
+      this.rows.forEach(row => selected.delete(row.item_id))
+      rows.forEach(row => {
+        if (row.shortage_qty > 0) selected.set(row.item_id, row)
+      })
+      this.selectedById = selected
+    },
+    syncPageSelection() {
+      const table = this.$refs.table
+      if (!table || !this.canConvert) return
+      table.clearSelection()
+      this.shortRowsInPage.forEach(row => {
+        if (this.isPicked(row)) table.toggleRowSelection(row, true)
+      })
     },
     onExpandChange(row, expandedRows) {
       this.expandedIds = (expandedRows || []).map(r => r.item_id)
@@ -606,33 +659,76 @@ export default {
       })
     },
     selectPageShortages() {
-      if (!this.$refs.table) return
-      this.shortRowsInPage.forEach(row => {
-        if (!this.isPicked(row)) {
-          this.$refs.table.toggleRowSelection(row, true)
+      this.onSelectionChange(this.shortRowsInPage)
+      this.syncPageSelection()
+    },
+    async selectAllShortages() {
+      if (!this.canConvert || this.selectingAll || this.loading) return
+      if (this.keyword.trim() !== this.loadedKeyword) return this.$message.warning('关键词已修改，请先查询再全选')
+      const revision = ++this.loadRevision
+      const selected = new Map()
+      const total = Number(this.summary.short_item_count)
+      this.selectingAll = true
+      try {
+        // 全选按接口上限分批读取，不改变列表的每页 10 条。网络失败保留原勾选，失去权限时清空。
+        for (let page = 1; page <= Math.ceil(total / 100); page++) {
+          const { data } = await listProductionShortages({
+            keyword: this.loadedKeyword || undefined, only_short: 1, page, per_page: 100
+          })
+          if (revision !== this.loadRevision) return
+          if (!data.can_convert) {
+            this.canConvert = false
+            this.clearSelection()
+            return this.$message.warning('当前账号已无转采购需求权限')
+          }
+          if (Number(data.total) !== total) break
+          for (const row of data.data || []) {
+            if (row.shortage_qty > 0) selected.set(row.item_id, row)
+          }
         }
-      })
+        if (selected.size !== total) return this.$message.warning('缺料明细已变化，请刷新后重新全选')
+        this.selectedById = selected
+        this.syncPageSelection()
+        if (total > 100) this.$message.warning('已全选，每张采购需求最多 100 种物料，请分批生成')
+      } catch (e) {
+        if (revision !== this.loadRevision) return
+        if ([401, 403].includes(e.response?.status)) {
+          this.clearAccess()
+          this.$message.error(errorText(e, '当前账号已无生产缺料访问权限'))
+        } else this.$message.error(errorText(e, '全选缺料失败，已保留原勾选'))
+      } finally {
+        if (revision === this.loadRevision) this.selectingAll = false
+      }
+    },
+    clearAccess() {
+      this.rows = []
+      this.summary = {}
+      this.total = 0
+      this.canConvert = false
+      this.onDialogVisibleChange(false)
+      this.clearSelection()
     },
     clearSelection() {
-      this.picked = []
+      this.selectedById = new Map()
       if (this.$refs.table) this.$refs.table.clearSelection()
     },
     isPicked(row) {
-      return this.picked.some(p => p.item_id === row.item_id)
+      return this.selectedById.has(row.item_id)
     },
     togglePick(row, on) {
-      this.picked = on
-        ? [...this.picked.filter(p => p.item_id !== row.item_id), row]
-        : this.picked.filter(p => p.item_id !== row.item_id)
-      if (this.$refs.table) {
-        this.$refs.table.toggleRowSelection(row, !!on)
-      }
+      const selected = new Map(this.selectedById)
+      if (on && row.shortage_qty > 0) selected.set(row.item_id, row)
+      else selected.delete(row.item_id)
+      this.selectedById = selected
+      this.syncPageSelection()
     },
     openConvert() {
+      if (!this.canConvert || !this.picked.length || this.loading || this.selectingAll) return
       this.singleRow = null
       this.dialog = true
     },
     openSingleConvert(row) {
+      if (!this.canConvert || !(row.shortage_qty > 0) || this.loading || this.selectingAll) return
       this.singleRow = row
       this.dialog = true
     },
@@ -650,14 +746,13 @@ export default {
         this.$router.push(`/purchase/requests/${r.purchase_request_id}/detail`)
       }
     },
-    done(res) {
-      if (this.singleRow) {
-        const target = this.singleRow
-        this.singleRow = null
-        this.togglePick(target, false)
-      } else {
-        this.clearSelection()
-      }
+    done(res, submittedIds) {
+      // 弹窗先发关闭事件，再发完成事件。只移除实际已转的物料，保留分批办理的其他勾选。
+      const selected = new Map(this.selectedById)
+      submittedIds.forEach(id => selected.delete(id))
+      this.selectedById = selected
+      this.syncPageSelection()
+      if (this._tabDeactivated || this._isDestroyed) return
       this.load()
       if (res && res.id && this.$can('purchase.request')) {
         this.$confirm(`采购需求 ${res.request_no} 已生成，去看看？`, '已生成', {
@@ -940,6 +1035,7 @@ export default {
 
 .batch-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -960,12 +1056,22 @@ export default {
 
 .batch-right {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
+.batch-right .el-button + .el-button {
+  margin-left: 0;
+}
+
 /* 表格细节样式 */
+.shortage-table ::v-deep .cell {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+
 .shortage-table ::v-deep th {
   background: #f8fafc !important;
   color: #475569;
@@ -1047,6 +1153,7 @@ export default {
 .transit-trigger {
   cursor: pointer;
   display: inline-flex;
+  max-width: 100%;
   flex-direction: column;
   align-items: flex-end;
   gap: 1px;
@@ -1055,10 +1162,7 @@ export default {
 .transit-sub {
   font-size: 10px;
   color: #64748b;
-  max-width: 118px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .transit-tooltip {
@@ -1143,38 +1247,15 @@ export default {
   font-weight: 500;
 }
 
-.priority-pill {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.priority-pill.is-super-urgent {
-  background: #fef2f2;
-  color: #dc2626;
-  border: 1px solid #fecaca;
-}
-
-.priority-pill.is-urgent {
-  background: #fff7ed;
-  color: #ea580c;
-  border: 1px solid #fed7aa;
-}
-
-.priority-pill.is-defer {
-  background: #f1f5f9;
-  color: #64748b;
-  border: 1px solid #e2e8f0;
-}
-
 .row-op-group {
   display: flex;
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+}
+
+.row-op-group .el-button + .el-button {
+  margin-left: 0;
 }
 
 .action-link-theme {

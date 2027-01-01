@@ -9,10 +9,6 @@ function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s % 3600 / 60))}:${pad(s % 60)}`;
 }
-function minutesText(m) {
-  const v = Number(m || 0);
-  return v >= 60 ? `${Math.floor(v / 60)}时${Math.round(v % 60)}分` : `${Math.round(v)}分`;
-}
 const { buildSpecText, parseSerial } = require('./task-format');
 
 function scrapWarning(units, selected) {
@@ -172,7 +168,11 @@ Page(Object.assign({}, materialActions, actualActions, reportActions, peopleActi
           qty: `${view.quantity(l.qty)} ${l.unit_name || matched.unit_name || ''}`.trim(),
         };
       });
-      return Object.assign({}, d, { tableRows, lineCount: tableRows.length });
+      return Object.assign({}, d, {
+        tableRows, lineCount: tableRows.length,
+        dispatchedTime: view.dateTime(d.dispatched_at).slice(0, 16),
+        signedTime: view.dateTime(d.signed_at).slice(0, 16),
+      });
     });
     const unsignedDeliveryCount = deliveries.filter(d => d.status === 'dispatched').length;
 
@@ -215,7 +215,8 @@ Page(Object.assign({}, materialActions, actualActions, reportActions, peopleActi
         firstFileCopy: docsCount > 0 && !files[0].isImage && !files[0].canOpen,
         firstFileBadge: files[0]?.source_badge || '',
         firstFileKind: files[0]?.source_kind || '',
-        participants: (task.participants || []).map(p => Object.assign({}, p, { is_me: Number(p.employee_legacy_id) === me })),
+        participants: (task.participants || []).map(p => ({ ...p, is_me: Number(p.employee_legacy_id) === me, minutesText: display.formatMinutes(p.labor_minutes) })),
+        participant_history: (task.participant_history || []).map(p => ({ ...p, minutesText: display.formatMinutes(p.labor_minutes) })),
         plannedText: view.quantity(task.progress.planned), doneText: view.quantity(task.progress.done),
         ownerName, canReceiveMaterials, collaboratorNames: others.map(p => p.employee_name).join('、'),
         selectableCount: units.filter(u => u.selectable).length,

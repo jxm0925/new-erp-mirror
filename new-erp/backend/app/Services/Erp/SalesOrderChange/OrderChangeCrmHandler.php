@@ -90,7 +90,7 @@ final class OrderChangeCrmHandler
         }
         if (!$abilities['edit']) return null;
         return $details->syncAddress($customer, $shipping['region_id'], $shipping['detail_address'],
-            $receiver, $order->contact_phone, $submitter)->id;
+            $receiver, $order->contact_phone, $submitter, $order->shipping_address_snapshot['region_id'] ?? null)->id;
     }
 
     private function customerSnapshot(SalesOrder $order, array $address, bool $customerChanged): array

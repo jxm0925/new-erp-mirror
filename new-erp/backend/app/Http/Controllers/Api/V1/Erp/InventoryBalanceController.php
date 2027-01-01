@@ -24,7 +24,12 @@ class InventoryBalanceController extends Controller
     public function index(Request $request)
     {
         $this->erpAuthorize($request, 'inventory.balance.view');
-        $request->validate(['item_id' => 'nullable|integer|min:1', 'exact_batch' => 'nullable|boolean']);
+        $request->validate([
+            'item_id' => 'nullable|integer|min:1',
+            'warehouse_id' => 'nullable|integer|min:1',
+            'location_id' => 'nullable|integer|min:1',
+            'exact_batch' => 'nullable|boolean',
+        ]);
         if ($request->input('inventory_status') === 'in_transit') return $this->transit($request);
         if ($request->input('view') === 'item') {
             return $this->itemSummary($request);
@@ -364,7 +369,12 @@ class InventoryBalanceController extends Controller
             return $base + ['length_m' => $missing ? null : round($list->sum('length_m'), 4),
                 'available_length_m' => $missing ? null : round($list->sum('available_length_m'), 4)];
         }
-        return $base + ['area_m2' => round($list->sum('area_m2'), 4)];
+        // 分别汇总账面和可用面积，不能把缺尺寸的余额静默当零，也不逐库位提前舍入。
+        foreach (['area_m2', 'available_area_m2'] as $field) {
+            $base[$field] = $list->isEmpty() || $list->contains(fn ($m) => $m[$field] === null)
+                ? null : round($list->sum($field), 8);
+        }
+        return $base;
     }
 
     private function stocktakeFreezes(Request $request): array

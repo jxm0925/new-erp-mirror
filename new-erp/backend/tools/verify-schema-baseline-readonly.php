@@ -74,20 +74,23 @@ try {
     $report['unmanaged_tables'] = array_values(array_diff(array_keys($actual), array_merge(array_keys($definitions), ['migrations'])));
     $report['schema_differences'] = [];
     $report['check_capability_warnings'] = [];
+    $ledger = isset($actual['migrations']) ? $pdo->query('SELECT id,migration,batch FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_ASSOC) : [];
+    $applied = array_column($ledger, 'migration');
+    $columnMigrations = $manifest['column_migrations'] ?? [];
+    $changes = \Database\Schema\InitialTableMigration::recordedColumnChanges($columnMigrations, $applied);
     foreach ($definitions as $table => $definition) {
-        $differences = isset($actual[$table]) ? $definition->schemaDifferences($actual[$table], $version) : ['missing table'];
+        $differences = isset($actual[$table]) ? $definition->schemaDifferences($actual[$table], $version, $changes[$table] ?? []) : ['missing table'];
         if ($differences) $report['schema_differences'][$table] = $differences;
         if (version_compare($version, '8.0.16', '<') && $definition::DECLARED_CHECKS) {
             $report['check_capability_warnings'][$table] = array_keys($definition::DECLARED_CHECKS);
         }
     }
     $report['schema_match_count'] = count($definitions) - count($report['schema_differences']);
-    $ledger = isset($actual['migrations']) ? $pdo->query('SELECT id,migration,batch FROM migrations ORDER BY id')->fetchAll(PDO::FETCH_ASSOC) : [];
-    $applied = array_column($ledger, 'migration');
     $report['migration_records'] = count($ledger);
     $report['known_archived_record_count'] = count(array_intersect($applied, array_keys($manifest['legacy_migrations'])));
     $report['pending_initial_registration_count'] = count(array_diff(array_values($manifest['tables']), $applied));
-    $report['unknown_migration_records'] = array_values(array_diff($applied, array_keys($manifest['legacy_migrations']), array_values($manifest['tables'])));
+    $report['unknown_migration_records'] = array_values(array_diff($applied, array_keys($manifest['legacy_migrations']),
+        array_values($manifest['tables']), array_keys($manifest['index_migrations']), array_keys($columnMigrations)));
     $connection = new \Illuminate\Database\MySqlConnection($pdo, $database, '', [
         'driver' => 'mysql', 'prefix' => '', 'charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci',
     ]);

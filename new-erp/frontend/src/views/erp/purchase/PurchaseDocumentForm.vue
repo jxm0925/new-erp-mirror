@@ -2,7 +2,7 @@
 <el-result v-if="accessIssue || documentIssue" icon="warning" :title="accessIssue || documentIssue">
   <el-button slot="extra" size="small" @click="$router.back()">返回</el-button>
 </el-result>
-<section v-else v-loading="loadingExisting" class="purchase-form-page">
+<section v-else v-loading="loadingExisting || (saving && type !== 'order')" class="purchase-form-page">
   <header class="page-head">
     <div class="head-left">
       <el-button size="small" icon="el-icon-arrow-left" circle @click="$router.back()" />
@@ -63,7 +63,7 @@
         <span class="card-head-hint">带 * 为必填项，系统单号在保存前自动预占</span>
       </div>
       <!-- 必填项带星号，离开字段即校验，不用等到保存才提示。 -->
-      <el-form ref="headerForm" :model="form" :rules="headerRules" label-position="top" size="small" class="compact-header-form">
+      <el-form @submit.native.prevent ref="headerForm" :model="form" :rules="headerRules" label-position="top" size="small" class="compact-header-form">
         <div class="grid-4" v-if="type==='request'">
           <el-form-item label="需求单号">
             <el-input v-model="form.request_no" disabled class="erp-system-number" placeholder="系统预占生成">
@@ -155,7 +155,7 @@
           </el-form-item>
         </div>
         <div class="grid-3" v-if="type==='order'">
-          <el-form-item label="采购订单号"><el-input v-model="form.purchase_order_no" disabled class="erp-system-number" placeholder="系统预占生成"><template slot="append">系统预占</template></el-input></el-form-item>
+          <el-form-item label="采购订单号（系统预占）"><el-input v-model="form.purchase_order_no" disabled class="erp-system-number" placeholder="系统预占生成" /></el-form-item>
           <el-form-item label="管理类型" required>
             <el-select :value="form.management_scope" :disabled="scopeLocked" placeholder="请选择管理类型" @change="changeManagementScope">
               <el-option v-for="scope in scopeOptions" :key="scope.value" :label="scope.label" :value="scope.value" />
@@ -173,7 +173,9 @@
             <el-date-picker v-model="form.expected_arrival_date" value-format="yyyy-MM-dd" placeholder="提交订单前必填" style="width: 100%" />
           </el-form-item>
           <el-form-item label="税率口径"><el-select v-model="form.tax_mode" style="width: 100%"><el-option label="含税" value="tax_included" /><el-option label="未税" value="tax_excluded" /></el-select></el-form-item>
-          <el-form-item label="币种"><el-input v-model="form.currency" placeholder="默认 CNY" /></el-form-item>
+          <el-form-item label="币种" required>
+            <purchase-currency-field :value="form.currency" :date="form.order_date" @input="changeCurrency" />
+          </el-form-item>
           <el-form-item label="结算方式"><el-input v-model="form.settlement_method" placeholder="如：月结30天、货到付款" /></el-form-item>
           <el-form-item label="交付方式"><el-input v-model="form.delivery_method" placeholder="如：送货上门、物流自提" /></el-form-item>
           <el-form-item label="运费"><el-input-number v-model="form.freight_amount" :min="0" :precision="2" controls-position="right" style="width: 100%" /></el-form-item>
@@ -294,10 +296,11 @@
             <span class="batch-check-indicator">
               <i :class="selectedPlanRows.length ? 'el-icon-success text-green' : 'el-icon-info'" />
               <template v-if="selectedPlanRows.length">已勾选 <strong>{{ selectedPlanRows.length }}</strong> 行</template>
-              <template v-else>勾选明细可批量设交期；点击右侧卡片可按供应商拆分数量与报价</template>
+              <template v-else>勾选明细可批量指派供应商、报价或设交期</template>
             </span>
           </div>
           <div class="batch-strip-controls">
+            <el-button size="mini" type="success" icon="el-icon-office-building" :disabled="!selectedPlanRows.length || saveDisabled" @click="openBatchAssignment">批量指派供应商与报价</el-button>
             <el-button size="mini" plain icon="el-icon-date" :disabled="!selectedPlanRows.length" @click="batchSetPlanDeliveryDate">批量设交期</el-button>
             <span class="plan-balance-pill" :class="planAllocationComplete ? 'is-complete' : 'is-pending'">
               <i :class="planAllocationComplete ? 'el-icon-circle-check' : 'el-icon-warning-outline'" />
@@ -362,7 +365,7 @@
             </div>
             <div class="metric-item">
               <span class="metric-label">预计总金额：</span>
-              <strong class="metric-val highlight-green">¥{{ money(totalAmount) }}</strong>
+              <strong class="metric-val highlight-green">{{ form.currency || 'CNY' }} {{ money(totalAmount) }}</strong>
             </div>
           </div>
         </div>
@@ -389,9 +392,9 @@
             <el-button size="mini" :loading="recommendLoading" @click="loadRecommendations">刷新推荐</el-button>
           </div>
           <el-table :data="recommendations" size="mini" border empty-text="请选择一行采购物料后获取推荐">
-            <el-table-column prop="supplier_name" label="供应商" min-width="130" show-overflow-tooltip />
+            <el-table-column prop="supplier_name" label="供应商" min-width="110" />
             <el-table-column label="能力" width="82"><template slot-scope="{row}">{{ capabilityText(row.capability_level) }}</template></el-table-column>
-            <el-table-column label="基本单位可比价" width="130"><template slot-scope="{row}">{{ row.comparable_price == null ? '-' : purchasePrice(row.comparable_price) }}</template></el-table-column>
+            <el-table-column :label="'可比价 (' + (form.currency || 'CNY') + ')'" width="116"><template slot-scope="{row}">{{ row.comparable_price == null ? '-' : purchasePrice(row.comparable_price) }}</template></el-table-column>
             <el-table-column label="综合评分" width="82" align="right"><template slot-scope="{row}">{{ row.recommendation_score == null ? '-' : row.recommendation_score }}</template></el-table-column>
             <el-table-column label="推荐依据" min-width="150"><template slot-scope="{row}"><el-tooltip :content="row.recommendation_explanation || basisText(row.recommendation_basis)" placement="top"><el-tag size="mini" :type="row.recommended ? 'success' : 'info'">{{ basisText(row.recommendation_basis) }}</el-tag></el-tooltip></template></el-table-column>
             <el-table-column label="操作" width="76"><template slot-scope="{row}"><el-button type="text" size="mini" :disabled="!row.auto_selectable || Boolean(form.plan_id)" @click="chooseRecommendation(row)">选用</el-button></template></el-table-column>
@@ -400,6 +403,7 @@
         <purchase-document-lines
             ref="linesTable"
             :type="type"
+            :tax-rates="taxRates"
             :form="form"
             :items="items"
             :suppliers="suppliers"
@@ -429,19 +433,19 @@
             <template v-if="type==='order'">
               <div class="metric-item">
                 <span class="metric-label">{{ form.tax_mode === 'tax_excluded' ? '成交总额（未税）：' : '成交总额（含税）：' }}</span>
-                <strong class="metric-val">¥{{ money(subtotalAmount) }}</strong>
+                <strong class="metric-val">{{ form.currency || 'CNY' }} {{ money(subtotalAmount) }}</strong>
               </div>
               <div class="metric-item">
                 <span class="metric-label">未税金额：</span>
-                <strong class="metric-val">¥{{ money(untaxedAmount) }}</strong>
+                <strong class="metric-val">{{ form.currency || 'CNY' }} {{ money(untaxedAmount) }}</strong>
               </div>
               <div class="metric-item">
                 <span class="metric-label">税额：</span>
-                <strong class="metric-val">¥{{ money(taxAmount) }}</strong>
+                <strong class="metric-val">{{ form.currency || 'CNY' }} {{ money(taxAmount) }}</strong>
               </div>
               <div class="metric-item">
                 <span class="metric-label">含税金额：</span>
-                <strong class="metric-val highlight-green">¥{{ money(totalAmount) }}</strong>
+                <strong class="metric-val highlight-green">{{ form.currency || 'CNY' }} {{ money(totalAmount) }}</strong>
               </div>
             </template>
           </div>
@@ -459,14 +463,14 @@
           <dt>物料行数</dt><dd>{{ form.items.length }} 行</dd>
           <dt>数量汇总</dt><dd class="green-text">{{ quantitySummary }}</dd>
           <template v-if="type==='order'">
-            <dt>{{ form.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）' }}</dt><dd>¥{{ money(subtotalAmount) }}</dd>
-            <dt>整单优惠</dt><dd>¥{{ money(form.discount_amount) }}</dd>
-            <dt>运费</dt><dd>¥{{ money(form.freight_amount) }}</dd>
+            <dt>{{ form.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）' }}</dt><dd>{{ form.currency || 'CNY' }} {{ money(subtotalAmount) }}</dd>
+            <dt>整单优惠</dt><dd>{{ form.currency || 'CNY' }} {{ money(form.discount_amount) }}</dd>
+            <dt>运费</dt><dd>{{ form.currency || 'CNY' }} {{ money(form.freight_amount) }}</dd>
           </template>
           <template v-if="type!=='request'">
-            <dt>未税金额</dt><dd>¥{{ money(untaxedAmount) }}</dd>
-            <dt>税额</dt><dd>¥{{ money(taxAmount) }}</dd>
-            <dt>含税金额</dt><dd class="grand-total">¥{{ money(totalAmount) }}</dd>
+            <dt>未税金额</dt><dd>{{ form.currency || 'CNY' }} {{ money(untaxedAmount) }}</dd>
+            <dt>税额</dt><dd>{{ form.currency || 'CNY' }} {{ money(taxAmount) }}</dd>
+            <dt>含税金额</dt><dd class="grand-total">{{ form.currency || 'CNY' }} {{ money(totalAmount) }}</dd>
           </template>
           <dt v-if="type==='plan'">预计订单数</dt><dd v-if="type==='plan'">{{ expectedOrderCount }} 张</dd>
         </dl>
@@ -490,6 +494,51 @@
   />
 
   <purchase-supplier-override-dialog ref="recommendationOverrides" />
+
+  <el-dialog
+    v-if="type === 'plan' && batchAssignment"
+    :visible.sync="batchAssignment.visible"
+    title="批量指派供应商与报价"
+    width="620px"
+    append-to-body
+    :close-on-click-modal="false"
+  >
+    <el-form @submit.native.prevent :model="batchAssignment" :disabled="batchAssignment.busy" label-position="top" size="small" class="assignment-form">
+      <el-form-item :label="`供应商（已勾选 ${selectedPlanRows.length} 行）`" required>
+        <paged-record-select v-model="batchAssignment.supplierId" :disabled="batchAssignment.busy"
+          entity="suppliers" :params="{ purchase_available: 1 }" :selected-rows.sync="suppliers"
+          title="选择供应商" placeholder="选择可采购供应商" />
+      </el-form-item>
+      <el-form-item label="分配方式">
+        <el-radio-group v-model="batchAssignment.overwrite" class="assignment-modes">
+          <el-radio :label="false">仅补齐剩余未分配数量</el-radio>
+          <el-radio :label="true">覆盖已有分配</el-radio>
+        </el-radio-group>
+        <div class="assignment-note" v-if="batchAssignment.overwrite">将替换勾选行的全部供应商、数量和报价。</div>
+      </el-form-item>
+      <el-form-item :label="batchAssignment.history ? '无历史价时的备用单价（含税）' : '统一采购单价（含税）'" :required="!batchAssignment.history">
+        <erp-money-input v-model="batchAssignment.price" unit-price type="number" step="0.00000001" min="0"
+          :placeholder="batchAssignment.history ? '选填，留空时跳过无历史价的物料' : '按各行采购单位计价，最多 8 位小数'" />
+        <el-checkbox v-if="$can(['purchase.order.view', 'purchase.plan.view', 'master.supplier.view'])" v-model="batchAssignment.history">
+          自动带出该供应商最近采购价（人民币含税）
+        </el-checkbox>
+      </el-form-item>
+      <div class="assignment-fields">
+        <el-form-item label="税率（%）" required>
+          <el-select v-model="batchAssignment.taxRate" placeholder="选择税率">
+            <el-option v-for="rate in taxRates" :key="rate" :label="rate + '%'" :value="rate" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="期望交期">
+          <el-date-picker v-model="batchAssignment.expectedDate" value-format="yyyy-MM-dd" placeholder="留空沿用各行交期" />
+        </el-form-item>
+      </div>
+    </el-form>
+    <template slot="footer">
+      <el-button size="small" @click="batchAssignment.visible = false">取消</el-button>
+      <el-button size="small" type="success" :loading="batchAssignment.busy" @click="confirmBatchAssignment">确认指派</el-button>
+    </template>
+  </el-dialog>
 
   <!-- 采购计划：供应商分配与报价模态弹窗 -->
   <el-dialog
@@ -568,7 +617,7 @@
             <template slot-scope="scope">{{ capabilityText(scope.row.capability_level) }}</template>
           </el-table-column>
           <el-table-column label="基本单位可比价" width="130" align="right">
-            <template slot-scope="scope">{{ scope.row.comparable_price == null ? '-' : '¥' + purchasePrice(scope.row.comparable_price) }}</template>
+            <template slot-scope="scope">{{ scope.row.comparable_price == null ? '-' : (scope.row.currency || 'CNY') + ' ' + purchasePrice(scope.row.comparable_price) }}</template>
           </el-table-column>
           <el-table-column label="综合评分" width="80" align="right">
             <template slot-scope="scope">{{ scope.row.recommendation_score == null ? '-' : scope.row.recommendation_score }}</template>
@@ -597,6 +646,7 @@
               v-model="scope.row.supplier_id"
               size="small"
               placeholder="请选择供应商"
+              :disabled="saving || scope.row._planningPending"
               style="width: 100%"
               @change="handleDialogSplitSupplierChange(activeSplitRow, scope.row)"
              entity="suppliers" :params="{ purchase_available: 1 }" :selected-rows.sync="suppliers" title="选择供应商" />
@@ -627,7 +677,7 @@
               size="small"
               controls-position="right"
               style="width: 100%"
-              @change="handleDialogSplitQuantityChange(activeSplitRow, scope.row)"
+              @change="isActiveDialogSplit(activeSplitRow, scope.row) && handleDialogSplitQuantityChange(activeSplitRow, scope.row)"
             />
           </template>
         </el-table-column>
@@ -641,16 +691,11 @@
             />
           </template>
         </el-table-column>
-        <el-table-column label="税率 (%)" width="85">
+        <el-table-column label="税率 (%)" width="114">
           <template slot-scope="scope">
-            <el-input-number
-              v-model="scope.row.tax_rate"
-              :min="0"
-              :max="100"
-              size="small"
-              controls-position="right"
-              style="width: 100%"
-            />
+            <el-select v-model="scope.row.tax_rate" size="small" placeholder="税率" style="width: 100%">
+              <el-option v-for="rate in taxRateOptions(scope.row.tax_rate)" :key="rate" :label="rate + '%'" :value="rate" />
+            </el-select>
           </template>
         </el-table-column>
         <el-table-column label="成交总额（含税）" width="155" align="right">
@@ -711,7 +756,7 @@
   <footer class="bottom-actions">
     <div class="bottom-actions-left">
       <span class="doc-no-pill">{{ currentDocumentNo }}</span>
-      <span class="bottom-summary-meta">共 {{ form.items.length }} 行物料<template v-if="type==='order'"> · 含税总额 <strong class="green-text">¥{{ money(totalAmount) }}</strong></template><template v-else-if="type==='plan'"> · 预计金额 <strong class="green-text">¥{{ money(totalAmount) }}</strong></template></span>
+      <span class="bottom-summary-meta">共 {{ form.items.length }} 行物料<template v-if="type==='order'"> · 含税总额 <strong class="green-text">{{ form.currency || 'CNY' }} {{ money(totalAmount) }}</strong></template><template v-else-if="type==='plan'"> · 预计金额 <strong class="green-text">{{ form.currency || 'CNY' }} {{ money(totalAmount) }}</strong></template></span>
     </div>
     <div class="bottom-actions-right">
       <el-button size="small" @click="$router.back()">取消返回</el-button>
@@ -724,6 +769,7 @@
 
 <script>
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import financeRules from '@/mixins/financeRules'
 import { purchaseLineAmount, purchaseTaxParts, purchaseCents, amountFromCents, purchaseDecimal, purchasePriceText, purchasePriceRatio, purchasePriceProduct } from '@/utils/purchaseLineAmount'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '@/utils/dateTime'
@@ -737,16 +783,17 @@ import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPan
 import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue, purchaseSourceLocked, purchaseScopeMatches, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import { planAllocation } from '@/utils/purchasePlanAllocation'
+import PurchaseCurrencyField from '@/components/purchase/PurchaseCurrencyField.vue'
 import PurchaseDocumentLines from '@/components/purchase/PurchaseDocumentLines.vue'
 import PurchaseSupplierOverrideDialog from '@/components/purchase/PurchaseSupplierOverrideDialog.vue'
 import purchaseDocumentLineMethods from '@/components/purchase/purchaseDocumentLineMethods'
 
 export default {
-  mixins: [cachedPageRoute],
-  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseSalesCustomContext, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
+  mixins: [cachedPageRoute, financeRules],
+  components: { PurchaseCurrencyField, PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseSalesCustomContext, PurchaseDocumentLines, PurchaseSupplierOverrideDialog },
   props: { type: { type: String, required: true } },
   data: () => ({
-    form: { management_scope: 'factory', items: [] },
+    form: { management_scope: 'factory', currency: 'CNY', items: [] },
     documentRevision: 0,
     savedSalesOrderId: null,
     salesPreviewRows: null,
@@ -772,6 +819,7 @@ export default {
     salesCandidateColumns: [{ prop: 'sales_order_no', label: '销售订单' }, { prop: 'customer_name', label: '客户' }],
     workOrderCandidateColumns: [{ prop: 'work_order_no', label: '工单编号' }, { prop: 'item_name', label: '物料' }, { prop: 'product_name', label: '产品' }],
     selectedPlanRows: [],
+    batchAssignment: null,
     supplierDialogVisible: false,
     loadingExisting: false,
     activeSplitRow: null,
@@ -784,10 +832,13 @@ export default {
     showOrderRecommend: true
   }),
   computed: {
-    salesDemandChanged() {
+    defaultPurchaseTaxRate() { return Number(this.financeRules.default_purchase_tax_rate) },
+    staleSalesDemands() {
       const source = this.salesDemandOrigin
-      return !!source && (this.form.source_type !== 'sales' || Number(this.form.source_id) !== source.orderId
-        || !this.form.items.includes(source.line) || Number(source.line.item_id) !== source.itemId)
+      if (!source) return []
+      if (this.form.source_type !== 'sales' || Number(this.form.source_id) !== source.orderId) return source.entries
+      const lines = new Set(this.form.items)
+      return source.entries.filter(({ line, demand }) => !lines.has(line) || Number(line.item_id) !== Number(demand.item_id))
     },
     salesPreviewOrderId() {
       if (this.type !== 'request' || this.form.source_type !== 'sales' || !this.form.source_id) return null
@@ -801,7 +852,7 @@ export default {
       if (this.salesPreviewOrderId) {
         // 待采入口已有当前行的资料，整单查询返回前可直接查看。换单或换料后不再沿用。
         const source = this.salesDemandOrigin
-        const fallback = source && !this.salesDemandChanged ? [source.demand] : savedRows
+        const fallback = source ? source.entries.map(entry => entry.demand) : savedRows
         return (this.salesPreviewRows || fallback).filter(row => Number(row.sales_order_id) === this.salesPreviewOrderId
           && (!materialIds.size || materialIds.has(Number(row.item_id))))
       }
@@ -931,7 +982,7 @@ export default {
     },
     unallocatedSupplierItemsCount() {
       if (this.type !== 'plan') return 0
-      return (this.form.items || []).filter(line => line.item_id && !this.hasAllocatedSupplier(line)).length
+      return (this.form.items || []).filter(line => line.item_id && (!this.hasAllocatedSupplier(line) || this.hasUnassignedSplit(line) || this.remaining(line) > 0)).length
     },
     uniqueAllocatedSuppliersCount() {
       if (this.type !== 'plan') return 0
@@ -988,13 +1039,16 @@ export default {
     expectedOrderCount() { return new Set(this.form.items.flatMap(i => (i.splits || []).map(s => s.supplier_id).filter(Boolean))).size }
   },
   watch: {
-    salesDemandChanged(changed) {
-      if (!changed) return
-      // 换客户或换料时不能把原销售行的定制说明写入新单，只清理本次带入且未人工修改的备注。
-      const { line, remark } = this.salesDemandOrigin
-      if (this.form.remark === remark) this.form.remark = ''
-      if (line.remark === remark) line.remark = ''
-      this.salesDemandOrigin = null
+    staleSalesDemands(stale) {
+      if (!stale.length) return
+      // 换单时清除原单定制说明，换料或删行时只清理失效行；手工改过的备注始终保留。
+      const source = this.salesDemandOrigin
+      if (this.form.remark === source.remark) this.form.remark = ''
+      stale.forEach(({ line, remark }) => {
+        if (line.remark === remark) line.remark = ''
+      })
+      const entries = source.entries.filter(entry => !stale.includes(entry))
+      this.salesDemandOrigin = entries.length ? { ...source, entries } : null
     },
     async salesPreviewOrderId(id) {
       const revision = ++this.salesPreviewRevision
@@ -1018,6 +1072,11 @@ export default {
     }
   },
   async mounted() { await this.initializeDocument() },
+  deactivated() {
+    // 取消尚未确认的整批报价，不丢弃已写入明细的编辑内容。
+    if (this.batchAssignment) this.batchAssignment.visible = false
+    this.supplierDialogVisible = false
+  },
   beforeDestroy() { ++this.documentRevision; ++this.warehouseRevision; this.$refs.recommendationOverrides?.cancel() },
   methods: {
     ...purchaseDocumentLineMethods,
@@ -1072,6 +1131,7 @@ export default {
         this.pickerTarget = null
         if (this.$refs.itemPicker) this.$refs.itemPicker.visible = false
         this.supplierDialogVisible = false
+        this.batchAssignment = null
         this.activeSplitRow = null
         this.selectedPlanRows = []
         this.selectedRequestRows = []
@@ -1100,7 +1160,23 @@ export default {
       return true
     },
     async initializeMissingPlanningLines() {
-      await Promise.all(this.form.items.filter(line => line.item_id && !line.purchase_unit_id).map(line => this.loadLineConversions(line)))
+      const lines = this.form.items.filter(line => line.item_id && !line.purchase_unit_id)
+      if (!lines.length) return true
+      const revision = this.documentRevision
+      this.loadingExisting = true
+      try {
+        // 多选新增与编辑回显共用批量单位及预览，不能每行各发两次请求。
+        await this.initializeDocumentLines(this.form, lines, revision, true)
+        return revision === this.documentRevision
+      } catch (error) {
+        if (revision !== this.documentRevision) return false
+        const message = error.userMessage || '采购单位加载失败，请重新选择采购单位'
+        lines.forEach(line => this.$set(line, '_planningError', message))
+        this.$message.error(message)
+        return false
+      } finally {
+        if (revision === this.documentRevision) this.loadingExisting = false
+      }
     },
     currentSelectedItems() {
       return (this.form.items || [])
@@ -1128,7 +1204,7 @@ export default {
           this.addRequestLine()
         }
         this.$message.success('已批量删除所选行')
-      } catch (e) {
+      } catch {
         // cancel
       }
     },
@@ -1139,7 +1215,7 @@ export default {
         this.addRequestLine()
         this.selectedRequestRows = []
         this.$message.success('已清空物料明细')
-      } catch (e) {
+      } catch {
         // cancel
       }
     },
@@ -1250,7 +1326,7 @@ export default {
           })
           this.$message.success(`已为 ${this.selectedRequestRows.length} 行设置采购交期：${value}`)
         }
-      } catch (e) {
+      } catch {
         // cancel
       }
     },
@@ -1279,6 +1355,7 @@ export default {
       this.warehouses = []
       if (this.$refs.itemPicker) this.$refs.itemPicker.visible = false
       this.supplierDialogVisible = false
+      this.batchAssignment = null
       this.activeSplitRow = null
       this.selectedPlanRows = []
       this.selectedRequestRows = []
@@ -1291,6 +1368,11 @@ export default {
       this.recommendations = []
       this.reservation = null
       if (this.accessIssue) return
+      if (this.type !== 'request') {
+        this.loadingExisting = true
+        await this.loadFinanceRules()
+        if (revision !== this.documentRevision) return
+      }
       if (this.pageRoute.params.id) {
         this.loadingExisting = true
         this.form = { management_scope: 'factory', items: [] }
@@ -1304,45 +1386,81 @@ export default {
       else {
         this.loadingExisting = false
         this.initBlank()
-        if (this.type === 'request' && this.pageRoute.query.sales_demand_id) {
+        if (this.type === 'request' && ('sales_demand_ids' in this.pageRoute.query || 'sales_demand_id' in this.pageRoute.query)) {
           this.loadingExisting = true
           try { await this.applySalesDemand(revision) }
           catch (error) {
             if (revision === this.documentRevision) {
               this.form.items = []
-              this.$message.error(error.userMessage || error.message || '销售待采需求带入失败')
+              this.documentIssue = error.userMessage || error.message || '销售待采需求带入失败，请返回列表刷新'
             }
             return
           } finally { if (revision === this.documentRevision) this.loadingExisting = false }
         }
-        if (revision === this.documentRevision && this.type === 'request') {
+        if (revision === this.documentRevision && ['order', 'request'].includes(this.type)) {
           // 初始化替换表单会触发 Element 自动校验，首次展示只标必填。
-          this.$nextTick(() => this.$refs.headerForm?.clearValidate('required_date'))
+          this.$nextTick(() => this.$refs.headerForm?.clearValidate(this.type === 'order' ? 'expected_arrival_date' : 'required_date'))
         }
         if (revision === this.documentRevision) await this.reserveNumber()
       }
       if (revision === this.documentRevision && !this.documentIssue) await this.loadScopedWarehouses()
     },
     async applySalesDemand(revision) {
-      const fulfillmentId = this.pageRoute.query.sales_demand_id
-      const { data } = await listPurchaseSalesDemands({ fulfillment_id: fulfillmentId, per_page: 10 })
-      if (revision !== this.documentRevision) return
-      const demand = (data.data || []).find(row => Number(row.fulfillment_id) === Number(fulfillmentId))
-      const pendingQty = Number(demand?.pending_base_qty)
-      if (!demand?.item || !Number.isFinite(pendingQty) || pendingQty <= 0) throw new Error('该销售需求已变化或已不在待采范围，请返回列表刷新')
-      const remark = `${demand.sales_order_no} 第 ${demand.line_no} 行${demand.is_special_customized ? ' · 特殊定制：' + (demand.customization_description || '') : ''}`
-      const line = {
-        item_id: demand.item_id, item: demand.item, spec_model: demand.spec || '',
-        purchase_unit_id: demand.base_unit_id, purchase_quantity: pendingQty,
-        expected_date: String(demand.required_delivery_date || '').slice(0, 10),
-        warehouse_id: null, priority: 'normal', remark, _conversionOptions: []
+      const { sales_demand_ids, sales_demand_id } = this.pageRoute.query
+      const ids = [...new Set(String(sales_demand_ids ?? sales_demand_id).split(','))]
+      if (ids.some(id => !/^[1-9]\d*$/.test(id))) throw new Error('销售待采需求编号无效，请返回列表重新选择')
+      // 只传履约 ID，按服务端可见范围重新扣除在途量。缺少任何已选行都不能静默生成部分申请。
+      const byId = new Map()
+      for (let i = 0; i < ids.length; i += 100) {
+        const batch = ids.slice(i, i + 100)
+        const { data } = await listPurchaseSalesDemands({ fulfillment_ids: batch, per_page: batch.length })
+        if (revision !== this.documentRevision) return
+        for (const row of data.data || []) byId.set(String(row.fulfillment_id), row)
       }
-      this.form = { ...this.form, management_scope: 'factory', source_type: 'sales', required_date: line.expected_date,
-        source_id: demand.sales_order_id, source_no: demand.sales_order_no, remark, items: [line] }
-      this.salesDemandOrigin = { orderId: Number(demand.sales_order_id), itemId: Number(demand.item_id), line, remark, demand }
-      this.rememberItem(demand.item)
-      // 待采量按销售冻结的基本单位带入，不能把销售单位数量误当采购单位数量。
-      await this.loadLineConversions(line, false)
+      const demands = ids.map(id => byId.get(id))
+      if (demands.some(row => !row?.item || !Number.isFinite(Number(row.pending_base_qty)) || !(row.pending_base_qty > 0))) {
+        throw new Error('所选销售需求已变化或已不在待采范围，请返回列表刷新后重新选择')
+      }
+      const first = demands[0]
+      if (demands.some(row => row.sales_order_id !== first.sales_order_id)) {
+        throw new Error('一张采购申请只能关联一个销售订单，请返回列表按销售订单分别办理')
+      }
+      const entries = demands.map(demand => {
+        if (!purchaseScopeMatches(demand.item, 'factory')) throw new Error('销售来源采购申请仅支持工厂物料，请返回列表核对')
+        // 待采量是基本单位数量，不能当成默认的整箱、整卷采购数量。
+        const unitId = this.canonicalUnit(demand.item.unit)?.id
+        if (!unitId || (demand.base_unit_id && Number(demand.base_unit_id) !== Number(unitId))) {
+          throw new Error(`${demand.sales_order_no} 第 ${demand.line_no} 行的基本单位缺失或已变化，请核对物料档案`)
+        }
+        const remark = `${demand.sales_order_no} 第 ${demand.line_no} 行${demand.is_special_customized ? ' · 特殊定制：' + (demand.customization_description || '') : ''}`
+        const line = {
+          item_id: demand.item_id, item: demand.item, spec_model: demand.spec || '',
+          purchase_unit_id: unitId, purchase_quantity: Number(demand.pending_base_qty),
+          expected_date: String(demand.required_delivery_date || '').slice(0, 10),
+          warehouse_id: null, priority: 'normal', remark, _conversionOptions: []
+        }
+        return { demand, line, remark }
+      })
+      const items = entries.map(entry => entry.line)
+      const { data } = await batchPreviewPurchaseConversions({
+        item_ids: [...new Set(items.map(line => line.item_id))],
+        selections: items.map(line => ({ item_id: line.item_id, unit_id: line.purchase_unit_id })),
+        lines: items.map(line => this.planningPreviewPayload(line))
+      })
+      if (revision !== this.documentRevision) return
+      items.forEach((line, index) => {
+        this.rememberItem(line.item)
+        this.applyLineConversionOptions(line, data.data.options[line.item_id] || [], false)
+        const preview = data.data.previews[index]
+        if (preview?.data) this.applyPlanningPreview(line, line, preview.data)
+        else this.$set(line, '_planningError', preview?.error || '采购换算计算失败')
+      })
+      const remark = items.length === 1 ? items[0].remark : first.sales_order_no + ' · 合并待采需求'
+      this.form = {
+        ...this.form, management_scope: 'factory', source_type: 'sales', required_date: items[0].expected_date,
+        source_id: first.sales_order_id, source_no: first.sales_order_no, remark, items
+      }
+      this.salesDemandOrigin = { orderId: Number(first.sales_order_id), entries, remark }
     },
     initBlank() {
       const today = new Date().toISOString().slice(0, 10)
@@ -1351,7 +1469,7 @@ export default {
       const managementScope = validPurchaseScope(scope) ? scope : 'factory'
       if (this.type === 'request') this.form = { management_scope: managementScope, request_no: '', request_date: today, required_date: '', source_type: 'manual', items: [{ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: '', warehouse_id: this.defaultWarehouseId || null, priority: 'normal' }] }
       if (this.type === 'plan') this.form = { management_scope: managementScope, plan_no: '', plan_date: today, items: [{ _rowKey: Date.now(), item_id: null, spec_model: '', unit_id: null, purchase_quantity: 1, expected_date: this.defaultExpectedDate || '', splits: [] }] }
-      if (this.type === 'order') this.form = { management_scope: managementScope, purchase_order_no: '', supplier_id: null, order_date: today, expected_arrival_date: '', currency: 'CNY', tax_mode: 'tax_included', freight_amount: 0, discount_amount: 0, items: [{ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: 13, expected_arrival_date: '' }] }
+      if (this.type === 'order') this.form = { management_scope: managementScope, purchase_order_no: '', supplier_id: null, order_date: today, expected_arrival_date: '', currency: 'CNY', tax_mode: 'tax_included', freight_amount: 0, discount_amount: 0, items: [{ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: this.defaultPurchaseTaxRate, expected_arrival_date: '' }] }
     },
     async reserveNumber() {
       const revision = this.documentRevision
@@ -1380,6 +1498,10 @@ export default {
         return
       }
       if (data.supplier) this.suppliers = [data.supplier]
+      if (this.type === 'plan') {
+        const assigned = (data.items || []).flatMap(line => line.splits || []).map(split => split.supplier).filter(Boolean)
+        this.suppliers = [...new Map(assigned.map(supplier => [supplier.id, supplier])).values()]
+      }
       this.attachmentDraftToken = ''
       ;(data.items || []).forEach(line => this.rememberItem(line.item))
       let document
@@ -1390,7 +1512,11 @@ export default {
       }
       if (this.type === 'plan') document = { ...data, items: (data.items || []).map(i => ({ _rowKey: i.id || (Date.now() + Math.random()), ...i, spec_model: i.spec_model || i.item?.spec_model || i.item?.spec || i.item?.model || '', purchase_quantity: Number(i.purchase_conversion_snapshot?.purchase_qty ?? i.required_qty ?? i.plan_qty), purchase_unit_id: i.purchase_conversion_snapshot?.purchase_unit_id || i.unit_id, splits: (i.splits || []).map(s => ({ ...s, purchase_quantity: Number(s.purchase_conversion_snapshot?.purchase_qty ?? s.purchase_qty), purchase_unit_id: s.purchase_conversion_snapshot?.purchase_unit_id || i.unit_id, purchase_unit_price: purchasePriceText(s.purchase_conversion_snapshot?.purchase_unit_price ?? s.unit_price), unit_price: purchasePriceText(s.unit_price), tax_rate: Number(s.tax_rate) })) })) }
       if (this.type === 'order') document = { ...data, discount_amount: Number(data.discount_amount || 0), freight_amount: Number(data.freight_amount || 0), items: (data.items || []).map(i => ({ ...i, spec_model: i.spec_model || i.item?.spec_model || i.item?.spec || i.item?.model || '', qty: Number(i.purchase_qty || i.order_qty), unit_price: purchasePriceText(i.purchase_unit_price ?? i.unit_price), amount: roundInvoiceAmount(i.amount ?? purchaseLineAmount(i.purchase_qty || i.order_qty, i.purchase_unit_price ?? i.unit_price)), tax_rate: Number(i.tax_rate), _conversionOptions: [] })) }
-      const lines = document.items
+      await this.initializeDocumentLines(document, document.items, revision)
+      // 初始化完成后才挂载行选择器，避免其 immediate watcher 再逐行解析已选单位。
+      if (revision === this.documentRevision) this.form = document
+    },
+    async initializeDocumentLines(document, lines, revision, chooseDefault = false) {
       const { data: conversionData } = await batchPreviewPurchaseConversions({
         item_ids: [...new Set(lines.map(line => line.item_id).filter(Boolean))],
         selections: lines.flatMap(line => [line, ...(line.splits || [])].map(row => ({
@@ -1399,10 +1525,12 @@ export default {
       })
       if (revision !== this.documentRevision) return
       const jobs = []
+      let adjusted = 0
       for (const line of lines) {
         const snap = line.purchase_conversion_snapshot
         if (snap) this.$set(line, 'purchase_unit_id', snap.purchase_unit_id)
-        this.applyLineConversionOptions(line, conversionData.data.options[line.item_id] || [], false)
+        this.applyLineConversionOptions(line, conversionData.data.options[line.item_id] || [], chooseDefault)
+        if (chooseDefault && this.adjustDefaultQuantity(line, lines.length > 1)) adjusted++
         if (['request', 'plan'].includes(this.type)) jobs.push({ line, target: line, payload: this.planningPreviewPayload(line, null, document.id) })
         else this.applyConversion(line, false)
         if (this.type === 'plan') {
@@ -1412,11 +1540,8 @@ export default {
           }
         }
       }
-      if (revision !== this.documentRevision) return
-      if (!jobs.length) {
-        this.form = document
-        return
-      }
+      if (revision !== this.documentRevision || !jobs.length) return
+      if (adjusted && lines.length > 1) this.$message.info(`已按库存单位精度调整 ${adjusted} 行默认采购量，请核对`)
       jobs.forEach(job => {
         job.revision = Number(job.target._planningRevision || 0) + 1
         this.$set(job.target, '_planningRevision', job.revision)
@@ -1436,8 +1561,6 @@ export default {
         jobs.filter(current).forEach(job => this.$set(job.target, '_planningError', error.userMessage || '采购换算计算失败'))
       } finally {
         jobs.filter(current).forEach(job => this.$set(job.target, '_planningPending', false))
-        // 初始化完成后才挂载行选择器，避免其 immediate watcher 再逐行解析已选单位。
-        if (revision === this.documentRevision) this.form = document
       }
     },
     addPlanItem() {
@@ -1458,15 +1581,10 @@ export default {
       const defaultWarehouse = this.defaultWarehouseId || this.form.items.find(r => r.warehouse_id)?.warehouse_id || null
       this.form.items.push({ item_id: null, spec_model: '', purchase_quantity: 1, expected_date: defaultDate, warehouse_id: defaultWarehouse, priority: 'normal' })
     },
-    async addSplit() {
-      if (!this.activeLine.item_id) return this.$message.warning('请先选择物料')
-      const split = { supplier_id: null, purchase_unit_id: this.activeLine.purchase_unit_id, purchase_quantity: this.remainingPurchaseQuantity(this.activeLine), purchase_unit_price: 0, tax_rate: 13 }
-      this.activeLine.splits.push(split)
-      await this.initializeSplit(this.activeLine, split)
-    },
+    addSplit() { return this.addSplitToLine(this.activeLine) },
     addLine() {
       if (this.type === 'order' && this.form.plan_id) return this.$message.warning('计划生成订单须保留计划明细')
-      this.form.items.push({ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: 13, expected_arrival_date: this.form.expected_arrival_date || '', purchase_unit_id: null, _conversionOptions: [] })
+      this.form.items.push({ item_id: null, spec_model: '', qty: 1, unit_price: 0, amount: 0, tax_rate: this.defaultPurchaseTaxRate, expected_arrival_date: this.form.expected_arrival_date || '', purchase_unit_id: null, _conversionOptions: [] })
       this.activeIndex = this.form.items.length - 1
       this.recommendations = []
     },
@@ -1527,16 +1645,16 @@ export default {
           return { line_key: index, item_id: line.item_id, base_unit_price: purchasePriceRatio(line.unit_price, factor) }
         })
         if (!lines.length) return []
-        const res = await checkPurchasePrices({ supplier_id: this.form.supplier_id || null, exclude_order_id: this.pageRoute.params.id ? Number(this.pageRoute.params.id) : null, lines })
+        const res = await checkPurchasePrices({ currency: this.form.currency, supplier_id: this.form.supplier_id || null, exclude_order_id: this.pageRoute.params.id ? Number(this.pageRoute.params.id) : null, lines })
         return priceWarnings(res.data.data)
-      } catch (e) { return [] }
+      } catch { return [] }
     },
     async latestSupplierPrice(supplierId, itemId) {
       if (!supplierId || !itemId || !this.$can(['purchase.order.view', 'purchase.plan.view', 'master.supplier.view'])) return null
       try {
-        const res = await listPriceHistories({ supplier_id: supplierId, item_id: itemId, per_page: 1 })
+        const res = await listPriceHistories({ currency: this.form.currency || 'CNY', supplier_id: supplierId, item_id: itemId, per_page: 1 })
         return (res.data.data || [])[0] || null
-      } catch (e) { return null }
+      } catch { return null }
     },
     priceForUnit(history, unitId, factor) {
       if (!history) return 0
@@ -1544,15 +1662,39 @@ export default {
       const base = Number(history.base_unit_price) > 0 ? history.base_unit_price : purchasePriceRatio(history.price || 0, history.conversion_factor_snapshot)
       return purchasePriceProduct(base, factor)
     },
+    async changeCurrency(currency) {
+      const order = this.form
+      if (currency === order.currency) return
+      if (order.currency && (Number(order.freight_amount) || Number(order.discount_amount) || order.items.some(line => Number(line.unit_price) || Number(line.amount)))) {
+        try {
+          await this.$confirm(`切换到 ${currency} 后，已填金额将按新币种计价，不自动换算。请重新核对单价、优惠和运费。`, '切换采购币种', { type: 'warning' })
+        } catch { return }
+        if (order !== this.form) return
+      }
+      this.$set(order, 'currency', currency)
+      ++this.recommendationRevision
+      this.recommendations = []
+      this.recommendLoading = false
+      order.items.forEach(line => {
+        if (line._priceHint) {
+          this.$set(line, 'unit_price', 0)
+          this.handleOrderPriceChange(line)
+        }
+        this.fillReferencePrice(line)
+      })
+    },
     async fillReferencePrice(line) {
       if (this.type !== 'order' || !line || !line.item_id || Number(line.unit_price || 0) > 0) return
-      const history = await this.latestSupplierPrice(this.form.supplier_id, line.item_id)
-      if (!history || Number(line.unit_price || 0) > 0) return
+      const { supplier_id, currency } = this.form
+      const itemId = line.item_id
+      const history = await this.latestSupplierPrice(supplier_id, itemId)
+      if (!history || history.currency !== currency || currency !== this.form.currency || itemId !== line.item_id ||
+        supplier_id !== this.form.supplier_id || Number(line.unit_price || 0) > 0) return
       const price = this.priceForUnit(history, line.purchase_unit_id, this.effectiveConversionFactor(line))
       if (!(price > 0)) return
       this.$set(line, 'unit_price', price)
       this.handleOrderPriceChange(line)
-      this.$set(line, '_priceHint', `已带出 ${String(history.effective_date || '').slice(0, 10)} 采购价`)
+      this.$set(line, '_priceHint', `已带出 ${String(history.effective_date || '').slice(0, 10)} ${currency} 采购价`)
     },
     openBatchItemPicker() {
       if (!validPurchaseScope(this.form.management_scope)) return this.$message.warning('请先明确单据管理类型')
@@ -1604,7 +1746,7 @@ export default {
             qty: 1,
             unit_price: 0,
             amount: 0,
-            tax_rate: 13,
+            tax_rate: this.defaultPurchaseTaxRate,
             expected_arrival_date: defaultOrderArrivalDate,
             purchase_unit_id: null,
             _conversionOptions: []
@@ -1639,11 +1781,11 @@ export default {
             await this.loadLineConversions(line, true)
             if (documentRevision !== this.documentRevision || !this.form.items.includes(line)) return
             await this.fillReferencePrice(line)
-          } catch (e) { /* keep manual unit selectable */ }
+          } catch { /* keep manual unit selectable */ }
         }))
         this.activeIndex = Math.max(0, this.form.items.length - 1)
       } else {
-        await this.initializeMissingPlanningLines()
+        if (!await this.initializeMissingPlanningLines()) return
       }
       this.$message.success(`已添加 ${newItems.length} 个新物料明细`)
     },
@@ -1705,6 +1847,123 @@ export default {
     handlePlanSelectionChange(rows) {
       this.selectedPlanRows = rows
     },
+    openBatchAssignment() {
+      if (this.saveDisabled || !this.selectedPlanRows.length) return
+      this.batchAssignment = {
+        visible: true, busy: false, supplierId: null, overwrite: false,
+        history: false, price: '', taxRate: this.defaultPurchaseTaxRate, expectedDate: ''
+      }
+    },
+    async confirmBatchAssignment() {
+      const draft = this.batchAssignment
+      if (!draft?.visible || draft.busy || this.saveDisabled || !this.selectedPlanRows.length) return
+      if (!draft.supplierId) return this.$message.warning('请选择供应商')
+      if (!Number.isFinite(draft.taxRate)) return this.$message.warning('请填写税率')
+      const fallback = purchaseDecimal(draft.price)
+      if ((!draft.history || fallback) && (!(Number(fallback) > 0) || !/^\d+(\.\d{1,8})?$/.test(fallback))) {
+        return this.$message.warning('采购单价必须大于 0，最多 8 位小数')
+      }
+      const revision = this.documentRevision
+      const current = () => !this._isDestroyed && this.isPageRouteActive && this.documentRevision === revision &&
+        this.batchAssignment === draft && draft.visible && !this.saveDisabled
+      draft.busy = true
+      try {
+        const jobs = []
+        const placeholders = []
+        for (const line of this.selectedPlanRows) {
+          if (!line.item_id || line._planningPending || line._planningError || !line._planningPreview?.conversion_fingerprint) {
+            return this.$message.warning('请先完成勾选行的物料、采购单位及数量换算')
+          }
+          // 打开过单行弹窗可能留下空供应商占位。只计算实际已分配量，且不同采购单位统一按库存单位求差。
+          const kept = draft.overwrite ? [] : (line.splits || []).filter(split => split.supplier_id)
+          const allocation = planAllocation({ ...line, splits: kept })
+          if (['pending', 'error', 'over'].includes(allocation.state)) {
+            return this.$message.warning(`${this.itemName(line.item_id)} 的供应商数量尚未确认或超出计划，请先核对`)
+          }
+          if (allocation.balanced) {
+            // 已配平的行不能再叠加采购量。无供应商的空白行也会阻断保存，只清理没有报价和备注的占位。
+            if (kept.length !== line.splits.length) {
+              if (line.splits.some(s => !s.supplier_id && (s.recommended_supplier_id_snapshot || s.remark || Number(s.purchase_unit_price) || Number(s.amount)))) {
+                return this.$message.warning(`${this.itemName(line.item_id)} 已配平，另有未指定供应商的报价或备注，请先单独核对`)
+              }
+              placeholders.push({ line, kept })
+            }
+            continue
+          }
+          const factor = Number(line._planningPreview.conversion_factor_snapshot)
+          const quantity = Number((allocation.delta / factor).toFixed(4))
+          if (!(quantity > 0) || Math.abs(quantity * factor - allocation.delta) > 0.00000001) {
+            return this.$message.warning(`${this.itemName(line.item_id)} 的剩余量不能按当前采购单位配平，请单独分配`)
+          }
+          // 覆盖旧报价时仍保留推荐依据，保存前沿用原有的非推荐供应商调整原因校验。
+          const recommendations = (line.splits || []).filter(row => !kept.includes(row) && row.recommended_supplier_id_snapshot)
+          if (new Set(recommendations.map(row => Number(row.recommended_supplier_id_snapshot))).size > 1) {
+            return this.$message.warning(`${this.itemName(line.item_id)} 有多份不同的供应商推荐，请单独调整`)
+          }
+          const previous = recommendations[0]
+          jobs.push({ line, kept, split: {
+            recommended_supplier_id_snapshot: previous?.recommended_supplier_id_snapshot,
+            recommended_price_snapshot: previous?.recommended_price_snapshot,
+            recommendation_basis_snapshot: previous?.recommendation_basis_snapshot,
+            recommendation_time: previous?.recommendation_time,
+            supplier_id: draft.supplierId, purchase_unit_id: line.purchase_unit_id, purchase_quantity: quantity,
+            tax_rate: draft.taxRate, expected_date: draft.expectedDate || line.expected_date || ''
+          } })
+        }
+        const clearPlaceholders = () => placeholders.forEach(({ line, kept }) => this.$set(line, 'splits', kept))
+        if (!jobs.length) {
+          clearPlaceholders()
+          draft.visible = false
+          return this.$message.info(placeholders.length ? '勾选行均已配平，已清理空白分配行' : '勾选行均已配平，无剩余数量')
+        }
+        const histories = new Map()
+        if (draft.history) {
+          const ids = [...new Set(jobs.map(job => Number(job.line.item_id)))]
+          for (let i = 0; i < ids.length; i += 100) {
+            const { data } = await listPriceHistories({
+              currency: this.form.currency || 'CNY', supplier_id: draft.supplierId, management_scope: this.form.management_scope, latest_item_ids: ids.slice(i, i + 100)
+            })
+            if (!current()) return
+            data.data.forEach(row => histories.set(Number(row.item_id), row))
+          }
+        }
+        const priced = jobs.filter(({ line, split }) => {
+          const price = histories.get(Number(line.item_id))
+          const snap = line._planningPreview
+          // 同一包装优先使用历史原价。包装系数变更后，即使单位名称相同也须按可比的基本单价换算。
+          const sameUnit = price && Number(price.unit_id) === Number(line.purchase_unit_id) &&
+            Number(price.conversion_factor_snapshot) === Number(snap.conversion_factor_snapshot)
+          const unitPrice = price && Number(price.base_unit_id) === Number(snap.base_unit_id)
+            ? (sameUnit && Number(price.price) > 0 ? purchasePriceText(price.price) : purchasePriceProduct(price.base_unit_price, snap.conversion_factor_snapshot))
+            : null
+          split.purchase_unit_price = Number(unitPrice) > 0 ? unitPrice : fallback
+          if (!split.purchase_unit_price) return false
+          split.amount = purchaseLineAmount(split.purchase_quantity, split.purchase_unit_price)
+          return true
+        })
+        if (!priced.length) return this.$message.warning('勾选物料没有可用历史价，请填写备用单价')
+        // 先批量校验临时拆分，全部可配平后再同帧写入。失败或取消不会提前清掉旧供应商。
+        const { data } = await batchPreviewPurchaseConversions({
+          lines: priced.map(({ line, split }) => this.planningPreviewPayload(line, split))
+        })
+        if (!current()) return
+        for (const [index, { line, split, kept }] of priced.entries()) {
+          const preview = data.data.previews[index]
+          if (!preview?.data) return this.$message.error(`${this.itemName(line.item_id)}：${preview?.error || '采购换算失败'}`)
+          this.applyPlanningPreview(line, split, preview.data)
+          if (!planAllocation({ ...line, splits: [...kept, split] }).balanced || !(Number(split.amount) > 0)) {
+            return this.$message.warning(`${this.itemName(line.item_id)} 未配平或成交金额不足 0.01 元，请核对数量及报价`)
+          }
+        }
+        clearPlaceholders()
+        priced.forEach(({ line, kept, split }) => this.$set(line, 'splits', [...kept, split]))
+        draft.visible = false
+        const skipped = jobs.length - priced.length
+        this.$message.success(`已指派 ${priced.length} 行${skipped ? `，${skipped} 行无历史价已跳过` : ''}`)
+      } catch (error) {
+        if (current()) this.$message.error(error.userMessage || '批量报价或换算失败，原分配已保留')
+      } finally { draft.busy = false }
+    },
     async removeSelectedPlanLines() {
       if (!this.selectedPlanRows.length) return
       try {
@@ -1715,7 +1974,7 @@ export default {
           this.addPlanItem()
         }
         this.$message.success('已批量删除所选物料行')
-      } catch (e) {}
+      } catch { /* 取消本次批量操作 */ }
     },
     async clearAllPlanLines() {
       try {
@@ -1724,7 +1983,7 @@ export default {
         this.addPlanItem()
         this.selectedPlanRows = []
         this.$message.success('已清空计划物料明细')
-      } catch (e) {}
+      } catch { /* 取消本次批量操作 */ }
     },
     togglePlanExpandAll() {
       this.isPlanAllExpanded = !this.isPlanAllExpanded
@@ -1746,7 +2005,7 @@ export default {
           purchase_unit_id: row.purchase_unit_id,
           purchase_quantity: rem > 0 ? rem : (row.purchase_quantity || 1),
           purchase_unit_price: 0,
-          tax_rate: 13,
+          tax_rate: this.defaultPurchaseTaxRate,
           expected_date: row.expected_date || ''
         }
         row.splits.push(split)
@@ -1782,48 +2041,74 @@ export default {
     closeSupplierSplitDialog() {
       this.supplierDialogVisible = false
     },
+    isActiveDialogSplit(row, split) {
+      return !this._isDestroyed && this.isPageRouteActive && !this.saving && !this.loadingExisting &&
+        this.supplierDialogVisible && this.activeSplitRow === row && this.form.items.includes(row) && row?.splits?.includes(split)
+    },
     async handleDialogSplitSupplierChange(row, split) {
-      if (split && !split.purchase_unit_id) {
-        this.$set(split, 'purchase_unit_id', row.purchase_unit_id)
+      // 供应商不参与单位换算。关闭弹窗、保存重建明细后，旧选择器的回调不能拿旧 ID 再发预览。
+      if (!this.isActiveDialogSplit(row, split)) return
+      const revision = this.documentRevision
+      const lineId = row.id
+      const splitId = split.id
+      const supplierId = split.supplier_id
+      const current = () => this.isActiveDialogSplit(row, split) && revision === this.documentRevision &&
+        lineId === row.id && splitId === split.id && split.supplier_id === supplierId &&
+        !split._planningError && !split._planningPending && !(Number(split.purchase_unit_price) > 0)
+      if (!split.purchase_unit_id || (!split._planningPreview && !split._planningPending)) {
+        if (!split.purchase_unit_id) this.$set(split, 'purchase_unit_id', row.purchase_unit_id)
+        await this.refreshPlanning(row, split)
       }
-      await this.refreshPlanning(row, split)
-      // 选定供应商后带出该供应商最近一次采购价（仅单价为空时）。
-      if (!split || !split.supplier_id || purchasePriceText(split.purchase_unit_price || 0) > 0) return
-      const history = await this.latestSupplierPrice(split.supplier_id, row.item_id)
+      if (!supplierId || !current()) return
+      const planningRevision = split._planningRevision
+      const history = await this.latestSupplierPrice(supplierId, row.item_id)
+      if (!current() || split._planningRevision !== planningRevision) return
       const factor = Number(split._planningPreview?.conversion_factor_snapshot || row._planningPreview?.conversion_factor_snapshot || 0)
       const price = this.priceForUnit(history, split.purchase_unit_id, factor)
-      if (!(price > 0) || purchasePriceText(split.purchase_unit_price || 0) > 0) return
+      if (!(price > 0)) return
       this.$set(split, 'purchase_unit_price', price)
       this.handleDialogSplitPriceChange(split)
-      this.$message.info(`已带出 ${this.supplierName(split.supplier_id)} ${String(history.effective_date || '').slice(0, 10)} 的采购价 ¥${this.purchasePrice(price)}，可修改`)
+      this.$message.info(`已带出 ${this.supplierName(split.supplier_id)} ${String(history.effective_date || '').slice(0, 10)} 的采购价 ${history.currency} ${this.purchasePrice(price)}，可修改`)
     },
     handleDialogSplitUnitChange(row, split) {
+      if (!this.isActiveDialogSplit(row, split)) return
       this.refreshPlanning(row, split)
     },
     allocationState: planAllocation,
-    async addSplitToLine(line) {
-      if (!line.item_id) return this.$message.warning('请先选择物料')
-      line.splits = line.splits || []
-      const rem = this.remainingPurchaseQuantity(line)
-      let quantity = rem
-      if (!(rem > 0)) {
-        // 已全部分配时，从分配量最大的供应商挪出一个最小单位给新供应商，保持配平，
-        // 避免新行默认 1 造成“超出计划”，用户再按实际情况调整两家的数量。
-        const step = this.purchaseStep(line) || 1
-        const donor = line.splits.filter(s => Number(s.purchase_unit_id) === Number(line.purchase_unit_id)).sort((a, b) => Number(b.purchase_quantity) - Number(a.purchase_quantity))[0]
-        if (donor && Number(donor.purchase_quantity) > step) {
-          donor.purchase_quantity = Number(donor.purchase_quantity) - step
-          this.handleDialogSplitQuantityChange(line, donor)
-          this.$message.info('已从原供应商调出 ' + step + ' 给新供应商，请按实际分配调整数量')
-        }
-        quantity = step
+    nextSplitQuantity(line) {
+      const allocation = planAllocation(line)
+      if (!line._planningPreview || ['pending', 'error', 'over'].includes(allocation.state)) {
+        this.$message.warning('请先完成采购换算并核对已分配数量')
+        return 0
       }
+      const remaining = this.remainingPurchaseQuantity(line)
+      if (remaining > 0) return remaining
+      // 只有采购单位、换算系数相同才能直接调剂，原行和新增行都必须保留正数。
+      const step = this.splitStep(line)
+      const factor = Number(line._planningPreview.conversion_factor_snapshot)
+      const donor = line.splits.filter(s => Number(s.purchase_unit_id) === Number(line.purchase_unit_id) &&
+        Number(s._planningPreview?.conversion_factor_snapshot) === factor && Number(s.purchase_quantity) > step)
+        .sort((a, b) => Number(b.purchase_quantity) - Number(a.purchase_quantity))[0]
+      if (!donor || !step) {
+        this.$message.warning('当前已配平且没有可调剂的同单位数量，请先调整原分配')
+        return 0
+      }
+      donor.purchase_quantity = Number((Number(donor.purchase_quantity) - step).toFixed(4))
+      this.handleDialogSplitQuantityChange(line, donor)
+      this.$message.info('已从原分配调出 ' + step + ' 给新供应商，请核对数量与报价')
+      return step
+    },
+    async addSplitToLine(line) {
+      if (!line?.item_id) return this.$message.warning('请先选择物料')
+      line.splits = line.splits || []
+      const quantity = this.nextSplitQuantity(line)
+      if (!quantity) return
       const split = {
         supplier_id: null,
         purchase_unit_id: line.purchase_unit_id,
         purchase_quantity: quantity,
         purchase_unit_price: 0,
-        tax_rate: 13,
+        tax_rate: this.defaultPurchaseTaxRate,
         expected_date: line.expected_date || ''
       }
       line.splits.push(split)
@@ -1861,11 +2146,13 @@ export default {
       if (existing && Number(existing.purchase_unit_id) !== Number(line.purchase_unit_id)) {
         return this.$message.warning('该分配行的采购单位与推荐报价单位不同，请先统一采购单位后再选用')
       }
+      const quantity = existing ? existing.purchase_quantity : this.nextSplitQuantity(line)
+      if (!quantity) return
       const split = existing || {
         supplier_id: candidate.supplier_id,
-        purchase_quantity: this.remainingPurchaseQuantity(line),
+        purchase_quantity: quantity,
         purchase_unit_id: line.purchase_unit_id,
-        tax_rate: candidate.tax_rate || 0,
+        tax_rate: Number(candidate.tax_rate ?? this.defaultPurchaseTaxRate),
         expected_date: line.expected_date || ''
       }
       this.$set(split, 'supplier_id', candidate.supplier_id)
@@ -1898,29 +2185,18 @@ export default {
           })
           this.$message.success(`已为 ${this.selectedPlanRows.length} 行设置期望交期：${value}`)
         }
-      } catch (e) {}
+      } catch { /* 取消本次批量操作 */ }
     },
     chooseRecommendation(candidate) {
       if (!candidate.auto_selectable) return
+      if (this.type === 'plan') return this.chooseRecommendationForLine(candidate, this.activeLine)
       const snapshot = {
         recommended_supplier_id_snapshot: candidate.recommended ? candidate.supplier_id : (this.recommendations.find(row => row.recommended)?.supplier_id || null),
         recommended_price_snapshot: candidate.comparable_price,
         recommendation_basis_snapshot: candidate.recommendation_basis,
         recommendation_time: erpDateTime(new Date().toISOString(), 19)
       }
-      if (this.type === 'plan') {
-        const existing = (this.activeLine.splits || []).find(row => Number(row.supplier_id) === Number(candidate.supplier_id))
-        const split = existing || { supplier_id: candidate.supplier_id, purchase_quantity: this.remainingPurchaseQuantity(this.activeLine), purchase_unit_id: this.activeLine.purchase_unit_id, tax_rate: candidate.tax_rate || 0 }
-        Object.assign(split, snapshot)
-        if (candidate.comparable_price != null) split.unit_price = candidate.comparable_price
-        if (!existing) this.activeLine.splits.push(split)
-        const price = this.recommendedUnitPrice(candidate, this.activeLine, split)
-        if (price != null) {
-          this.$set(split, 'purchase_unit_price', price)
-          this.handleDialogSplitPriceChange(split)
-        }
-        this.initializeSplit(this.activeLine, split)
-      } else if (this.type === 'order') {
+      if (this.type === 'order') {
         this.form.supplier_id = candidate.supplier_id
         Object.assign(this.activeLine, snapshot)
         const price = this.recommendedUnitPrice(candidate, this.activeLine)
@@ -1989,6 +2265,24 @@ export default {
       this.$message.warning(this.orderConflict)
       return true
     },
+    syncPlanningIdentities(saved, submitted) {
+      // 需求及计划按请求顺序逐行重建，自增 ID 全部变化。提交失败或缓存页再次编辑时必须使用新身份。
+      // 同物料、同供应商均可能重复，不能仅按物料或供应商查找。只写回本次提交的原对象。
+      const ordered = rows => [...(rows || [])].sort((a, b) => Number(a.id) - Number(b.id))
+      const lines = ordered(saved.items)
+      submitted.forEach(({ line, splits }, index) => {
+        const row = lines[index]
+        if (!row || Number(row.item_id) !== Number(line.item_id) || !this.form.items.includes(line)) return
+        this.$set(line, 'id', row.id)
+        const assigned = ordered(row.splits)
+        splits.forEach((split, position) => {
+          const fresh = assigned[position]
+          if (!fresh || Number(fresh.supplier_id) !== Number(split.supplier_id) || !line.splits.includes(split)) return
+          this.$set(split, 'id', fresh.id)
+          this.$set(split, 'plan_item_id', row.id)
+        })
+      })
+    },
     newDraftToken() { return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : `purchase-${Date.now()}-${Math.random().toString(16).slice(2)}` },
     async save(submit) {
       if (this.scopeChanging || this.saving || this.loadingExisting) return
@@ -2028,7 +2322,7 @@ export default {
         // 提交后单据锁定，确认框写清对象和金额，避免误提交。
         const label = { request: '确认采购需求', plan: '提交采购计划', order: '提交采购订单' }[this.type]
         const supplier = this.type === 'order' ? ((this.suppliers.find(row => Number(row.id) === Number(this.form.supplier_id)) || {}).supplier_name || '') : ''
-        const amount = this.type === 'order' ? `，含税金额 ¥${this.money(this.totalAmount)}` : ''
+        const amount = this.type === 'order' ? `，含税金额 ${this.form.currency} ${this.money(this.totalAmount)}` : ''
         // 采购价格预警：单价比历史采购价高出预警比例时，在确认框里逐项列出。
         const warnings = this.type === 'order' ? await this.priceWarningsForSubmit() : []
         if (revision !== this.documentRevision || !this.isPageRouteActive) return
@@ -2038,7 +2332,7 @@ export default {
         const warningHtml = warnings.length ? `<div style="margin-top:8px;padding:8px 10px;border-radius:4px;background:#fff1f2;color:#c0392b;font-size:12px;line-height:1.6"><b>价格预警：</b><br>${warnings.map(line => escape(priceCheckText(line))).join('<br>')}</div>` : ''
         try {
           await this.$confirm(`<p>${escape(summary)}</p>${warningHtml}`, warnings.length ? `${label}（有价格预警）` : label, { type: 'warning', dangerouslyUseHTMLString: true, confirmButtonText: warnings.length ? '确认价格无误并提交' : label, cancelButtonText: '再检查一下' })
-        } catch (e) { return }
+        } catch { return }
       }
       if (revision !== this.documentRevision || !this.isPageRouteActive || document !== this.form || this.saving || this.attachmentUploading) return
       this.saving = true
@@ -2060,6 +2354,7 @@ export default {
           if (this.$route.path !== this.pageRoute.path) window.dispatchEvent(new CustomEvent('erp:purchase-saved', { detail: this.type }))
         }
         const orderLines = this.type === 'order' ? document.items.slice() : []
+        const planningLines = this.type === 'order' ? [] : document.items.map(line => ({ line, splits: [...(line.splits || [])] }))
         let res
         try {
           res = await api(this.payload())
@@ -2074,6 +2369,8 @@ export default {
         const savedNumber = saved[numberField] || document[numberField] || `ID ${savedId}`
         const created = !document.id
         this.$set(document, 'id', savedId)
+        if (planningLines.length) this.syncPlanningIdentities(saved, planningLines)
+        if (this.type === 'plan') this.$set(document, 'plan_status', saved.plan_status)
         if (saved[numberField]) this.$set(document, numberField, saved[numberField])
         if (this.type === 'request') {
           this.$set(document, 'request_status', saved.request_status)
@@ -2141,6 +2438,54 @@ export default {
 <style scoped src="./purchase-form-shared.css"></style>
 <style scoped src="@/components/purchase/purchase-document-detail.css"></style>
 <style scoped>
+.compact-header-form .grid-3 ::v-deep .el-form-item__error {
+  position: static;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.assignment-form .el-form-item {
+  margin-bottom: 14px;
+}
+.assignment-form ::v-deep .el-form-item__label {
+  padding-bottom: 4px;
+  line-height: 22px;
+}
+.assignment-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+.assignment-fields > * {
+  min-width: 0;
+}
+.assignment-fields .el-select,
+.assignment-fields .el-date-editor {
+  width: 100%;
+}
+.assignment-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px 0;
+}
+.assignment-note {
+  color: #b45309;
+  line-height: 20px;
+}
+@media (max-width: 780px) {
+  .assignment-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .assignment-form .el-checkbox {
+    display: flex;
+    align-items: center;
+    white-space: normal;
+    line-height: 20px;
+    margin-top: 8px;
+  }
+}
 .detail-workspace > .purchase-sales-context {
   margin-top: 0;
 }

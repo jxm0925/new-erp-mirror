@@ -4,12 +4,15 @@ namespace App\Services\Erp\Crm;
 
 use App\Models\Erp\CrmOpportunity;
 use App\Models\Erp\SalesCustomer;
+use App\Services\Erp\CachesRequestReads;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 /** 商机可见范围与开单资格的唯一判定入口，不依赖销售订单服务或商机写入流程。 */
 final class OpportunityOrderEligibilityService
 {
+    use CachesRequestReads;
+
     private array $managementDepartments = [];
 
     public function __construct(
@@ -31,9 +34,10 @@ final class OpportunityOrderEligibilityService
     {
         if ($this->all($actor)) return;
         $query->where(function ($visible) use ($actor) {
-            $visible->where(fn ($managed) => $this->applyManageable($managed, $actor))
-                ->orWhere(fn ($delegated) => $this->applyDelegated($delegated, $actor))
-                ->orWhereExists(fn ($collaboration) => $this->collaborationQuery($collaboration, $actor));
+            $visible->where(fn ($managed) => $this->applyManageable($managed, $actor));
+            $owners = app(CrmSalesDelegationService::class)->activeOwnerIds($actor);
+            if ($owners) $visible->orWhereIn('erp_crm_opportunities.owner_legacy_id', $owners);
+            $visible->orWhereExists(fn ($collaboration) => $this->collaborationQuery($collaboration, $actor));
         });
     }
 
@@ -44,7 +48,8 @@ final class OpportunityOrderEligibilityService
 
     public function applyDelegated(Builder $query, object $actor): void
     {
-        $query->whereIn('erp_crm_opportunities.owner_legacy_id', app(CrmSalesDelegationService::class)->activeOwners($actor));
+        // 独立的“代班”页签在无人代班时必须返回空集。
+        $query->whereIn('erp_crm_opportunities.owner_legacy_id', app(CrmSalesDelegationService::class)->activeOwnerIds($actor));
     }
 
     public function delegated(CrmOpportunity $opportunity, object $actor, bool $lock = false): bool
@@ -69,9 +74,21 @@ final class OpportunityOrderEligibilityService
         return $this->managesOwner((int) $opportunity->owner_legacy_id, (int) $opportunity->department_legacy_id, $actor);
     }
 
+    public function preloadCollaborations(iterable $opportunities, object $actor): void
+    {
+        $ids = collect($opportunities)->pluck('customer_id')->filter()->unique()->all();
+        if (!$ids) return;
+        $rows = $this->customers->collaborations($ids, (int) $actor->legacy_id);
+        foreach ($ids as $id) {
+            $this->rememberRead("collaboration:{$actor->legacy_id}:$id", fn () => $rows->get($id));
+        }
+    }
+
     private function sharedActions(CrmOpportunity $opportunity, object $actor, bool $lockCollaboration): array
     {
-        $collaboration = $this->customers->collaboration((int) $opportunity->customer_id, (int) $actor->legacy_id, $lockCollaboration);
+        $load = fn () => $this->customers->collaboration((int) $opportunity->customer_id, (int) $actor->legacy_id, $lockCollaboration);
+        $collaboration = $lockCollaboration ? $load()
+            : $this->rememberRead("collaboration:{$actor->legacy_id}:{$opportunity->customer_id}", $load);
         $scope = $collaboration ? (json_decode($collaboration->scope, true) ?: []) : [];
         if (($scope['type'] ?? null) === 'owner_opportunity_delegation'
             && (int) $opportunity->owner_legacy_id !== (int) $collaboration->created_by_legacy_id) return [];

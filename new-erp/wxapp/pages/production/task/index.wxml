@@ -158,12 +158,12 @@
         <view wx:if="{{!task.participants.length}}" class="mt-muted">暂无接单人员</view>
         <view wx:for="{{task.participants}}" wx:key="employee_legacy_id" class="mt-kv">
           <text class="k">{{item.employee_name}} <text class="mt-muted">{{item.role_label}}</text></text>
-          <text class="v">{{item.labor_minutes}} 分钟<text wx:if="{{item.timing}}" class="mt-tag amber"> 计时中</text><text wx:if="{{task.allowed.stop && item.timing && !item.is_me}}" class="tk-link red" data-id="{{item.employee_legacy_id}}" data-name="{{item.employee_name}}" bindtap="stopTiming"> 停止计时</text></text>
+          <text class="v">{{item.minutesText}}<text wx:if="{{item.timing}}" class="mt-tag amber"> 计时中</text><text wx:if="{{task.allowed.stop && item.timing && !item.is_me}}" class="tk-link red" data-id="{{item.employee_legacy_id}}" data-name="{{item.employee_name}}" bindtap="stopTiming"> 停止计时</text></text>
         </view>
         <view wx:if="{{task.participant_history.length}}" class="mt-card-title mt-gap">历史参与人员</view>
         <view wx:for="{{task.participant_history}}" wx:key="employee_legacy_id" class="mt-kv">
           <text class="k">{{item.employee_name}}（{{item.role === 'owner' ? '原接单人' : '原协同人'}} · 已退出）</text>
-          <text class="v">{{item.labor_minutes}} 分钟</text>
+          <text class="v">{{item.minutesText}}</text>
         </view>
       </view>
 
@@ -179,7 +179,11 @@
         <view wx:for="{{task.deliveries}}" wx:key="id" class="tk-dlv">
           <view class="mt-kv">
             <text class="k mono" style="color:#1f2329;font-weight:700;">{{item.delivery_no}}（共 {{item.lineCount || 0}} 项）</text>
-            <text class="mt-tag {{item.status === 'dispatched' ? 'amber' : (item.status === 'rejected' ? 'red' : 'gray')}}">{{item.status_label}}</text>
+            <text class="mt-tag {{item.status === 'dispatched' ? 'amber' : (item.status === 'rejected' ? 'red' : (item.status === 'signed' ? 'green' : 'gray'))}}">{{item.status_label}}</text>
+          </view>
+          <view wx:if="{{item.status === 'signed'}}" class="tk-dlv-trace mt-muted">
+            <view>配送：{{item.dispatched_by_name || '—'}} {{item.dispatchedTime}}</view>
+            <view>签收：{{item.signed_by_name || '—'}} {{item.signedTime}}</view>
           </view>
           <view wx:if="{{item.tableRows && item.tableRows.length}}" class="tk-dlv-table">
             <view class="tk-dlv-tr tk-dlv-th">

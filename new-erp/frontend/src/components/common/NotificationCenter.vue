@@ -1,17 +1,19 @@
 <template>
   <div v-if="active" class="notification-center">
     <el-popover
-      v-model="open"
+      :value="open"
       placement="bottom-end"
       width="432"
-      trigger="click"
+      trigger="manual"
+      append-to-body
       popper-class="erp-notification-popover"
       @show="refresh()"
     >
-      <button slot="reference" type="button" class="bell" :aria-label="'通知中心，' + total + ' 条未读'">
+      <button slot="reference" ref="bell" type="button" class="bell" :aria-label="'通知中心，' + total + ' 条未读'"
+        :aria-expanded="String(open)" @click.stop="open = !open">
         <el-badge :value="total" :hidden="!total" :max="99"><i class="el-icon-bell" /></el-badge>
       </button>
-      <section class="preview">
+      <section ref="preview" class="preview">
         <header>
           <strong>通知中心</strong>
           <span class="connection" :class="{ connected }">{{ connected ? '实时已连接' : '离线降级' }}</span>
@@ -100,12 +102,16 @@ import { listUnreadInventoryAlerts } from '@/api/erp/inventory'
 import { connectApprovalTasks, connectInventoryAlerts, disconnectRealtime, getRealtimeState, onRealtimeStateChange, subscribeUserNotifications } from '@/services/erpRealtime'
 import { emitSystemNotification } from '@/utils/notificationBus'
 import { canAccessRoute, sessionAccess } from '@/utils/routeAccess'
+import { canApproveDefect } from '@/utils/purchaseDocumentAccess'
 import { erpDateTime } from '@/utils/dateTime'
 import NotificationCenterDialog from './NotificationCenterDialog.vue'
 
 const sources = { system: '系统通知', approval: '审批通知', inventory: '库存预警', category: '分类通知' }
 const production = ['production_block', 'production_pause']
-const categoryLabels = { production: '生产告警', production_order_confirm: '待生产确认', drawing_request: '图纸需求', lead_assign: '线索分配' }
+const categoryLabels = {
+  production: '生产告警', production_order_confirm: '待生产确认', drawing_request: '图纸需求',
+  lead_assign: '线索分配', purchase_defect_approval: '不合格品审批'
+}
 const statusLabels = { out_of_stock: '缺货', low_stock: '低库存', over_stock: '超储', normal: '正常' }
 const stamp = value => Date.parse(String(value).replace(' ', 'T')) || 0
 const group = key => production.includes(key) ? 'production' : key
@@ -129,7 +135,7 @@ function approvalNotice(row) {
   // 原频道推送的是任务，未必产生站内通知。任务 ID 不能拿去调用通知已读接口。
   const taskId = row.approval_task_id || row.task?.id
   return {
-    ...row, level: 'warning', status: row.status.toLowerCase(),
+    ...row, level: 'warning', status: String(row.status || 'unread').toLowerCase(),
     business_no: row.task?.task_no, target_route: taskId ? '/approvals/tasks/' + taskId : '/approvals/tasks'
   }
 }
@@ -156,7 +162,8 @@ export default {
       const labels = { ...categoryLabels, ...this.summary.category_labels }
       const access = {
         production: this.session.production,
-        production_order_confirm: this.$can('sales_order.production_confirm'),
+        production_order_confirm: this.$can('production.order_confirm'),
+        purchase_defect_approval: canApproveDefect(this.$can),
         drawing_request: this.session.drawingRequest,
         lead_assign: this.session.leadAssign
       }
@@ -165,8 +172,8 @@ export default {
         const count = value === 'production'
           ? production.reduce((sum, key) => sum + Number(counts[key] || 0), 0)
           : Number(counts[value] || 0)
-        // 指定收件人可能没有业务页权限，仍需能找到本人未读。新分类默认显示。
-        if (value in access && !access[value] && count <= 0) return
+        // 全局排产页签随菜单权限收回，其他分类仍允许指定收件人找到本人未读。
+        if (value in access && !access[value] && (['production_order_confirm', 'purchase_defect_approval'].includes(value) || count <= 0)) return
         tabs.push({ value, source: 'system', label: labels[value] || value, count })
       })
       if (this.session.approval) tabs.push({ value: 'legacy:approval', source: 'approval', label: '审批', count: this.approvalCount, workbench: '/approvals/tasks' })
@@ -188,6 +195,15 @@ export default {
       return this.visibleSources.flatMap(source => rows[source].map(row => this.normalize(row, source === 'category' ? 'system' : source)))
         .sort((a, b) => stamp(b.notified_at) - stamp(a.notified_at)).slice(0, 10)
     }
+  },
+  watch: {
+    open(visible) {
+      if (visible) {
+        document.addEventListener('click', this.dismissOutside, true)
+        document.addEventListener('keydown', this.dismissEscape)
+      } else this.unbindPreview()
+    },
+    '$route.path'() { this.open = this.dialog = false }
   },
   mounted() {
     this.sequences = {}
@@ -222,10 +238,25 @@ export default {
   beforeDestroy() { this.stop() },
   methods: {
     formatTime: erpDateTime,
+    dismissOutside(event) {
+      // 弹层挂在 body 上，不能仅用顶栏元素判断点击是否来自通知内容。
+      if (this.$refs.bell?.contains(event.target) || this.$refs.preview?.contains(event.target)) return
+      this.open = false
+    },
+    dismissEscape(event) {
+      if (event.key !== 'Escape') return
+      this.open = false
+      this.$refs.bell?.focus()
+    },
+    unbindPreview() {
+      document.removeEventListener('click', this.dismissOutside, true)
+      document.removeEventListener('keydown', this.dismissEscape)
+    },
     isCurrent() {
       return this.active && this.isSessionCurrent(this.session.generation, this.session.key)
     },
     stop() {
+      this.unbindPreview()
       if (!this.active) return
       // 在根节点的 v-if 释放 ref 前，移除本会话挂到 body 的弹卡。
       this.toasts.forEach(this.clearTimer)
@@ -249,9 +280,10 @@ export default {
         categoryLabels[group(item.category)] || item.category : sources[source]
       // 技术页还允许只看工单的人进入，图纸详情需单独检查技术权限。
       const route = item.target_route && this.$router.resolve(item.target_route).route
-      const canOpen = item.category !== 'drawing_request' || this.session.drawingRequest
+      const canOpen = (item.category !== 'drawing_request' || this.session.drawingRequest) &&
+        (item.category !== 'purchase_defect_approval' || canApproveDefect(this.$can))
       const target = canOpen && route && !route.redirectedFrom && canAccessRoute(route, sessionAccess()) ? item.target_route : null
-      const unreadAction = ['production_order_confirm', 'drawing_request', 'lead_assign'].includes(item.category) && item.action_label || '去处理'
+      const unreadAction = ['production_order_confirm', 'drawing_request', 'lead_assign', 'purchase_defect_approval'].includes(item.category) && item.action_label || '去处理'
       return { ...item, source, label, target, unreadAction, key: source + ':' + (item.event_group_key || item.id) }
     },
     relative(value) {
@@ -437,6 +469,7 @@ export default {
 <style>
 .el-popover.erp-notification-popover {
   padding: 0;
+  box-sizing: border-box;
   max-width: calc(100vw - 24px);
   border-radius: 10px;
   border: 1px solid #e2e8f0;
@@ -466,8 +499,16 @@ button {
 .bell {
   display: block;
   font-size: 19px;
-  width: 28px;
+  width: 34px;
   height: 32px;
+  border-radius: 6px;
+}
+.bell[aria-expanded="true"], .bell:focus-visible {
+  color: #008b4b;
+  background: #f0fdf4;
+}
+.bell ::v-deep .el-badge {
+  pointer-events: none;
 }
 .bell ::v-deep .el-badge__content {
   background: #ef4444;
@@ -479,6 +520,8 @@ button {
   padding: 0 4px;
 }
 .preview {
+  max-height: calc(100vh - 84px);
+  overflow-y: auto;
   padding: 18px 20px 6px;
 }
 header, nav, .heading, footer {

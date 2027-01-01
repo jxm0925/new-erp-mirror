@@ -9,6 +9,14 @@ use Illuminate\Validation\ValidationException;
 
 class ItemImportApplicationService
 {
+    // 同一份列头供模板、批次预检和直接导入识别，避免不同入口丢弃尺寸。
+    public const DIMENSION_FIELDS = [
+        'standard_sheet_length_mm' => ['标准板长 (mm)', '面积单位的长宽须同时填写或同时留空，正数，最多2位小数', '', '标准板长', '标准板长(mm)', '标准板长（mm）'],
+        'standard_sheet_width_mm' => ['标准板宽 (mm)', '面积单位的长宽须同时填写或同时留空，正数，最多2位小数', '', '标准板宽', '标准板宽(mm)', '标准板宽（mm）'],
+        'standard_thickness_mm' => ['标准厚度 (mm)', '可空，正数，最多3位小数', '', '标准厚度', '标准厚度(mm)', '标准厚度（mm）'],
+        'unit_weight_kg' => ['参考单重 (kg)', '可空，正数，最多4位小数', '', '参考单重', '参考单重(kg)', '参考单重（kg）'],
+    ];
+
     public function __construct(private readonly DocumentNumberService $numbers)
     {
     }
@@ -37,6 +45,7 @@ class ItemImportApplicationService
                 'management_scope' => $scope,
                 'category_id' => $category?->id,
                 'spec' => $this->value($row, ['spec', '规格']),
+                ...$this->dimensions($row),
                 'unit_id' => $unit->id,
                 'brand' => $this->value($row, ['brand', '品牌']),
                 'model' => $this->value($row, ['model', '型号']),
@@ -79,7 +88,7 @@ class ItemImportApplicationService
     }
 
     /** Preflight shares the import rules without creating its optional reference data. */
-    public function validateRow(array $row, ?string $batchScope = null): void
+    public function validateRow(array $row, ?string $batchScope = null): array
     {
         $scope = $this->validateScopeRow($row, $batchScope);
         $data = [
@@ -142,6 +151,8 @@ class ItemImportApplicationService
             throw ValidationException::withMessages(['unit_code' => '基本单位必须是启用的标准业务单位。']);
         }
         $this->findWarehouse($row, $scope);
+        $prepared = ItemDimensionRules::prepare(['management_scope' => $scope] + $this->dimensions($row), null, $unit);
+        return array_intersect_key($prepared, self::DIMENSION_FIELDS);
     }
 
     public function validateScopeRow(array $row, ?string $batchScope = null): string
@@ -171,14 +182,29 @@ class ItemImportApplicationService
         return $scope;
     }
 
+    private function dimensions(array $row): array
+    {
+        $values = [];
+        foreach (self::DIMENSION_FIELDS as $key => $field) {
+            $values[$key] = $this->value($row, [$key, $field[0], ...array_slice($field, 3)]);
+        }
+        return $values;
+    }
+
     private function resolveUnit(array $row, ?int $operatorId): Unit
     {
         $code = $this->value($row, ['unit_code', '单位编码']);
         $label = $this->value($row, ['unit_name', '单位名称', '基本单位']);
         $name = $this->plainLabel($label);
-        $unit = $code ? Unit::where('unit_code', $code)->first() : null;
-        $unit ??= $name ? Unit::where('unit_name', $name)->first() : null;
-        if ($unit) return $unit;
+        // 在生成首条引用前与单位编辑串行，不能沿用预检时的启用状态。
+        $unit = $code ? Unit::where('unit_code', $code)->sharedLock()->first() : null;
+        $unit ??= $name ? Unit::where('unit_name', $name)->sharedLock()->first() : null;
+        if ($unit) {
+            if ($unit->status !== 'enabled' || $unit->is_legacy) {
+                throw ValidationException::withMessages(['unit_code' => '基本单位必须是启用的标准业务单位。']);
+            }
+            return $unit;
+        }
         if (! $code && ! $name) throw ValidationException::withMessages(['unit_code' => '单位编码或基本单位不能为空。']);
 
         return app(MasterDataApplicationService::class)->create('units', Unit::class, [

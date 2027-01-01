@@ -20,8 +20,7 @@
       <section class="filters">
         <label>业务模块
           <el-select v-model="filters.business_module" clearable size="small" placeholder="请选择业务模块">
-            <el-option label="销售管理" value="销售管理" />
-            <el-option label="采购管理" value="采购管理" />
+            <el-option v-for="item in flowCategories" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </label>
         <label>业务类型编码<el-input v-model.trim="filters.business_type" size="small" placeholder="请输入业务类型编码" /></label>
@@ -39,17 +38,16 @@
         </div>
       </section>
       <section class="table">
-        <el-table :data="rows" border size="mini">
-          <el-table-column label="流程名称 / 编码" min-width="142">
+        <el-table class="erp-scroll-columns" :data="rows" border size="mini">
+          <el-table-column label="流程名称" min-width="118">
             <template slot-scope="{ row }">
-              {{ row.flow_name }}
-              <small class="subline">{{ row.flow_code }}</small>
+              {{ row.flow_name || approvalBusinessName(row.flow_code) }}
             </template>
           </el-table-column>
-          <el-table-column label="业务模块 / 场景" min-width="103">
+          <el-table-column label="业务模块 / 对象" min-width="104">
             <template slot-scope="{ row }">
               {{ row.business_module }}
-              <small class="subline">{{ row.business_scene }}</small>
+              <small class="subline">{{ approvalBusinessName(row.business_object_code || row.business_type, row.business_object_name) }}</small>
             </template>
           </el-table-column>
           <el-table-column label="版本 / 节点" min-width="80">
@@ -60,17 +58,17 @@
           </el-table-column>
           <el-table-column label="组织 / 状态" min-width="80">
             <template slot-scope="{ row }">
-              <div>{{ row.applicable_scope }}</div>
+              <div>{{ scopeName(row.applicable_scope) }}</div>
               <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'warning'">{{ row.status === 'enabled' ? '启用中' : row.status === 'draft' ? '草稿' : '已停用' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="最近修改人 / 时间" min-width="112">
+          <el-table-column label="最近修改人 / 时间" min-width="124">
             <template slot-scope="{ row }">
               {{ row.updated_by || '-' }}
               <small class="subline">{{ time(row.updated_at) }}</small>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="200" fixed="right">
+          <el-table-column label="操作" width="196">
             <template slot-scope="{ row }">
               <div class="row-actions">
                 <el-button type="text" size="mini" @click="open(row, 'view')">查看</el-button>
@@ -93,13 +91,41 @@
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { erpDateTime } from '../../../utils/dateTime'
-import { copyApprovalFlow, getApprovalFlow, getApprovalFlowSummary, listApprovalFlows, toggleApprovalFlow, validateApprovalFlows } from '@/api/erp/approval'
+import { approvalBusinessName } from './approvalDisplay'
+import { copyApprovalFlow, getApprovalFlow, getApprovalFlowConfigOptions, getApprovalFlowSummary, listApprovalFlows, toggleApprovalFlow, validateApprovalFlows } from '@/api/erp/approval'
 const blank=()=>({business_module:'',business_type:'',status:'',keyword:''})
 export default {
   mixins: [createTabRefreshMixin(function () {
     if (!this.loading && !this._rowsRequest) this.loadAll().catch(error => this.$message.error(error.userMessage || '流程列表加载失败'))
   })],
-  name:'ApprovalFlowList',inject:['currentMenuTitle'],data:()=>({loading:false,validating:false,rows:[],summary:{},filters:blank(),page:1,perPage:10,total:0}),created(){this.loadAll()},methods:{async loadAll(){this.loading=true;try{await Promise.all([this.load(),this.loadSummary()])}finally{this.loading=false}},
+  name: 'ApprovalFlowList',
+  inject: ['currentMenuTitle'],
+  data: () => ({
+    loading: false, validating: false, rows: [], summary: {}, flowCategories: [],
+    filters: blank(), page: 1, perPage: 10, total: 0
+  }),
+  created() {
+    this.loadAll()
+  },
+  methods: {
+    async loadAll() {
+      this.loading = true
+      try {
+        await Promise.all([this.load(), this.loadSummary(), this.loadCategories()])
+      } finally {
+        this.loading = false
+      }
+    },
+    async loadCategories() {
+      const { data } = await getApprovalFlowConfigOptions()
+      this.flowCategories = data.data?.flow_categories || []
+    },
+    approvalBusinessName,
+    scopeName(scope) {
+      const type = scope && scope.type || scope
+      const names = { all: '全部组织', departments: '指定部门', initiator_department: '发起人所属部门' }
+      return names[type] || (/[\u4e00-\u9fff]/.test(type) ? type : '未指定')
+    },
     async load() {
       const request = this._rowsRequest = {}
       try {
@@ -225,6 +251,9 @@ export default {
 .table ::v-deep th {
   background: #f7f9fb;
 }
+.table ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
+}
 .table ::v-deep .el-table .cell {
   padding-inline: 6px;
   line-height: 20px;
@@ -239,9 +268,12 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
 }
 .row-actions .el-button {
+  flex: none;
   margin-left: 0;
+  padding-inline: 0;
   border: 0;
   font-size: 12px;
 }

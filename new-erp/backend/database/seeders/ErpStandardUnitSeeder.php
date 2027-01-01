@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\Erp\Unit;
 use Illuminate\Database\Seeder;
 use Database\Seeders\Support\RunsSafeSeed;
 use Database\Seeders\Support\SeedSafety;
@@ -29,10 +30,15 @@ class ErpStandardUnitSeeder extends Seeder
             'ROOT' => ['根', '根', 'quantity', false, 0, false, 80],
             // 打包选择余板回库时，按裁切面积折算耗用张数。
             'SHEET' => ['张', '张', 'quantity', true, 2, false, 90],
+            'M2' => ['平方米', 'm²', 'area', true, 6, true, 100],
+            'SQM' => ['平米', '㎡', 'area', true, 6, false, 110],
         ];
 
         foreach ($units as $code => [$name, $symbol, $type, $allowDecimal, $decimalPlaces, $isBase, $sort]) {
+            [$role, $factor] = Unit::STANDARD_CUTTING_UNITS[$code] ?? ['none', null];
             $this->upsert('erp_units', ['unit_code' => $code], [
+                'cutting_measure_role' => $role,
+                'cutting_metric_factor' => $factor,
                 'unit_name' => $name,
                 'symbol' => $symbol,
                 'unit_type' => $type,

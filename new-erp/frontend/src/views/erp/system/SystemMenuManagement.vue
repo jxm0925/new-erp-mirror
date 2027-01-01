@@ -26,8 +26,9 @@
       </div>
       <div class="head-actions">
         <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading" @click="load">刷新</el-button>
-        <el-button size="small" icon="el-icon-collection-tag" class="btn-refresh" @click="openGroupManager()">导航分组管理</el-button>
+        <el-button v-if="canSave" size="small" icon="el-icon-collection-tag" class="btn-refresh" @click="openGroupManager()">导航分组管理</el-button>
         <el-button
+          v-if="canSave"
           size="small"
           type="success"
           icon="el-icon-plus"
@@ -109,11 +110,13 @@
             clearable
             size="small"
             prefix-icon="el-icon-search"
-            placeholder="搜索菜单名称、权限码或路由地址..."
+            placeholder="搜索名称、权限码或路由"
+            title="可搜索名称、权限码、路由、分组和备注"
             class="filter-input-search"
-            @clear="load"
+            @input="searchLater"
+            @keyup.enter.native="reload"
           />
-          <el-radio-group v-model="filterType" size="small" class="type-filter-group">
+          <el-radio-group v-model="filterType" size="small" class="type-filter-group" @change="reload">
             <el-radio-button label="all">全部 ({{ stats.all }})</el-radio-button>
             <el-radio-button label="menu">菜单 ({{ stats.menu }})</el-radio-button>
             <el-radio-button label="button">按钮 ({{ stats.button }})</el-radio-button>
@@ -133,7 +136,7 @@
         <section class="permission-main">
           <el-table
             ref="menuTable"
-            :data="filteredTree"
+            :data="menuTree"
             row-key="id"
             border
             :default-expand-all="isAllExpanded"
@@ -143,45 +146,32 @@
             class="menu-tree-table erp-page-table"
             @row-click="selectPermission"
           >
-            <el-table-column label="菜单 / 按钮名称" min-width="260">
+            <el-table-column label="菜单 / 按钮名称与图标" min-width="192">
               <template slot-scope="{ row }">
-                <div class="perm-node-cell" :class="`level-${nodeLevel(row)}`">
-                  <i :class="iconFor(row)" class="node-icon" />
-                  <span class="node-name">{{ row.name }}</span>
-                  <span v-if="!row.parent_id" class="badge-tag badge-dark">模块</span>
-                  <span v-else-if="row.type === 'menu'" class="badge-tag badge-green">菜单</span>
-                  <span v-else-if="row.type === 'button'" class="badge-tag badge-teal">按钮</span>
-                  <span v-else class="badge-tag badge-orange">接口</span>
+                <div class="node-info">
+                  <div class="perm-node-cell" :class="`level-${nodeLevel(row)}`">
+                    <i :class="iconFor(row)" class="node-icon" />
+                    <span class="node-name">{{ row.name }}</span>
+                    <span v-if="!row.parent_id" class="badge-tag badge-dark">模块</span>
+                    <span v-else-if="row.type === 'menu'" class="badge-tag badge-green">菜单</span>
+                    <span v-else-if="row.type === 'button'" class="badge-tag badge-teal">按钮</span>
+                    <span v-else class="badge-tag badge-orange">接口</span>
+                  </div>
+                  <small v-if="row.icon" class="node-icon-name code-mono">{{ row.icon }}</small>
                 </div>
               </template>
             </el-table-column>
 
-            <el-table-column label="图标" width="110" align="center">
-              <template slot-scope="{ row }">
-                <span v-if="row.icon" class="icon-cell-badge">
-                  <i :class="row.icon" />
-                  <small>{{ row.icon.replace('el-icon-', '') }}</small>
-                </span>
-                <span v-else class="empty-cell">-</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column prop="code" label="权限标识码 (code)" min-width="210">
+            <el-table-column prop="code" label="权限标识码 / 路由地址" min-width="176">
               <template slot-scope="{ row }">
                 <code class="perm-code-tag" :title="row.code">{{ row.code || '-' }}</code>
-              </template>
-            </el-table-column>
-
-            <el-table-column prop="path" label="实际路由" min-width="180">
-              <template slot-scope="{ row }">
                 <span v-if="row.path" class="path-text">{{ row.path }}</span>
-                <span v-else class="empty-cell">-</span>
               </template>
             </el-table-column>
 
-            <el-table-column prop="sort" label="排序" width="70" align="center" />
+            <el-table-column prop="sort" label="排序" width="60" align="center" />
 
-            <el-table-column label="状态" width="80" align="center">
+            <el-table-column label="状态" width="68" align="center">
               <template slot-scope="{ row }">
                 <span class="status-pill" :class="row.enabled ? 'enabled' : 'disabled'">
                   {{ row.enabled ? '启用' : '停用' }}
@@ -189,7 +179,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="180" fixed="right" align="center">
+            <el-table-column v-if="canSave" label="操作" width="154" align="center">
               <template slot-scope="{ row }">
                 <el-button type="text" size="small" class="theme-btn-link" icon="el-icon-edit" @click.stop="openPermission(row)">编辑</el-button>
                 
@@ -219,6 +209,17 @@
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination
+            class="menu-pagination"
+            background
+            layout="total, sizes, prev, pager, next, jumper"
+            :page-sizes="[10, 20, 50, 100]"
+            :page-size="pageSize"
+            :current-page="page"
+            :total="total"
+            @size-change="changePageSize"
+            @current-change="changePage"
+          />
         </section>
 
         <!-- 选中权限节点详情展示卡片 -->
@@ -240,6 +241,7 @@
               <dt v-if="selected.type === 'menu' && selected.parent_id && selected.path">所属分组</dt>
               <dd v-if="selected.type === 'menu' && selected.parent_id && selected.path">{{ effectiveGroupName(selected) || '未分组' }}</dd>
               <dt>路由地址</dt><dd class="code-mono">{{ selected.path || '-' }}</dd>
+              <dt>备注</dt><dd>{{ selected.remark || '-' }}</dd>
               <dt>图标类名</dt><dd>{{ selected.icon || '-' }}</dd>
               <dt>显示排序</dt><dd>{{ selected.sort || 0 }}</dd>
               <dt>当前状态</dt>
@@ -250,7 +252,7 @@
               </dd>
             </dl>
 
-            <div class="detail-action-wrap">
+            <div v-if="canSave" class="detail-action-wrap">
               <el-button size="small" type="success" icon="el-icon-edit" class="btn-edit-node" @click="openPermission(selected)">
                 编辑此节点
               </el-button>
@@ -349,10 +351,11 @@
         </div>
 
         <el-form-item v-if="editForm.type === 'menu'" label="路由地址">
-          <el-input v-model.trim="editForm.path" placeholder="例如：/purchase/orders (一级模块留空)" />
+          <el-input v-model.trim="editForm.path" maxlength="200" placeholder="/purchase/orders 或 https://example.com" />
+          <div class="field-note">站内地址以 / 开头，可带参数，如 /master/items?tab=a。HTTP 和 HTTPS 外链在新标签页打开。</div>
         </el-form-item>
 
-        <el-form-item v-if="editForm.type === 'menu' && editForm.parent_id && (!!editForm.path || !editForm.id)" label="所属分组">
+        <el-form-item v-if="editForm.type === 'menu' && editForm.parent_id && (editForm.path || !editForm.id)" label="左侧导航分组">
           <el-select
             v-model="editForm.group_input"
             filterable
@@ -369,6 +372,10 @@
               :value="gName"
             />
           </el-select>
+        </el-form-item>
+
+        <el-form-item :label="editForm.type === 'menu' ? '菜单备注' : '节点备注'">
+          <el-input v-model.trim="editForm.remark" type="textarea" :rows="2" placeholder="选填，仅用于管理，不显示在导航栏" />
         </el-form-item>
 
         <div class="form-grid-row">
@@ -423,7 +430,7 @@
             @change="onGroupModuleChange"
           >
             <el-option
-              v-for="mod in menuTree"
+              v-for="mod in selectorModules"
               :key="mod.id"
               :label="`${mod.name} (${mod.code})`"
               :value="mod.id"
@@ -462,7 +469,7 @@
               <el-input
                 v-model="grp.name"
                 size="small"
-                maxlength="60"
+                maxlength="120"
                 placeholder="输入不可点击分组标题（例如：客户与商机 (CRM)）"
                 class="group-name-input"
                 @input="groupManager.restoreSystemDefault = false"
@@ -552,8 +559,8 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
-import { listPermissions, savePermission } from '@/api/erp/rbac'
-import { SECTION_GROUPS, UNGROUPED_MENU_MARKER, defaultGroupNameForMenu, defaultGroupsForSection } from '@/utils/menuNav'
+import { listPermissions, savePermission, sortPermissions } from '@/api/erp/rbac'
+import { SECTION_GROUPS, UNGROUPED_MENU_MARKER, defaultGroupNameForMenu, defaultGroupsForSection, menuGroupName, menuPathType, resolveMenuTarget, uniqueMenuTargets } from '@/utils/menuNav'
 import '@/styles/system-management.css'
 
 let groupCardUid = 0
@@ -561,15 +568,20 @@ const nextGroupUid = () => `grp-${++groupCardUid}`
 
 export default {
   mixins: [createTabRefreshMixin(function () {
-    if (!this.loading && !this.saving && !this.groupSaving && !this.groupDialogVisible) this.load()
+    if (!this.loading && !this.saving && !this.groupSaving && !this.groupDialogVisible && !this.dialogVisible) this.load()
   })],
   name: 'SystemMenuManagement',
   data: () => ({
     loading: false,
     saving: false,
     groupSaving: false,
+    page: 1,
+    pageSize: 10,
+    total: 0,
+    requestId: 0,
+    stats: { all: 0, menu: 0, button: 0, disabled: 0 },
     menuTree: [],
-    permissions: [],
+    selectorModules: [],
     selected: null,
     dialogVisible: false,
     groupDialogVisible: false,
@@ -597,12 +609,11 @@ export default {
     isBuiltinPermission() {
       return !!this.editForm.id && Number(this.editForm.is_system) === 1
     },
-    stats() {
-      const all = this.permissions.length
-      const menu = this.permissions.filter(x => x.type === 'menu').length
-      const button = this.permissions.filter(x => x.type === 'button').length
-      const disabled = this.permissions.filter(x => !x.enabled).length
-      return { all, menu, button, disabled }
+    canSave() {
+      return this.$can('system.menu.save')
+    },
+    permissions() {
+      return this.flatten(this.selectorModules.length ? this.selectorModules : this.menuTree)
     },
     activeFilterTag() {
       if (this.filterType === 'menu') return '筛选: 业务菜单'
@@ -617,25 +628,9 @@ export default {
       const excluded = new Set(current ? this.flatten([current]).map(node => node.id) : [])
       return this.permissions.filter(item => item.type === 'menu' && !excluded.has(item.id))
     },
-    filteredTree() {
-      let data = JSON.parse(JSON.stringify(this.menuTree || []))
-      if (this.filterType === 'menu') {
-        data = this.filterTreeByType(data, ['menu'])
-      } else if (this.filterType === 'button') {
-        data = this.filterTreeByType(data, ['menu', 'button'])
-      } else if (this.filterType === 'disabled') {
-        data = this.filterTreeByDisabled(data)
-      }
-
-      if (this.keyword && this.keyword.trim()) {
-        const kw = this.keyword.trim().toLowerCase()
-        data = this.filterTreeByKeyword(data, kw)
-      }
-      return data
-    },
     activeGroupModule() {
       if (!this.groupManager.moduleId) return null
-      return this.menuTree.find(mod => mod.id === this.groupManager.moduleId) || null
+      return this.selectorModules.find(mod => mod.id === this.groupManager.moduleId) || null
     },
     activeModuleLeafMenus() {
       return this.collectModuleLeafMenus(this.activeGroupModule)
@@ -655,66 +650,81 @@ export default {
   created() {
     this.load()
   },
+  beforeDestroy() {
+    clearTimeout(this.searchTimer)
+  },
   methods: {
     async load() {
+      clearTimeout(this.searchTimer)
+      const id = ++this.requestId
       this.loading = true
       try {
-        const { data: response } = await listPermissions({ hierarchy: 1 })
+        const { data: response } = await listPermissions({
+          hierarchy: 1, page: this.page, per_page: this.pageSize, keyword: this.keyword.trim(), type: this.filterType
+        })
+        if (id !== this.requestId) return
+        this.total = response.meta.total
+        this.stats = response.stats
+        this.selectorModules = []
         this.menuTree = response.data || []
-        this.permissions = this.flatten(this.menuTree)
-        if (this.selected) {
-          this.selected = this.permissions.find(x => x.id === this.selected.id) || null
-        } else {
-          this.selected = null
+        if (this.selected) this.selected = this.permissions.find(x => x.id === this.selected.id) || null
+        if (this.isAllExpanded || this.keyword.trim() || this.filterType !== 'all') {
+          this.isAllExpanded = true
+          this.$nextTick(() => this.expandRows(this.menuTree, true))
         }
-      } catch (e) {
-        this.$message.error('加载菜单权限失败')
+      } catch {
+        if (id === this.requestId) this.$message.error('加载菜单权限失败')
+      } finally {
+        if (id === this.requestId) this.loading = false
+      }
+    },
+    async loadSelector() {
+      // 列表按根模块分页。只有编辑时才读取完整菜单层级，避免漏掉其他页的父节点或覆盖被筛选掉的菜单。
+      if (this.selectorModules.length) return true
+      this.loading = true
+      try {
+        const { data } = await listPermissions({ tree: 1, type: 'menu' })
+        const byId = new Map(data.map(row => [row.id, { ...row, children: [] }]))
+        const roots = []
+        byId.forEach(row => {
+          if (!row.parent_id) roots.push(row)
+          else byId.get(row.parent_id)?.children.push(row)
+        })
+        this.selectorModules = roots
+        return true
+      } catch {
+        this.$message.error('加载菜单层级失败，请刷新后重试')
+        return false
       } finally {
         this.loading = false
       }
     },
+    searchLater() {
+      clearTimeout(this.searchTimer)
+      this.searchTimer = setTimeout(() => this.reload(), 250)
+    },
+    reload() {
+      this.changePage(1)
+    },
+    changePageSize(size) {
+      this.pageSize = size
+      this.reload()
+    },
+    changePage(page) {
+      this.page = page
+      this.load()
+    },
     switchFilter(type) {
       this.filterType = type
+      this.reload()
     },
     clearFilterTag() {
       this.filterType = 'all'
       this.keyword = ''
+      this.reload()
     },
     flatten(nodes) {
       return (nodes || []).reduce((rows, node) => rows.concat(node, this.flatten(node.children)), [])
-    },
-    filterTreeByType(nodes, allowedTypes) {
-      return (nodes || []).reduce((res, node) => {
-        const children = this.filterTreeByType(node.children || [], allowedTypes)
-        if (allowedTypes.includes(node.type) || children.length) {
-          res.push({ ...node, children })
-        }
-        return res
-      }, [])
-    },
-    filterTreeByDisabled(nodes) {
-      return (nodes || []).reduce((res, node) => {
-        const children = this.filterTreeByDisabled(node.children || [], false)
-        if (!node.enabled || children.length) {
-          res.push({ ...node, children })
-        }
-        return res
-      }, [])
-    },
-    filterTreeByKeyword(nodes, kw) {
-      return (nodes || []).reduce((res, node) => {
-        const effectiveGroup = this.effectiveGroupName(node).toLowerCase()
-        const match =
-          (node.name && node.name.toLowerCase().includes(kw)) ||
-          (node.code && node.code.toLowerCase().includes(kw)) ||
-          (node.path && node.path.toLowerCase().includes(kw)) ||
-          (effectiveGroup && effectiveGroup.includes(kw))
-        const children = this.filterTreeByKeyword(node.children || [], kw)
-        if (match || children.length) {
-          res.push({ ...node, children })
-        }
-        return res
-      }, [])
     },
     toggleExpandAll() {
       this.isAllExpanded = !this.isAllExpanded
@@ -764,46 +774,18 @@ export default {
       walk(rootNode.children)
       return result
     },
-    resolveMenuRoute(path) {
-      if (!path || !this.$router) return path || ''
-      try {
-        const resolved = this.$router.resolve(path)
-        return (resolved && resolved.route && resolved.route.path) || path
-      } catch (e) {
-        return path
-      }
-    },
     collectModuleLeafMenus(rootNode) {
-      const raw = this.rawLeafMenus(rootNode)
-      if (!raw.length) return []
-      const byRoute = new Map()
-      raw.forEach(node => {
-        const resolvedPath = this.resolveMenuRoute(node.path)
-        const existing = byRoute.get(resolvedPath)
-        if (!existing) {
-          byRoute.set(resolvedPath, node)
-          return
-        }
-        const nodeIsDirect = node.path === resolvedPath
-        const existingIsDirect = existing.path === resolvedPath
-        if (nodeIsDirect && !existingIsDirect) {
-          byRoute.set(resolvedPath, node)
-        } else if (nodeIsDirect === existingIsDirect && node.enabled && !existing.enabled) {
-          byRoute.set(resolvedPath, node)
-        }
-      })
-      return Array.from(byRoute.values()).sort((a, b) => {
-        const sa = Number.isFinite(Number(a.sort)) ? Number(a.sort) : 0
-        const sb = Number.isFinite(Number(b.sort)) ? Number(b.sort) : 0
-        if (sa !== sb) return sa - sb
-        return (a.id || 0) - (b.id || 0)
+      const targets = this.rawLeafMenus(rootNode).map(node => {
+        const resolved = resolveMenuTarget(node.path, this.$router)
+        return resolved && { ...resolved, node, enabled: node.enabled }
+      }).filter(Boolean)
+      return Array.from(uniqueMenuTargets(targets), item => item.node).sort((a, b) => {
+        return a.sort - b.sort || a.id - b.id
       })
     },
     effectiveGroupName(row) {
       if (!row || row.type !== 'menu' || !row.parent_id || !row.path) return ''
-      const raw = typeof row.group_name === 'string'
-        ? row.group_name.trim()
-        : (typeof row.remark === 'string' ? row.remark.trim() : '')
+      const raw = menuGroupName(row)
       if (raw === UNGROUPED_MENU_MARKER) return ''
       if (raw) return raw
       const root = this.rootModuleOf(row)
@@ -850,19 +832,14 @@ export default {
       return {
         moduleId: moduleNode.id,
         groups,
+        orderChanged: false,
         restoreSystemDefault: false
       }
     },
-    openGroupManager(target = null) {
-      let targetRoot = null
-      if (target && target.id) {
-        targetRoot = !target.parent_id ? target : this.rootModuleOf(target)
-      } else if (this.selected && this.selected.id) {
-        targetRoot = !this.selected.parent_id ? this.selected : this.rootModuleOf(this.selected)
-      }
-      if (!targetRoot && this.menuTree.length) {
-        targetRoot = this.menuTree[0]
-      }
+    async openGroupManager() {
+      if (!await this.loadSelector()) return
+      const root = this.rootModuleOf(this.selected) || this.menuTree[0]
+      const targetRoot = this.selectorModules.find(item => item.id === root?.id) || this.selectorModules[0]
       if (!targetRoot) {
         this.$message.warning('暂无可配置分组的一级模块')
         return
@@ -871,7 +848,7 @@ export default {
       this.groupDialogVisible = true
     },
     onGroupModuleChange(moduleId) {
-      const mod = this.menuTree.find(item => item.id === moduleId) || null
+      const mod = this.selectorModules.find(item => item.id === moduleId) || null
       this.groupManager = this.buildModuleGroupDraft(mod)
     },
     addGroupCard() {
@@ -893,6 +870,7 @@ export default {
       const [moved] = groups.splice(index, 1)
       groups.splice(targetIndex, 0, moved)
       this.groupManager.groups = groups
+      this.groupManager.orderChanged = true
       this.groupManager.restoreSystemDefault = false
     },
     onGroupMenuIdsChange(changedIndex) {
@@ -903,11 +881,13 @@ export default {
           grp.menuIds = grp.menuIds.filter(id => !selectedIds.has(id))
         }
       })
+      this.groupManager.orderChanged = true
       this.groupManager.restoreSystemDefault = false
     },
     resetGroupsToDefault() {
       const mod = this.activeGroupModule
       if (!mod) return
+      this.groupManager.orderChanged = false
       const defaultTitles = defaultGroupsForSection(mod.code)
       if (!defaultTitles.length) {
         this.groupManager.groups = []
@@ -915,7 +895,6 @@ export default {
         return
       }
       const buckets = new Map()
-      defaultTitles.forEach(title => buckets.set(title, []))
       this.activeModuleLeafMenus.forEach(menu => {
         const title = defaultGroupNameForMenu(mod.code, menu.path) || '其他功能'
         if (!buckets.has(title)) {
@@ -988,15 +967,14 @@ export default {
 
       const targetSortById = new Map()
       orderedMenus.forEach((menu, index) => {
-        targetSortById.set(menu.id, (index + 1) * 10)
+        // 仅改名称或恢复默认分组时保留管理员设置的排序数字。
+        targetSortById.set(menu.id, this.groupManager.orderChanged ? (index + 1) * 10 : Number(menu.sort))
       })
 
       const restoreDefault = !!this.groupManager.restoreSystemDefault
       const updates = []
       leafMenus.forEach(menu => {
-        const currentRaw = typeof menu.group_name === 'string'
-          ? menu.group_name.trim()
-          : (typeof menu.remark === 'string' ? menu.remark.trim() : '')
+        const currentRaw = menuGroupName(menu)
         const targetGroup = restoreDefault
           ? null
           : (targetGroupById.has(menu.id) ? targetGroupById.get(menu.id) : UNGROUPED_MENU_MARKER)
@@ -1005,10 +983,7 @@ export default {
         const normalizedCurrent = currentRaw || null
         const normalizedTarget = targetGroup || null
         if (normalizedCurrent !== normalizedTarget || currentSort !== targetSort) {
-          updates.push(this.permissionPayload(menu, {
-            sort: targetSort,
-            group_name: targetGroup
-          }))
+          updates.push({ id: menu.id, sort: targetSort, group_name: targetGroup })
         }
       })
 
@@ -1023,18 +998,12 @@ export default {
         if (node.id !== mod.id && node.type === 'menu' && !node.path && Number.isFinite(minSort)) {
           const currentSort = Number.isFinite(Number(node.sort)) ? Number(node.sort) : 0
           if (currentSort !== minSort) {
-            const currentRaw = typeof node.group_name === 'string'
-              ? node.group_name.trim()
-              : (typeof node.remark === 'string' ? node.remark.trim() : '')
-            updates.push(this.permissionPayload(node, {
-              sort: minSort,
-              group_name: currentRaw || null
-            }))
+            updates.push({ id: node.id, sort: minSort })
           }
         }
         return minSort
       }
-      collectContainerUpdates(mod)
+      if (this.groupManager.orderChanged) collectContainerUpdates(mod)
 
       if (!updates.length) {
         this.groupDialogVisible = false
@@ -1044,22 +1013,22 @@ export default {
 
       this.groupSaving = true
       try {
-        for (const payload of updates) {
-          await savePermission(payload)
-        }
+        await sortPermissions(updates)
         this.$message.success(`已保存「${mod.name}」的导航分组配置`)
         this.groupDialogVisible = false
         await this.load()
         window.dispatchEvent(new CustomEvent('erp:menus-updated'))
       } catch (e) {
         this.$message.error((e && e.userMessage) || '保存导航分组失败')
-        await this.load()
+        if (e?.response?.status === 409) {
+          this.groupDialogVisible = false
+          await this.load()
+        }
       } finally {
         this.groupSaving = false
       }
     },
-    permissionPayload(node, overrides = {}) {
-      const merged = { ...node, ...overrides }
+    permissionPayload(merged) {
       return {
         id: merged.id || undefined,
         parent_id: merged.parent_id || null,
@@ -1070,10 +1039,12 @@ export default {
         icon: merged.icon || null,
         sort: Number.isFinite(Number(merged.sort)) ? Number(merged.sort) : 0,
         enabled: !!merged.enabled,
+        remark: merged.remark || null,
         group_name: merged.group_name !== undefined ? merged.group_name : null
       }
     },
-    openAddRoot() {
+    async openAddRoot() {
+      if (!await this.loadSelector()) return
       this.editForm = {
         name: '',
         code: '',
@@ -1081,13 +1052,14 @@ export default {
         parent_id: null,
         path: '',
         icon: 'el-icon-s-grid',
-        sort: (this.menuTree.length + 1) * 10,
+        sort: (this.selectorModules.length + 1) * 10,
         enabled: true,
         group_input: ''
       }
       this.dialogVisible = true
     },
-    openAddChildMenu(parentRow) {
+    async openAddChildMenu(parentRow) {
+      if (!await this.loadSelector()) return
       this.editForm = {
         name: '',
         code: parentRow.code ? `${parentRow.code}.` : '',
@@ -1101,7 +1073,8 @@ export default {
       }
       this.dialogVisible = true
     },
-    openAddButton(parentRow) {
+    async openAddButton(parentRow) {
+      if (!await this.loadSelector()) return
       this.editForm = {
         name: '',
         code: parentRow.code ? `${parentRow.code}.` : '',
@@ -1115,7 +1088,8 @@ export default {
       }
       this.dialogVisible = true
     },
-    openPermission(row) {
+    async openPermission(row) {
+      if (!await this.loadSelector()) return
       this.editForm = {
         ...row,
         enabled: !!row.enabled,
@@ -1143,8 +1117,12 @@ export default {
         return this.$message.warning('请填写权限名称和权限标识码')
       }
       const payload = this.permissionPayload(this.editForm)
-      if (payload.type === 'menu' && payload.parent_id && !!payload.path) {
+      if (payload.type === 'menu' && payload.path && !menuPathType(payload.path)) {
+        return this.$message.warning('请输入以单个 / 开头的站内路径，或有效的 http://、https:// 外链')
+      }
+      if (payload.type === 'menu' && payload.parent_id && (payload.path || this.editForm.group_input)) {
         const inputGroup = (this.editForm.group_input || '').trim()
+        if (inputGroup.length > 120) return this.$message.warning('分组名称不能超过 120 个字符')
         if (inputGroup === UNGROUPED_MENU_MARKER) {
           return this.$message.warning('分组名称不能使用系统保留标识')
         }
@@ -1192,6 +1170,14 @@ export default {
   background: #f8fafc;
   min-height: calc(100vh - 54px);
   box-sizing: border-box;
+}
+.system-menu-page *,
+.dialog-form * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.head-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 /* 顶部标头卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
@@ -1258,6 +1244,10 @@ export default {
   background: #f1f5f9 !important;
   border-color: #cbd5e1 !important;
   color: #475569 !important;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .head-actions {
   display: flex;
@@ -1306,7 +1296,7 @@ export default {
 /* 顶部概览指标卡片 (100% 对齐主数据中心 / SkuList.vue 风格) */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -1391,9 +1381,11 @@ export default {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  flex: 1;
 }
 .filter-input-search {
-  width: 300px;
+  width: min(100%, 300px);
+  flex: 0 1 300px;
 }
 .type-filter-group ::v-deep .el-radio-button__inner {
   font-size: 12px;
@@ -1413,16 +1405,45 @@ export default {
 .permission-main {
   min-width: 0;
 }
+.menu-pagination {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  padding-top: 14px;
+}
+.menu-pagination ::v-deep .el-pager li:not(.disabled).active {
+  background-color: #008b4b !important;
+  color: #fff !important;
+}
+.menu-pagination ::v-deep .el-pager li:not(.disabled):hover {
+  color: #008b4b;
+}
+.menu-tree-table ::v-deep .cell {
+  padding: 0 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.menu-tree-table ::v-deep td:first-child .cell {
+  display: flex;
+  align-items: center;
+}
+.menu-tree-table ::v-deep td:first-child .cell > span {
+  flex-shrink: 0;
+}
 .menu-tree-table ::v-deep th {
   background: #f8fafc !important;
   color: #334155 !important;
   font-weight: 600;
   font-size: 13px;
 }
+.node-info {
+  min-width: 0;
+}
 .perm-node-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
 }
 .node-icon {
   font-size: 15px;
@@ -1445,19 +1466,13 @@ export default {
 }
 
 /* 徽章 */
-.icon-cell-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  background: #f1f5f9;
-  color: #475569;
-  border-radius: 4px;
-  font-size: 11px;
-}
-.icon-cell-badge i {
-  color: #008b4b;
-  font-size: 13px;
+.node-icon-name {
+  display: block;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 17px;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 .badge-tag {
   display: inline-block;
@@ -1465,7 +1480,8 @@ export default {
   border-radius: 3px;
   font-size: 11px;
   line-height: 16px;
-  margin-left: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .badge-dark {
   background: #0f172a;
@@ -1499,17 +1515,17 @@ export default {
   font-size: 12px;
 }
 .path-text {
+  display: block;
+  line-height: 18px;
+  overflow-wrap: anywhere;
   color: #475569;
   font-size: 12px;
-}
-.empty-cell {
-  color: #94a3b8;
 }
 
 /* 状态胶囊 */
 .status-pill {
   display: inline-block;
-  padding: 2px 8px;
+  padding: 2px 6px;
   border-radius: 12px;
   font-size: 12px;
   font-weight: 500;
@@ -1531,9 +1547,9 @@ export default {
 .theme-btn-link:hover {
   color: #00763f !important;
 }
-.action-add-link {
+.menu-tree-table .action-add-link {
   color: #008b4b !important;
-  margin-left: 8px;
+  margin-left: 12px;
 }
 .action-add-link:hover {
   color: #00763f !important;
@@ -1680,7 +1696,7 @@ export default {
 }
 .form-grid-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 .quick-btn-tags {
@@ -1781,6 +1797,7 @@ export default {
 }
 .group-name-input {
   flex: 1;
+  min-width: 0;
 }
 .group-card-ops {
   display: flex;
@@ -1800,6 +1817,13 @@ export default {
 }
 .group-menus-select {
   flex: 1;
+  min-width: 0;
+}
+.group-menus-select ::v-deep .el-tag {
+  max-width: calc(100% - 12px);
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .gm-empty-groups {
   display: flex;
@@ -1847,12 +1871,31 @@ export default {
 }
 
 /* 响应式断点 (2026-09-08 锁定) */
-@media (max-width: 1200px) {
-  .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
+@media (max-width: 1300px) {
   .menu-workbench {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1150px) {
+  .metric-card {
+    padding: 12px 10px;
+    gap: 8px;
+  }
+  .metric-icon-box {
+    width: 34px;
+    height: 34px;
+    font-size: 18px;
+  }
+  .filter-input-search {
+    flex-basis: 226px;
+  }
+  .type-filter-group ::v-deep .el-radio-button__inner {
+    padding: 9px 10px;
+  }
+}
+@media (max-width: 930px) {
+  .metric-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 768px) {

@@ -4,8 +4,11 @@ const base = '/v1/erp/finance/payment-requests'
 const phones = base + '/phone-book'
 const payee = base + '/my-payee'
 const config = base + '/dingtalk/config'
+const financeSettings = '/v1/erp/system/settings/finance'
 
 export const getPaymentRequestMeta = params => api.get(base + '/meta', { params })
+export const getPaymentBaseSettings = () => api.get(financeSettings)
+export const savePaymentBaseSettings = data => api.put(financeSettings, data)
 export const listPaymentRequests = params => api.get(base, { params })
 export const createPaymentRequest = data => api.post(base, data)
 export const getPaymentRequest = id => api.get(`${base}/${id}`)
@@ -38,5 +41,6 @@ export const deletePaymentPhoneBook = id => api.delete(`${phones}/${id}`)
 export const getMyPaymentPayee = () => api.get(payee)
 export const saveMyPaymentPayee = data => api.put(payee, data)
 export const getPaymentDingTalkConfig = () => api.get(config)
+export const listPaymentDingTalkTemplates = params => api.get(base + '/dingtalk/templates', { params })
 export const updatePaymentDingTalkConfig = data => api.put(config, data)
 export const syncPaymentDingTalk = data => api.post(base + '/dingtalk/sync', data, { timeout: 120000 })

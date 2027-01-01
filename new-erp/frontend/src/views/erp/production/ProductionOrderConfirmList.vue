@@ -7,7 +7,7 @@
     </header>
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>生产主管与技术接收已生效的销售订单，核对现货与排产数量，按需调整本单 BOM 并下达工单。</span>
+      <span>生产主管与技术可在此接收全部已生效销售订单，核对现货与排产数量、按需调整本单 BOM 并下达工单（销售端也可在各自订单中直接确认）。</span>
     </div>
 
     <section class="list-card">

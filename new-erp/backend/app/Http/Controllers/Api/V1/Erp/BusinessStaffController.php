@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\BusinessStaffService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Http\Request;
 
 /** 业务员档案：系统管理下维护账号的业务身份（销售员/采购员/仓管员/质检员）。 */
@@ -31,7 +32,21 @@ class BusinessStaffController extends Controller
     {
         $this->authorizePermission($request, 'system.business_staff.view');
 
-        return response()->json($service->options($request->only(['keyword'])));
+        return response()->json($service->options($request->only(['keyword', 'department_id', 'per_page'])));
+    }
+
+    public function types(Request $request, SystemSettingService $settings): array
+    {
+        $this->authorizePermission($request, 'system.business_staff.view');
+
+        return ['data' => $settings->group('org')];
+    }
+
+    public function saveTypes(Request $request, SystemSettingService $settings): array
+    {
+        $actor = $this->actor($request, 'system.business_staff.save');
+
+        return ['data' => $settings->save('org', $request->all(), $actor)];
     }
 
     public function store(Request $request, BusinessStaffService $service)

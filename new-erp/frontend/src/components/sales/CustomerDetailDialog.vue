@@ -59,7 +59,7 @@
               <div><span>初次联系</span><span>{{ date(customer.first_contact_at) }}</span></div>
               <div><span>最近联系</span><span>{{ date(customer.last_contact_at) }}</span></div>
               <div><span>下次计划</span><span>{{ date(customer.next_contact_at) }}</span></div>
-              <div><span>维系客户池 / 生命周期</span><span><crm-progress-controls scope="customer" :subject="customer" @changed="refresh" @refresh="refresh" /></span></div>
+                <div><span>维系客户池 / 生命周期</span><span><crm-progress-controls scope="customer" :subject="customer" :metadata="crmCatalog" @changed="refresh" @refresh="refresh" /></span></div>
               <div><span>线索所在客户池</span><span><el-button v-for="pool in customerOverview.customer_pools || []" :key="pool" type="text" size="mini" @click="openLeadFilter({ customer_pool: pool })">{{ pool }}</el-button><template v-if="!(customerOverview.customer_pools || []).length">—</template></span></div>
               <div class="full"><span>客户标签</span><span><el-tag v-for="tag in customerOverview.customer_tags || []" :key="'customer-' + tag" role="button" tabindex="0" size="mini" type="success" class="customer-tag" @click="openLeadFilter({ customer_tag: tag })" @keydown.enter.native.prevent="openLeadFilter({ customer_tag: tag })" @keydown.space.native.prevent="openLeadFilter({ customer_tag: tag })">{{ tag }}</el-tag><template v-if="!(customerOverview.customer_tags || []).length">—</template></span></div>
               <div v-if="(customerOverview.custom_tags || []).length" class="full"><span>我的标签</span><span><el-tag v-for="tag in customerOverview.custom_tags" :key="'custom-' + tag" role="button" tabindex="0" size="mini" type="info" class="customer-tag" @click="openLeadFilter({ custom_tag: tag })" @keydown.enter.native.prevent="openLeadFilter({ custom_tag: tag })" @keydown.space.native.prevent="openLeadFilter({ custom_tag: tag })">{{ tag }}</el-tag></span></div>
@@ -89,15 +89,15 @@
         <section v-if="tab === 'orders' && canViewOrders" v-loading="orders.loading" class="stack order-section">
           <el-table :data="orders.rows" size="small" :row-class-name="orderRowClass">
             <el-table-column v-if="overviewAbilities.view_delivery" type="expand" width="36"><template slot-scope="{row}"><customer-order-delivery v-if="row.can_view_delivery" :key="openSession + '-' + row.id" :customer-id="customerId" :order-id="row.id" @navigate="visible = false" /></template></el-table-column>
-            <el-table-column prop="sales_order_no" label="订单号" min-width="165" />
-            <el-table-column label="关联商机" min-width="130"><template slot-scope="{row}">{{ row.opportunity_name || '—' }}</template></el-table-column>
-            <el-table-column label="销售" min-width="90"><template slot-scope="{row}">{{ row.sales_user_name || '—' }}</template></el-table-column>
-            <el-table-column v-for="card in moneyAbilities.view_amounts ? amountCards : []" :key="card.key" :label="card.label" min-width="135" align="right">
+            <el-table-column prop="sales_order_no" label="订单号" min-width="130" />
+            <el-table-column label="关联商机" min-width="75"><template slot-scope="{row}">{{ row.opportunity_name || '—' }}</template></el-table-column>
+            <el-table-column label="销售" min-width="58"><template slot-scope="{row}">{{ row.sales_user_name || '—' }}</template></el-table-column>
+            <el-table-column v-for="card in moneyAbilities.view_amounts ? amountCards : []" :key="card.key" :label="card.label" min-width="88" align="right">
               <template slot-scope="{row}"><span :title="(row.verification_reasons || []).join('；')">{{ orderMoney(row[card.key], row.currency) }}</span></template>
             </el-table-column>
-            <el-table-column label="交付状态" min-width="95"><template slot-scope="{row}"><el-tag size="mini" :type="fulfillmentTag(row.fulfillment_status)">{{ fulfillmentText(row.fulfillment_status) }}</el-tag></template></el-table-column>
-            <el-table-column label="下单日期" min-width="110"><template slot-scope="{row}">{{ date(row.order_date) }}</template></el-table-column>
-            <el-table-column label="操作" width="95"><template slot-scope="{row}"><el-button v-if="row.can_view" type="text" size="mini" @click="viewOrder(row)">查看订单</el-button></template></el-table-column>
+            <el-table-column label="交付状态" min-width="78"><template slot-scope="{row}"><el-tag size="mini" :type="fulfillmentTag(row.fulfillment_status)">{{ fulfillmentText(row.fulfillment_status) }}</el-tag></template></el-table-column>
+            <el-table-column label="下单日期" min-width="88"><template slot-scope="{row}">{{ date(row.order_date) }}</template></el-table-column>
+            <el-table-column label="操作" width="70"><template slot-scope="{row}"><el-button v-if="row.can_view" type="text" size="mini" @click="viewOrder(row)">查看订单</el-button></template></el-table-column>
             <template slot="empty"><span class="muted">{{ orders.error || (orders.abilities && !orders.abilities.view_orders ? '暂无订单查看权限' : '暂无生效订单') }}</span></template>
           </el-table>
           <div class="order-pager">
@@ -106,26 +106,26 @@
           <template v-if="historyTabs.length">
             <el-tabs v-model="historyTab"><el-tab-pane v-for="item in historyTabs" :key="item.key" :name="item.key" :label="item.label" /></el-tabs>
             <el-alert v-if="activeHistory.error" :title="activeHistory.error" type="error" :closable="false" show-icon />
-            <el-table v-loading="activeHistory.loading" :data="activeHistory.rows" size="small">
-              <el-table-column :label="historyTab === 'receipts' ? '收款单号' : historyTab === 'shipments' ? '发货单号' : '售后单号'" min-width="175"><template slot-scope="{row}">{{ historyDocumentNo(row) }}</template></el-table-column>
-              <el-table-column label="关联订单" min-width="165"><template slot-scope="{row}"><el-button v-if="row.order_can_view" type="text" size="mini" @click="viewRelatedOrder(row)">{{ row.sales_order_no }}</el-button><span v-else>{{ row.sales_order_no || '—' }}</span></template></el-table-column>
-              <el-table-column v-if="historyTab === 'receipts'" label="本单核销金额" min-width="135" align="right"><template slot-scope="{row}">{{ opportunityMoney(row.amount, row.currency) }}</template></el-table-column>
-              <el-table-column v-if="historyTab === 'receipts'" label="收款日期" min-width="120"><template slot-scope="{row}">{{ date(row.business_date) }}</template></el-table-column>
+            <el-table :key="historyTab" v-loading="activeHistory.loading" :data="activeHistory.rows" size="small">
+              <el-table-column :label="historyTab === 'receipts' ? '收款单号' : historyTab === 'shipments' ? '发货单号' : '售后单号'" min-width="136"><template slot-scope="{row}">{{ historyDocumentNo(row) }}</template></el-table-column>
+              <el-table-column label="关联订单" min-width="136"><template slot-scope="{row}"><el-button v-if="row.order_can_view" type="text" size="mini" @click="viewRelatedOrder(row)">{{ row.sales_order_no }}</el-button><span v-else>{{ row.sales_order_no || '—' }}</span></template></el-table-column>
+              <el-table-column v-if="historyTab === 'receipts'" label="本单核销金额" min-width="115" align="right"><template slot-scope="{row}">{{ opportunityMoney(row.amount, row.currency) }}</template></el-table-column>
+              <el-table-column v-if="historyTab === 'receipts'" label="收款日期" min-width="92"><template slot-scope="{row}">{{ date(row.business_date) }}</template></el-table-column>
               <el-table-column v-if="historyTab === 'receipts'" prop="payment_method" label="方式" min-width="110" />
               <el-table-column v-if="historyTab === 'receipts'" prop="source" label="来源" min-width="110" />
               <template v-if="historyTab === 'shipments'">
-                <el-table-column label="发货日期" min-width="120"><template slot-scope="{row}">{{ date(row.shipped_at) }}</template></el-table-column>
+                <el-table-column label="发货日期" min-width="92"><template slot-scope="{row}">{{ date(row.shipped_at) }}</template></el-table-column>
                 <el-table-column prop="carrier_name" label="承运方" min-width="110" />
-                <el-table-column label="物流单号" min-width="150"><template slot-scope="{row}">{{ row.tracking_no || '—' }}</template></el-table-column>
+                <el-table-column label="物流单号" min-width="130"><template slot-scope="{row}">{{ row.tracking_no || '—' }}</template></el-table-column>
                 <el-table-column label="状态" min-width="100"><template slot-scope="{row}">{{ shipmentStatus(row.shipment_progress_status || row.shipment_status) }}</template></el-table-column>
               </template>
               <template v-if="historyTab === 'aftersales'">
-                <el-table-column label="问题类型" min-width="100"><template slot-scope="{row}">{{ issueType(row.issue_type) }}</template></el-table-column>
-                <el-table-column label="问题描述" min-width="170"><template slot-scope="{row}">{{ row.description || '—' }}</template></el-table-column>
-                <el-table-column label="状态" min-width="100"><template slot-scope="{row}">{{ aftersalesStatus(row.status) }}</template></el-table-column>
-                <el-table-column label="申请日期" min-width="120"><template slot-scope="{row}">{{ date(row.reported_at) }}</template></el-table-column>
+                <el-table-column label="问题类型" min-width="132"><template slot-scope="{row}">{{ aftersalesLabel(row, 'issue_type') }}</template></el-table-column>
+                <el-table-column label="问题描述" min-width="136"><template slot-scope="{row}">{{ row.description || '—' }}</template></el-table-column>
+                <el-table-column label="状态" min-width="64"><template slot-scope="{row}">{{ aftersalesStatus(row.status) }}</template></el-table-column>
+                <el-table-column label="申请日期" min-width="92"><template slot-scope="{row}">{{ date(row.reported_at) }}</template></el-table-column>
               </template>
-              <el-table-column label="操作" width="115"><template slot-scope="{row}"><el-button v-if="row.can_view" type="text" size="mini" @click="viewHistory(row)">{{ historyTab === 'receipts' ? '查看收款单' : historyTab === 'shipments' ? '查看发货单' : '查看售后单' }}</el-button></template></el-table-column>
+              <el-table-column label="操作" width="88"><template slot-scope="{row}"><el-button v-if="row.can_view" type="text" size="mini" @click="viewHistory(row)">{{ historyTab === 'receipts' ? '查看收款单' : historyTab === 'shipments' ? '查看发货单' : '查看售后单' }}</el-button></template></el-table-column>
               <template slot="empty"><span class="muted">{{ activeHistory.error || '暂无记录' }}</span></template>
             </el-table>
             <div class="order-pager"><el-pagination background popper-class="crm-select-popper" layout="total, sizes, prev, pager, next" :total="activeHistory.total" :page-size="activeHistory.perPage" :page-sizes="[10,20,50]" :current-page.sync="activeHistory.page" @current-change="loadHistory" @size-change="changeHistorySize" /></div>
@@ -245,7 +245,8 @@
     <crm-opportunity-form-dialog v-if="visible && customer" :key="'opportunity-form-' + openSession" ref="opportunityForm" @saved="opportunitySaved" />
 
 
-    <el-dialog class="crm-dialog crm-customer-detail-subdialog" title="转交负责销售" :visible.sync="transfer.visible" width="620px" append-to-body>
+    <el-dialog v-if="visible && transfer.visible" class="crm-dialog crm-customer-detail-subdialog" title="转交负责销售"
+      :visible.sync="transfer.visible" width="620px" append-to-body :close-on-click-modal="false">
       <div class="kv single">
         <div><span>客户</span><span>{{ customer && customer.customer_name }}</span></div>
         <div><span>当前负责销售</span><span>{{ (customer && customer.owner_name) || '暂无' }}</span></div>
@@ -330,13 +331,14 @@ import '@/styles/crm.css'
 import CrmProgressControls from '@/components/crm/CrmProgressControls.vue'
 import { formatMoney as displayMoney } from '../../utils/money.js'
 import { erpDateTime } from '@/utils/dateTime'
-import { listCrmLeads, listCrmFollowups, listCrmOpportunities, listCustomerOrderAmounts, listCustomerReceipts, listCustomerShipments, listCustomerAftersales } from '@/api/erp/crm'
+import { getCrmProgressCatalog, listCrmLeads, listCrmFollowups, listCrmOpportunities, listCustomerOrderAmounts, listCustomerReceipts, listCustomerShipments, listCustomerAftersales } from '@/api/erp/crm'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import CrmFollowupDialog from '@/components/crm/CrmFollowupDialog.vue'
 
 import CrmAttachments from '@/components/crm/CrmAttachments.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 import CustomerOrderDelivery from './CustomerOrderDelivery.vue'
+import aftersalesRulesMixin from './aftersalesRulesMixin'
 import { getSalesCustomer, listCustomerLogs, listCustomerCollaborators, addCustomerCollaborator, endCustomerCollaborator, transferCustomer, listCrmSalesStaff, listCrmCustomerPlatforms, bindCustomerIdentity, verifyCustomerIdentity, disableCustomerIdentity } from '@/api/erp/sales'
 
 const today = () => new Date().toISOString().slice(0, 10)
@@ -344,6 +346,7 @@ const historyPage = () => ({ rows: [], total: 0, page: 1, perPage: 10, loading: 
 
 export default {
   name: 'CustomerDetailDialog',
+  mixins: [aftersalesRulesMixin],
   components: { CrmProgressControls, CrmFollowupDialog, CrmAttachments, CrmIdentityReviewDialog, CustomerOrderDelivery, PagedRecordSelect, CrmOpportunityFormDialog: () => import('@/components/crm/CrmOpportunityFormDialog.vue') },
   data: () => ({
     visible: false,
@@ -353,6 +356,7 @@ export default {
     detailSequence: 0,
     customerId: null,
     customer: null,
+    crmCatalog: {},
     tab: 'overview',
     collaborators: [],
     logs: { rows: [], total: 0, page: 1 },
@@ -434,6 +438,7 @@ export default {
     clearCustomer() {
       this.customerId = null
       this.customer = null
+      this.crmCatalog = {}
       this.collaborators = []
       this.logs = { rows: [], total: 0, page: 1 }
       this.leads = { rows: [], total: 0, page: 1, loading: false }
@@ -459,8 +464,9 @@ export default {
       const sequence = ++this.detailSequence
       this.loading = true
       try {
-        const { data } = await getSalesCustomer(id)
+        const [{ data }, catalog] = await Promise.all([getSalesCustomer(id), getCrmProgressCatalog().catch(() => null)])
         if (!this.isCurrent(session, id) || sequence !== this.detailSequence) return
+        this.crmCatalog = catalog?.data?.data || catalog?.data || {}
         this.customer = data
         this.collaborators = data.collaborators || []
         if (!this.historyTabs.some(item => item.key === this.historyTab)) this.historyTab = this.historyTabs.length ? this.historyTabs[0].key : 'receipts'
@@ -505,10 +511,11 @@ export default {
     },
     requestOpportunities: listCrmOpportunities,
     opportunityLabel(row) { return [row.name,row.stage_label,row.owner_name].filter(Boolean).join(' / ') },
-    opportunityMoney(value,currency) { return value === null || value === undefined || value === '' ? '—' : `${currency || 'CNY'} ${displayMoney(value)}` },
+    opportunityMoney(value, currency) { return value === null || value === undefined || value === '' ? '—' : this.orderMoney(value, currency) },
     orderMoney(value, currency) {
-      if (value === null || value === undefined || value === '') return `${currency || '—'} 待核实`
-      return `${currency === 'CNY' ? '¥' : (currency || '—') + ' '}${displayMoney(value)}`
+      const code = currency || this.crmCatalog.base_currency
+      if (value === null || value === undefined || value === '') return `${code || '—'} 待核实`
+      return `${code === 'CNY' ? '¥' : (code || '—') + ' '}${displayMoney(value)}`
     },
     fulfillmentText(value) { return ({ pending: '待交付', partial: '部分交付', fulfilled: '已交付', cancelled: '已取消' })[value] || value || '—' },
     fulfillmentTag(value) { return ({ pending: 'warning', partial: 'warning', fulfilled: 'success', cancelled: 'danger' })[value] || 'info' },
@@ -559,7 +566,10 @@ export default {
       state.total = 0
       try {
         const request = { receipts: listCustomerReceipts, shipments: listCustomerShipments, aftersales: listCustomerAftersales }[type]
-        const { data } = await request(id, { page: state.page, per_page: state.perPage })
+        const [{ data }] = await Promise.all([
+          request(id, { page: state.page, per_page: state.perPage }),
+          type === 'aftersales' && this.refreshAftersalesRules()
+        ])
         if (!this.isCurrent(session, id) || sequence !== state.sequence) return
         state.rows = data.data || []
         state.total = data.total || 0
@@ -571,7 +581,6 @@ export default {
     historyDocumentNo(row) { return row.document_no || row.shipment_no || row.case_no || '—' },
     shipmentStatus(value) { return ({ draft: '草稿', pending_outbound: '待移待发区', prepared: '待发作业', partially_shipped: '部分发货', outbound_posted: '已出库待发货', shipped: '已发货', cancelled: '已取消' })[value] || value || '—' },
     aftersalesStatus(value) { return ({ pending: '待受理', processing: '处理中', ready_to_close: '待关闭', closed: '已关闭', cancelled: '已取消' })[value] || value || '—' },
-    issueType(value) { return ({ quality: '质量故障', transport_damage: '运输破损', wrong_shipment: '错发漏发', installation: '安装问题', consultation: '使用咨询', other: '其他' })[value] || value || '—' },
     viewRelatedOrder(row) {
       if (!row.order_can_view || !row.order_id) return
       this.$router.push(`/sales/orders/${row.order_id}/detail`)
@@ -695,6 +704,7 @@ export default {
     requestSalesStaff: listCrmSalesStaff,
     staffLabel(row) { return [row.name,row.department_name].filter(Boolean).join(' / ') },
     openTransfer() {
+      if (!this.visible || !this.customer || this.submitting || !this.can('transfer')) return
       this.transfer = { visible: true, to: null, reason: '' }
     },
     async submitTransfer() {
@@ -724,7 +734,7 @@ export default {
         const { value } = await this.$prompt(`结束 ${row.user_name} 的协作，请填写原因`, '结束协作', { customClass: 'crm-dialog crm-customer-detail-subdialog', inputValidator: v => !!(v && v.trim()) || '请填写结束原因', confirmButtonText: '确认结束', cancelButtonText: '取消' })
         if (!this.isCurrent(session, id)) return
         await this.submit(() => endCustomerCollaborator(id, row.id, { reason: value.trim() }))
-      } catch (e) { /* 取消 */ }
+      } catch { /* 取消 */ }
     },
     async openIdentity(row = null) {
       const session = this.openSession
@@ -752,7 +762,7 @@ export default {
         const { value } = await this.$prompt(`停用 ${row.platform_name} 买家ID ${row.buyer_id}，请填写原因`, '停用平台身份', { customClass: 'crm-dialog crm-customer-detail-subdialog', inputValidator: v => !!(v && v.trim()) || '请填写停用原因', confirmButtonText: '确认停用', cancelButtonText: '取消' })
         if (!this.isCurrent(session, id)) return
         await this.submit(() => disableCustomerIdentity(id, row.id, { reason: value.trim() }))
-      } catch (e) { /* 取消 */ }
+      } catch { /* 取消 */ }
     },
     async submit(request, done) {
       if (!this.customer || !this.visible || this.loading || this.submitting) return
@@ -784,6 +794,16 @@ export default {
 </script>
 
 <style scoped>
+.order-section ::v-deep .cell {
+  padding-inline: 6px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.order-section ::v-deep .cell .el-button--text {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .money-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -857,7 +877,10 @@ export default {
   color: #1e293b;
   font-size: 24px;
   line-height: 28px;
+  max-width: 100%;
+  word-break: normal;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 .money-card .money-empty {
   font-size: 14px;
@@ -945,6 +968,13 @@ export default {
 .opt-sub { float: right; color: #94a3b8; font-size: 12px; margin-left: 12px; }
 @media (max-width: 1180px) {
   .overview { grid-template-columns: minmax(0, 1fr); }
+  .money-card {
+    padding-inline: 12px;
+  }
+  .money-card strong {
+    font-size: 18px;
+    line-height: 24px;
+  }
 }
 </style>
 

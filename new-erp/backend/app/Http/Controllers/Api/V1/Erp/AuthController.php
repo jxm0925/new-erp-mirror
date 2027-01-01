@@ -7,9 +7,13 @@ use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\LegacySsoService;
 use App\Services\Erp\RbacBootstrapService;
+use App\Services\Erp\RbacUserRoleOwnershipService;
+use App\Services\Erp\SystemAdministrationApplicationService;
+use App\Services\Erp\SystemSettingService;
 use App\Services\ErpAuthService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
 class AuthController extends Controller
@@ -24,7 +28,7 @@ class AuthController extends Controller
         abort_if(!$admin, 422, '账号或密码错误');
 
         $rbac->bootstrap();
-        $this->ensureUserRole((int) $admin['id']);
+        DB::transaction(fn () => $this->ensureUserRole((int) $admin['id']), 3);
 
         return $this->issueSession((int) $admin['id'], app(AuthContextService::class));
     }
@@ -63,6 +67,28 @@ class AuthController extends Controller
         ]);
     }
 
+    public function changePassword(Request $request, SystemAdministrationApplicationService $accounts)
+    {
+        $data = $request->validate([
+            'current_password' => 'required|string',
+            'password' => 'required|string|min:8|max:128|confirmed|different:current_password',
+        ], [
+            'current_password.required' => '请输入当前密码。',
+            'password.required' => '请输入新密码。',
+            'password.min' => '新密码至少需要 8 个字符。',
+            'password.max' => '新密码不能超过 128 个字符。',
+            'password.confirmed' => '两次输入的新密码不一致。',
+            'password.different' => '新密码不能与当前密码相同。',
+        ]);
+        $actor = $request->user();
+        $key = 'erp:change-password:'.$actor->legacy_id;
+        abort_if(RateLimiter::tooManyAttempts($key, 5), 429, '操作过于频繁，请稍后再试。');
+        RateLimiter::hit($key, 60);
+        $accounts->changeOwnPassword($actor, $data['current_password'], $data['password']);
+
+        return response()->json(['message' => '密码已修改，请重新登录。']);
+    }
+
     public function logout(Request $request)
     {
         if ($token = $request->bearerToken()) {
@@ -73,7 +99,7 @@ class AuthController extends Controller
 
     private function ensureUserRole(int $legacyId): void
     {
-        $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $legacyId)->first();
+        $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $legacyId)->lockForUpdate()->first();
         if (!$user) return;
         // Managed local assignments are authoritative. Login must not add a
         // default production role after an administrator removed it explicitly.
@@ -81,25 +107,14 @@ class AuthController extends Controller
 
         $groups = json_decode($user->auth_group_names ?: '[]', true) ?: [];
         $legacyPayload = json_decode($user->legacy_payload ?: '{}', true) ?: [];
-        $groupText = implode(' ', $groups);
         $isPrincipal = DB::table('erp_department_users')->where('user_legacy_id', $legacyId)->where('is_principal', true)->exists();
-        $roleCode = match (true) {
-            ($user->username ?? '') === 'admin',
-            in_array('Admin group', $groups, true),
-            (bool) ($legacyPayload['is_super_admin'] ?? false) => 'admin',
-            str_contains($groupText, '销售负责人') || str_contains(strtolower($groupText), 'sales manager') => 'sales_manager',
-            $isPrincipal => 'department_principal',
-            (bool) ($user->is_sales ?? false) => 'sales_user',
-            // Same policy as training's default local role: a valid active
-            // source identity receives only the least-privileged execution role.
-            // Creating/releasing work orders still depends on explicit RBAC.
-            default => 'production_operator',
-        };
+        $roleCode = app(SystemSettingService::class)->ssoRole(
+            $user->username, $groups, (bool) ($legacyPayload['is_super_admin'] ?? false),
+            $isPrincipal, (bool) ($user->is_sales ?? false)
+        );
 
-        $roleId = DB::table('erp_rbac_roles')->where('code', $roleCode)->value('id');
-        if ($roleId) {
-            DB::table('erp_rbac_user_roles')->updateOrInsert(['user_legacy_id' => $legacyId, 'role_id' => $roleId]);
-        }
+        // 登录映射只替换来源授权，不能在改组后继续累加旧角色，也不能撤销人工或部门授权。
+        app(RbacUserRoleOwnershipService::class)->syncSsoRole($legacyId, $roleCode);
     }
 
     private function issueSession(int $legacyId, AuthContextService $authContext)

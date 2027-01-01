@@ -12,6 +12,7 @@ use App\Models\Erp\InventoryTransaction;
 use App\Models\Erp\Item;
 use App\Models\Erp\Location;
 use App\Models\Erp\SalesShipment;
+use App\Models\Erp\ShipmentPackingMaterial;
 use App\Models\Erp\Warehouse;
 use App\Services\Erp\CuttingDecimal;
 use App\Services\Erp\InventoryAvailabilityService;
@@ -22,6 +23,8 @@ use Illuminate\Validation\ValidationException;
 /** 销售库存过账：发货出库、发货待发/返修内部移位、包装用料出库。业务只组装过账行，数量/成本/余额一律经 InventoryPostingKernel。 */
 class SalesInventoryPosting
 {
+    public const PACKING_ACTUAL_MATERIAL_REVERSAL = 'shipment_packing_material_reversal_inbound';
+
     public function __construct(
         private readonly InventoryAvailabilityService $availability,
         private readonly InventoryPostingKernel $kernel,
@@ -220,7 +223,8 @@ class SalesInventoryPosting
                 $physicalIds = array_map('intval', $snapshot['physical_material_ids'] ?? []);
                 $physicalCost = null;
                 if ($item->materialManagementMode() === 'physical') {
-                    if ($physicalIds === [] || count($physicalIds) !== count(array_unique($physicalIds)) || bccomp($quantity, (string) count($physicalIds), 8) !== 0) throw ValidationException::withMessages(['materials' => '板料耗用必须选择数量一致的整张真实实物。']);
+                    // 逐件领走实物，库存扣量由内核按实物尺寸和冻结单位核对，不能直接拿身份个数扣厘米、平方米等。
+                    if ($physicalIds === [] || count($physicalIds) !== count(array_unique($physicalIds))) throw ValidationException::withMessages(['materials' => '包装耗用必须选择不重复的真实实物。']);
                     $physicalCost = '0';
                     foreach ($physicalIds as $physicalId) {
                         if (! $this->physicalGuard->atBalance($physicalId, (int) $item->id, (int) $balance->id)) throw ValidationException::withMessages(['materials' => '包装板料实物不属于当前可用批次，或已被占用。']);
@@ -248,7 +252,9 @@ class SalesInventoryPosting
                         if (bccomp(bcsub($quantity, (string) count($serialIds), 8), $unnumberedAvailable, 8) > 0) throw ValidationException::withMessages(['materials' => '包装材料无编号可用数量不足，请补选本次实际耗用的序列号。']);
                     }
                 } elseif ($serialIds !== []) throw ValidationException::withMessages(['materials' => '非序列物料不能提交序列号。']);
-                $cost = $physicalCost ?? ($balance->material_lot_id
+                // 现场实耗按批次剩余总额分摊，最后一次用完时带走尾差，撤销才能逐批原额退回。
+                $actual = (json_decode($row->usage_snapshot ?: '{}', true, 512, JSON_THROW_ON_ERROR)['mode'] ?? null) === 'actual_report';
+                $cost = $physicalCost ?? ($balance->material_lot_id || $actual
                     ? CuttingDecimal::share((string) $balance->inventory_value, (string) $balance->quantity_on_hand, $quantity)
                     : bcmul($quantity, (string) $balance->average_unit_cost, 4));
                 $fact = $this->kernel->apply($transaction, ['item_id' => $item->id, 'warehouse_id' => $balance->warehouse_id,
@@ -281,5 +287,100 @@ class SalesInventoryPosting
             }
             return $transaction->fresh('items');
         }, 5);
+    }
+
+    /** 发货单、工序及登记行由调用方锁定，冲回与写入撤销快照必须在同一事务内完成。 */
+    public function reverseShipmentPackingMaterials(object $operation, iterable $materials, int $actorId): InventoryTransaction
+    {
+        if (DB::transactionLevel() < 1) throw new \LogicException('撤销包装材料实耗必须在发货事务内执行。');
+        $rows = collect($materials);
+        $txId = (int) $rows->first()?->inventory_transaction_id;
+        $rowIds = $rows->pluck('id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+        if (! $txId || count($rowIds) !== count(array_unique($rowIds))
+            || $rows->contains(fn ($row) => (int) $row->operation_id !== (int) $operation->id
+                || (int) $row->inventory_transaction_id !== $txId
+                || ($row->usage_snapshot['mode'] ?? null) !== 'actual_report'
+                || ($row->usage_snapshot['status'] ?? null) !== 'active')) {
+            throw ValidationException::withMessages(['materials' => '只能撤销本工序同一笔有效包装材料实耗。']);
+        }
+        // 出库头以本笔最小用料行 ID 为来源，不能仅凭锚点撤销其中一个批次。
+        $group = ShipmentPackingMaterial::query()->where('operation_id', $operation->id)
+            ->where('inventory_transaction_id', $txId)->orderBy('id')->lockForUpdate()->get();
+        if ($group->modelKeys() !== $rowIds || $group->contains(fn ($row) => ! $row->posted_at
+            || ($row->usage_snapshot['mode'] ?? null) !== 'actual_report' || ($row->usage_snapshot['status'] ?? null) !== 'active')
+            || ShipmentPackingMaterial::query()->where('inventory_transaction_id', $txId)->where('operation_id', '!=', $operation->id)->exists()) {
+            throw ValidationException::withMessages(['materials' => '请按原出库流水完整撤销本笔包装材料实耗。']);
+        }
+        $anchorId = min($rowIds);
+        $original = InventoryTransaction::query()->whereKey($txId)->where('source_type', 'shipment_packing_material')
+            ->where('source_id', $anchorId)->where('transaction_type', 'shipment_packing_material_outbound')
+            ->where('posting_status', 'posted')->lockForUpdate()->first();
+        if (! $original || $original->reversed_at || InventoryTransaction::query()->where('source_type', 'shipment_packing_material')
+            ->where('source_id', $anchorId)->where('transaction_type', self::PACKING_ACTUAL_MATERIAL_REVERSAL)->lockForUpdate()->first(['id'])) {
+            throw ValidationException::withMessages(['materials' => '包装材料原出库流水不存在或已冲回，请刷新后核对。']);
+        }
+
+        $item = Item::query()->whereKey($group->first()->item_id)->lockForUpdate()->first();
+        if (! $item || $item->materialManagementMode() !== 'quantity' || $item->serialTrackingMode() !== 'none') {
+            throw ValidationException::withMessages(['materials' => '只能按原批次冲回数量管理且无需序列号的包装材料。']);
+        }
+        $sources = $original->items()->orderBy('id')->lockForUpdate()->get();
+        $balances = InventoryBalance::query()->where('item_id', $item->id)->whereIn('id', $group->pluck('inventory_balance_id'))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $mismatch = '包装材料实耗与原出库的物料、库存批次、数量或金额不一致，不能冲回。';
+        if ($sources->count() !== $group->count() || $balances->count() !== $group->count()) {
+            throw ValidationException::withMessages(['materials' => $mismatch]);
+        }
+        // FIFO 登记顺序与过账锁序可能不同，用双向明细引用匹配，不按位置配对。
+        $byId = $group->keyBy('id');
+        $submitted = $rows->keyBy('id');
+        foreach ($sources as $source) {
+            $row = $byId->pull((int) $source->source_item_id);
+            $balance = $balances->get($row?->inventory_balance_id);
+            $input = $submitted->get($source->source_item_id);
+            if (! $row || ! $input || ! $balance || $source->source_type !== 'shipment_packing_operation'
+                || (int) $source->source_id !== (int) $operation->id || (int) $source->item_id !== (int) $item->id
+                || (int) $balance->unit_id !== (int) $source->unit_id
+                || (int) $balance->warehouse_id !== (int) $source->warehouse_id || (int) $balance->location_id !== (int) $source->location_id
+                || (string) $balance->batch_no !== (string) $source->batch_no || (int) $balance->material_lot_id !== (int) $source->material_lot_id
+                || bccomp((string) $source->change_qty, '0', 8) >= 0 || bccomp((string) $source->cost_amount, '0', 4) > 0) {
+                throw ValidationException::withMessages(['materials' => $mismatch]);
+            }
+            // 调用方提交的整组和本事务重读的实耗行都必须与原出库明细一致。
+            foreach ([$input, $row] as $material) {
+                if ((int) $material->inventory_transaction_item_id !== (int) $source->id
+                    || (int) $material->inventory_balance_id !== (int) $balance->id
+                    || (int) $material->unit_id !== (int) $source->unit_id || (int) $material->item_id !== (int) $source->item_id
+                    || bccomp((string) $material->base_qty, bcsub('0', (string) $source->change_qty, 8), 8) !== 0
+                    || $material->cost_amount_snapshot === null
+                    || bccomp((string) $material->cost_amount_snapshot, bcsub('0', (string) $source->cost_amount, 4), 4) !== 0) {
+                    throw ValidationException::withMessages(['materials' => $mismatch]);
+                }
+            }
+        }
+
+        $remark = '撤销包装材料实耗，原出库 '.$original->transaction_no;
+        $posting = [
+            'transaction_type' => self::PACKING_ACTUAL_MATERIAL_REVERSAL, 'source_type' => 'shipment_packing_material',
+            'source_id' => $anchorId, 'source_no' => 'PACK-'.$operation->id.'-MAT-'.$anchorId,
+            'posting_status' => 'posted', 'posted_by' => $actorId, 'posted_at' => now(),
+        ];
+        $transaction = $this->kernel->begin($posting + [
+            'transaction_date' => now()->toDateString(), 'created_by' => $actorId, 'remark' => $remark,
+        ]);
+        foreach ($sources as $source) {
+            $quantity = bcsub('0', (string) $source->change_qty, 8);
+            $this->kernel->apply($transaction, [
+                'item_id' => $source->item_id, 'warehouse_id' => $source->warehouse_id, 'location_id' => $source->location_id,
+                'batch_no' => $source->batch_no, 'unit_id' => $source->unit_id, 'material_lot_id' => $source->material_lot_id,
+                'change_qty' => $quantity, 'unit_cost' => $source->unit_cost, 'cost_amount' => bcsub('0', (string) $source->cost_amount, 4),
+                'cost_source_type' => 'shipment_packing_material_reversal', 'source_type' => 'shipment_packing_material_reversal',
+                'source_id' => $operation->id, 'source_item_id' => $source->source_item_id,
+                'original_return_transaction_items' => [['id' => $source->id, 'quantity' => $quantity]], 'remark' => $remark,
+            ]);
+        }
+        $original->update(['reversed_at' => now(), 'reversed_by' => $actorId, 'reverse_reason' => '撤销包装材料实耗，冲回流水 '.$transaction->transaction_no]);
+        InventoryPostingLog::create($posting + ['transaction_id' => $transaction->id, 'message' => $remark]);
+        return $transaction->fresh('items');
     }
 }

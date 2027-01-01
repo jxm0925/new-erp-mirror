@@ -62,17 +62,18 @@ final class CrmSavedViewApplicationService
     {
         $this->permission($actor, $resource);
         $fields = $resource === 'dashboard' ? [] : $this->fields($actor, $resource);
+        $components = $resource === 'dashboard' ? $this->dashboardComponents($actor) : [];
         return ['resource' => $resource, 'fields' => $fields,
             'sort_fields' => $this->fieldOptions(self::SORT_FIELDS[$resource] ?? [], $resource),
             'group_fields' => $this->fieldOptions(self::GROUP_FIELDS[$resource] ?? [], $resource),
             'filter_keys' => array_keys($this->filterRules($resource)),
             'shared_filter_keys' => array_values(array_diff(array_keys($this->filterRules($resource)), self::PRIVATE_FILTERS)),
             'share_scopes' => $this->shareScopes($actor),
-            'dashboard_components' => $resource === 'dashboard' ? $this->dashboardComponents($actor) : [],
+            'dashboard_components' => $components,
             'dashboard_settings' => $resource === 'dashboard' ? ['dimensions' => $this->dashboardDimensions($actor),
                 'sources' => $this->access->can($actor, 'crm.lead.view') ? ['first_source', 'inquiry_source', 'entry_method'] : ['first_source']] : null,
             'default_configuration' => $resource === 'dashboard' ? ['page' => 'overview', 'filters' => (object) [], 'settings' => (object) [],
-                'components' => array_map(fn ($item) => array_intersect_key($item, array_flip(['key', 'title', 'position', 'width', 'order'])) + ['enabled' => $item['available'], 'drilldown' => true], $this->dashboardComponents($actor))]
+                'components' => array_map(fn ($item) => array_intersect_key($item, array_flip(['key', 'title', 'position', 'width', 'order'])) + ['enabled' => $item['available'], 'drilldown' => true], $components)]
                 : ['columns' => array_values(array_intersect(self::DEFAULT_COLUMNS[$resource], array_column($fields, 'key'))), 'filters' => (object) [], 'sort' => (object) [], 'group_by' => '']];
     }
 
@@ -110,6 +111,10 @@ final class CrmSavedViewApplicationService
             if ($view) {
                 abort_unless($view->owner_legacy_id === (int) $actor->legacy_id, 403, '只能修改本人保存的视图。');
                 abort_unless($view->resource === $data['resource'], 422, '不能更换视图所属页面。');
+                // 撤下或转移共享视图也会影响原部门，不能通过改为个人视图绕过已撤销的管理权限。
+                if ($view->scope !== 'personal' && ($view->scope !== $data['scope'] || $view->scope_id !== (int) ($data['scope_id'] ?? 0))) {
+                    $this->assertShareScope($actor, $view->scope, $view->scope_id);
+                }
                 abort_unless($view->version === (int) $data['expected_version'], 409, '视图已被修改，请刷新后重试。');
             }
             $scopeId = $this->assertShareScope($actor, $data['scope'], $data['scope_id'] ?? null);
@@ -136,6 +141,7 @@ final class CrmSavedViewApplicationService
             $view = CrmSavedView::query()->lockForUpdate()->findOrFail($id);
             $this->permission($actor, $view->resource);
             abort_unless($view->owner_legacy_id === (int) $actor->legacy_id, 403, '只能删除本人保存的视图。');
+            $this->assertShareScope($actor, $view->scope, $view->scope_id);
             abort_unless($view->version === $version, 409, '视图已被修改，请刷新后重试。');
             $this->audit($actor, $view, 'saved_view_delete', $view->toArray(), null);
             $view->delete();
@@ -165,10 +171,17 @@ final class CrmSavedViewApplicationService
         return array_values(array_unique(array_merge($ids, $this->organizations->managedDepartments($actor))));
     }
 
+    private function writableDepartments(object $actor): array
+    {
+        return $this->organizations->managedDepartments($actor, CrmAssignmentAccessService::MANAGEMENT_WRITES);
+    }
+
     private function shareScopes(object $actor): array
     {
         $options = [['scope' => 'personal', 'scope_id' => null, 'id' => null, 'name' => '仅自己', 'label' => '仅自己', 'parent_id' => null]];
-        $rows = DB::table('erp_departments')->whereIn('legacy_id', $this->organizations->managedDepartments($actor))
+        $departments = $this->writableDepartments($actor);
+        if (!$departments) return $options;
+        $rows = DB::table('erp_departments')->whereIn('legacy_id', $departments)
             ->whereNull('deleted_at')->where('status', 'normal')->orderBy('sort')->orderBy('legacy_id')->get(['legacy_id', 'parent_legacy_id', 'name']);
         foreach ($rows as $row) {
             $options[] = ['scope' => 'department', 'scope_id' => (int) $row->legacy_id, 'id' => (int) $row->legacy_id,
@@ -189,14 +202,15 @@ final class CrmSavedViewApplicationService
         DB::table('erp_department_users')->where('user_legacy_id', $actor->legacy_id)->orderBy('id')->lockForUpdate()->get(['id']);
         $department = DB::table('erp_departments')->where('legacy_id', $scopeId)->whereNull('deleted_at')->where('status', 'normal')->lockForUpdate()->first();
         abort_unless($department && ($scope !== 'group' || $department->parent_legacy_id), 422, '共享的部门或小组已失效。');
-        abort_unless(in_array((int) $scopeId, $this->organizations->managedDepartments($actor), true), 403, '只能在当前有组织管理权的部门或小组中发布共享视图。');
+        abort_unless(in_array((int) $scopeId, $this->writableDepartments($actor), true), 403, '只能在当前有组织管理权的部门或小组中维护共享视图。');
         return (int) $scopeId;
     }
 
     private function present(CrmSavedView $view, object $actor): array
     {
         [$configuration, $warnings] = $this->readableConfiguration($actor, $view);
-        $own = $view->owner_legacy_id === (int) $actor->legacy_id;
+        $own = $view->owner_legacy_id === (int) $actor->legacy_id
+            && ($view->scope === 'personal' || in_array($view->scope_id, $this->writableDepartments($actor), true));
         return ['id' => $view->id, 'resource' => $view->resource, 'name' => $view->name, 'scope' => $view->scope,
             'scope_id' => $view->scope_id, 'scope_name' => $view->scope_id ? $this->access->departmentName($view->scope_id) : '仅自己',
             'owner_legacy_id' => $view->owner_legacy_id, 'owner_name' => $view->owner_name, 'configuration' => $configuration,

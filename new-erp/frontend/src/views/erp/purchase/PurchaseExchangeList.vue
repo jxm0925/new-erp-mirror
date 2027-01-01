@@ -1,6 +1,6 @@
 <template>
   <section class="exchange-list">
-    <div class="crumb">采购管理　/　不合格品处理　/　<b>采购换货单</b></div>
+    <div class="crumb">采购管理&emsp;/&emsp;不合格品处理&emsp;/&emsp;<b>采购换货单</b></div>
     <div class="page-actions">
       <el-button v-if="$can('purchase.quality.view')" size="small" icon="el-icon-back" @click="$router.push('/purchase/defects')">返回不合格品处理</el-button>
       <el-button size="small" icon="el-icon-refresh" @click="load">刷新</el-button>
@@ -91,7 +91,7 @@ import { listPurchaseExchangeOrders } from '@/api/erp/purchase'
 import { purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
 export default {
   mixins: [createTabRefreshMixin(function () {
-    if (!this.loading) this.load().catch(error => this.$message.error(error.userMessage || '采购换货单加载失败'))
+    if (!this.loading) this.load()
   })],
   components: { PagedRecordSelect },
   name: 'PurchaseExchangeList',
@@ -118,6 +118,9 @@ export default {
         this.rows = p.data || []
         this.pagination.total = Number(p.total || 0)
         this.pagination.page = Number(p.current_page || 1)
+      } catch (error) {
+        if (revision !== this.listRevision || this._isDestroyed || this._inactive || error.code === 'ERR_CANCELED') return
+        this.$message.error(error.userMessage || '采购换货单加载失败')
       } finally {
         if (revision === this.listRevision) this.loading = false
       }

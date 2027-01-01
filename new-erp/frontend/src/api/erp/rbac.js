@@ -2,6 +2,7 @@ import api from './master'
 
 export const listPermissions = params => api.get('/v1/erp/rbac/permissions', { params })
 export const savePermission = data => api.post('/v1/erp/rbac/permissions', data)
+export const sortPermissions = items => api.put('/v1/erp/rbac/permissions/sort', { items })
 export const listRoles = params => api.get('/v1/erp/rbac/roles', { params })
 export const saveRole = data => api.post('/v1/erp/rbac/roles', data)
 export const deleteRole = (id, data = {}) => api.delete(`/v1/erp/rbac/roles/${id}`, { data })
@@ -24,6 +25,8 @@ export const listRoleOptions = params => api.get('/v1/erp/admins/options/roles',
 export const listSystemUserOptions = params => api.get('/v1/erp/admins/options/users', { params })
 export const listBusinessStaff = params => api.get('/v1/erp/business-staff', { params })
 export const getBusinessStaffOptions = params => api.get('/v1/erp/business-staff/options', { params })
+export const getBusinessStaffTypes = () => api.get('/v1/erp/business-staff/types')
+export const saveBusinessStaffTypes = data => api.put('/v1/erp/business-staff/types', data)
 export const saveBusinessStaff = data => data.id
   ? api.put(`/v1/erp/business-staff/${data.id}`, data)
   : api.post('/v1/erp/business-staff', data)

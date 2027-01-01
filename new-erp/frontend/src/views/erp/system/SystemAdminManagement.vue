@@ -193,10 +193,10 @@
             size="small"
             highlight-current-row
             empty-text="暂无匹配管理员记录，请尝试更改筛选条件。"
-            class="enterprise-table"
+            class="enterprise-table erp-scroll-columns"
             @row-click="selectUser"
           >
-            <el-table-column label="管理员" min-width="140">
+            <el-table-column label="管理员" min-width="154">
               <template slot-scope="{ row }">
                 <div class="admin-cell">
                   <span class="avatar-dot" :style="{ background: avatarColor(row) }">
@@ -210,13 +210,13 @@
               </template>
             </el-table-column>
 
-            <el-table-column prop="username" label="登录账号" min-width="96">
+            <el-table-column prop="username" label="登录账号" min-width="112">
               <template slot-scope="{ row }">
                 <span class="account-badge code-mono">{{ row.username }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column label="所属部门" min-width="110" show-overflow-tooltip>
+            <el-table-column label="所属部门" min-width="110">
               <template slot-scope="{ row }">
                 <span v-if="firstJsonLabel(row.department_names) !== '-'" class="dept-badge">
                   <i class="el-icon-office-building" />
@@ -226,7 +226,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="岗位/主要角色" min-width="114" show-overflow-tooltip>
+            <el-table-column label="岗位/主要角色" min-width="114">
               <template slot-scope="{ row }">
                 <el-tag size="mini" type="info" effect="plain" class="role-tag">
                   {{ primaryRole(row) }}
@@ -234,7 +234,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="数据范围" width="90" align="center">
+            <el-table-column label="数据范围" width="100" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="scopeType(userScope(row))" effect="light" class="scope-tag">
                   {{ scopeText(userScope(row)) }}
@@ -242,7 +242,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="组织身份" width="82" align="center">
+            <el-table-column label="组织身份" width="90" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="identityType(row)" effect="plain" class="identity-tag">
                   {{ departmentIdentity(row) }}
@@ -250,7 +250,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="账号状态" width="78" align="center">
+            <el-table-column label="账号状态" width="86" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="activeAccount(row) ? 'success' : 'danger'" effect="light" class="status-tag">
                   <i :class="activeAccount(row) ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
@@ -266,7 +266,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="224" fixed="right" align="center">
+            <el-table-column label="操作" width="212" fixed="right" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button type="text" size="mini" class="btn-action-view" icon="el-icon-view" @click.stop="selectUser(row)">详情</el-button>
@@ -373,6 +373,43 @@
                       <el-tag v-if="isPrincipal(selected)" size="mini" type="success" effect="light">是（部门负责人）</el-tag>
                       <span v-else class="text-muted">否</span>
                     </span>
+                  </div>
+                </dl>
+              </section>
+
+              <section v-if="selected.hr_profile" class="detail-card">
+                <div class="card-title-bar">
+                  <div class="card-icon-badge"><i class="el-icon-date" /></div>
+                  <h3>人事与考勤档案</h3>
+                </div>
+                <dl class="info-grid">
+                  <div class="info-item">
+                    <dt class="info-label">入职日期</dt>
+                    <dd class="info-val">{{ selected.hr_profile.hire_date || '待补录' }}</dd>
+                  </div>
+                  <div class="info-item">
+                    <dt class="info-label">累计社保</dt>
+                    <dd class="info-val">
+                      {{ selected.hr_profile.social_security_months == null ? '待补社保' : selected.hr_profile.social_security_months + ' 个月' }}
+                      <span v-if="selected.hr_profile.social_security_months != null || selected.hr_profile.work_years > 0"
+                        class="text-muted">（折算工龄 {{ selected.hr_profile.work_years }} 年）</span>
+                    </dd>
+                  </div>
+                  <div class="info-item">
+                    <dt class="info-label">钉钉考勤组</dt>
+                    <dd class="info-val">{{ selected.hr_profile.dingtalk_group_name || '—' }}</dd>
+                  </div>
+                  <div class="info-item">
+                    <dt class="info-label">常规作息</dt>
+                    <dd class="info-val">{{ selected.hr_profile.rest_label || '—' }}</dd>
+                  </div>
+                  <div class="info-item">
+                    <dt class="info-label">本年年假剩余</dt>
+                    <dd class="info-val">{{ selected.hr_profile.full_year_remain }} 天</dd>
+                  </div>
+                  <div class="info-item">
+                    <dt class="info-label">当前补休余额</dt>
+                    <dd class="info-val">{{ selected.hr_profile.comp_balance }} 天</dd>
                   </div>
                 </dl>
               </section>
@@ -594,6 +631,7 @@ export default {
     selected: null,
     detailVisible: false,
     detailLoading: false,
+    detailSerial: 0,
     loading: false,
     loadSerial: 0,
     formVisible: false,
@@ -665,6 +703,7 @@ export default {
   },
   beforeDestroy() {
     this.loadSerial += 1
+    this.detailSerial += 1
   },
   methods: {
     erpDateTime,
@@ -747,17 +786,20 @@ export default {
       this.load()
     },
     async selectUser(row) {
+      // 连续切换管理员时，上一人的档案响应不能写入当前弹窗。
+      const serial = ++this.detailSerial
       this.selected = null
       this.detailVisible = true
       this.detailLoading = true
       try {
         const { data } = await getAdmin(row.id)
-        if (this.detailVisible) this.selected = data
+        if (serial === this.detailSerial && this.detailVisible) this.selected = data
       } catch (error) {
+        if (serial !== this.detailSerial || !this.detailVisible) return
         this.$message.error(error.userMessage || '管理员详情加载失败')
         this.detailVisible = false
       } finally {
-        this.detailLoading = false
+        if (serial === this.detailSerial) this.detailLoading = false
       }
     },
     openCreate() {
@@ -857,7 +899,7 @@ export default {
       const status = this.activeAccount(row) ? 'hidden' : 'normal'
       try {
         await this.$confirm(`确定${status === 'hidden' ? '停用' : '启用'}管理员“${this.displayName(row)}”？`, '确认操作', { type: 'warning' })
-      } catch (_) {
+      } catch {
         return
       }
       this.busyId = row.id
@@ -874,7 +916,7 @@ export default {
     async removeAdmin(row) {
       try {
         await this.$confirm(`确定删除管理员“${this.displayName(row)}”？删除后不能登录，历史业务记录保留。`, '删除管理员', { type: 'warning', confirmButtonText: '删除' })
-      } catch (_) {
+      } catch {
         return
       }
       this.busyId = row.id
@@ -895,7 +937,7 @@ export default {
     parseJson(value) {
       try {
         return Array.isArray(value) ? value : JSON.parse(value || '[]')
-      } catch (e) {
+      } catch {
         return []
       }
     },
@@ -961,6 +1003,8 @@ export default {
 /* 页面头部规范 */
 .page-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   padding: 16px 20px;
@@ -973,6 +1017,7 @@ export default {
 
 .head-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
@@ -1016,6 +1061,8 @@ export default {
 
 .head-actions {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -1165,6 +1212,7 @@ export default {
 
 .filter-item {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 5px;
 }
@@ -1190,6 +1238,7 @@ export default {
 
 .role-filter-box {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 3px;
 }
@@ -1212,6 +1261,8 @@ export default {
 
 .filter-actions {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
@@ -1241,6 +1292,7 @@ export default {
 /* 表格主体 */
 .table-wrap {
   width: 100%;
+  min-width: 0;
   overflow-x: auto;
 }
 
@@ -1304,9 +1356,7 @@ export default {
   font-weight: 600;
   cursor: pointer;
   transition: color 0.15s;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .admin-name:hover {
@@ -1316,14 +1366,13 @@ export default {
 .admin-subtext {
   color: #64748b;
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 135px;
+  overflow-wrap: anywhere;
 }
 
 .account-badge {
   display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 6px;
   background: #f1f5f9;
   border: 1px solid #e2e8f0;
@@ -1335,6 +1384,8 @@ export default {
 
 .dept-badge {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 4px;
   color: #334155;
@@ -1346,6 +1397,10 @@ export default {
 }
 
 .role-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-color: #cbd5e1;
   color: #334155;
 }
@@ -1609,13 +1664,14 @@ export default {
 
 .info-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 18px;
   margin: 0;
 }
 
 .info-item {
   display: flex;
+  min-width: 0;
   align-items: baseline;
   font-size: 13px;
 }
@@ -1631,8 +1687,16 @@ export default {
 }
 
 .info-val {
+  margin: 0;
+  min-width: 0;
   color: #0f172a;
   word-break: break-all;
+}
+
+.admin-detail-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .tag-list {
@@ -1786,6 +1850,28 @@ export default {
   }
 }
 
+@media (min-width: 901px) and (max-width: 1100px) {
+  .filter-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+  }
+  .filter-fields {
+    display: contents;
+  }
+  .filter-label {
+    flex: 0 0 4em;
+  }
+  .filter-item > .el-input,
+  .filter-item > .el-select,
+  .role-filter-box,
+  .role-filter-input {
+    width: 100%;
+    min-width: 0;
+    flex: 1;
+  }
+}
+
 @media (max-width: 900px) {
   .admin-page-container {
     padding: 12px;
@@ -1818,6 +1904,7 @@ export default {
   .role-filter-box,
   .role-filter-input {
     width: 100% !important;
+    min-width: 0;
     flex: 1;
   }
 

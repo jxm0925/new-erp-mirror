@@ -30,6 +30,30 @@ final class CrmPlatformIdentityService
         $row = $platformLegacyId
             ? DB::table('erp_sales_order_trade_platforms')->where('legacy_id', $platformLegacyId)->where('parent_legacy_id', 0)->when($lock, fn ($q) => $q->lockForUpdate())->first()
             : null;
+        return $this->resolvePlatform($row, $buyerId);
+    }
+
+    /** 核实申请只读展示按当前设置重新解析平台身份，不能使用申请时可能已失效的匹配快照。 */
+    public function ownersForInputs(array $inputs): array
+    {
+        $platformIds = array_unique(array_filter(array_column($inputs, 'platform_legacy_id')));
+        if (!$platformIds) return [];
+        $platforms = DB::table('erp_sales_order_trade_platforms')->where('parent_legacy_id', 0)
+            ->whereIn('legacy_id', $platformIds)->get(['legacy_id', 'name', 'legacy_payload'])->keyBy('legacy_id');
+        $keys = [];
+        foreach ($inputs as $id => $input) {
+            $buyer = trim((string) ($input['platform_buyer_id'] ?? ''));
+            $key = $this->resolvePlatform($platforms->get((int) ($input['platform_legacy_id'] ?? 0)), $buyer)['key'];
+            if ($key) $keys[$id] = $key;
+        }
+        if (!$keys) return [];
+        $owners = CrmCustomerIdentity::query()->whereIn('identity_key', array_unique($keys))
+            ->pluck('customer_id', 'identity_key')->mapWithKeys(fn ($owner, $key) => [strtolower($key) => $owner]);
+        return array_filter(array_map(fn ($key) => $owners->get($key), $keys));
+    }
+
+    private function resolvePlatform(?object $row, string $buyerId): array
+    {
         $setting = TradePlatformApplicationService::buyerIdentity($row?->legacy_payload);
         $result = ['scope' => 'unset', 'key' => null, 'platform_name' => $row?->name, 'platform_group' => $setting['buyer_platform_group']];
         if (!$row || $buyerId === '') return $result;

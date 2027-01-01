@@ -33,7 +33,6 @@ final class SalesOrderOpportunityAttachmentService
     ];
     private const TYPES = ['contract', 'customer_agreement', 'public_attachment'];
     private const PREVIEWABLE = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
-    private const MAX_BYTES = 50 * 1024 * 1024;
 
     public function __construct(
         private readonly AuthContextService $auth,
@@ -58,8 +57,9 @@ final class SalesOrderOpportunityAttachmentService
         if ($keyword !== '') $query->where('a.name', 'like', '%'.$keyword.'%');
 
         $page = $query->orderByDesc('a.id')->paginate($data['per_page'] ?? 10, ['*'], 'page', $data['page'] ?? 1);
+        $policy = SalesOrderAttachmentService::policy();
         return [
-            'data' => $page->getCollection()->map(fn ($file) => $this->candidate($file))->all(),
+            'data' => $page->getCollection()->map(fn ($file) => $this->candidate($file, $policy))->all(),
             'meta' => [
                 'total' => $page->total(), 'current_page' => $page->currentPage(),
                 'per_page' => $page->perPage(), 'last_page' => $page->lastPage(),
@@ -133,12 +133,13 @@ final class SalesOrderOpportunityAttachmentService
         return [$order, $query];
     }
 
-    private function candidate(CrmAttachment $file): array
+    private function candidate(CrmAttachment $file, array $policy): array
     {
         $category = $file->file_category ?? 'lead';
         $extension = strtolower(pathinfo($file->name, PATHINFO_EXTENSION));
-        $allowed = array_values(array_filter(self::TYPES,
-            fn ($type) => in_array($extension, SalesOrderAttachmentService::allowedExtensions($type), true)));
+        $allowed = (int) $file->size > $policy['max_size_mb'] * 1024 * 1024 ? []
+            : array_values(array_filter(self::TYPES,
+                fn ($type) => in_array($extension, SalesOrderAttachmentService::allowedExtensions($type, $policy), true)));
         $default = match (true) {
             $category === 'contract' && in_array('contract', $allowed, true) => 'contract',
             in_array('customer_agreement', $allowed, true) => 'customer_agreement',
@@ -171,6 +172,7 @@ final class SalesOrderOpportunityAttachmentService
         $files = $query->whereIn('a.id', $ids)->get()->keyBy('id');
         abort_unless($files->count() === count($ids), 422, '所选资料已不可用或不属于该商机，请刷新后重新选择。');
 
+        $policy = SalesOrderAttachmentService::policy();
         $temps = $prepared = $stored = [];
         try {
             // OSS 读取和整批内容预检在事务外完成。只按实际字节数判断，不信任 CRM 记录的 MIME。
@@ -178,13 +180,15 @@ final class SalesOrderOpportunityAttachmentService
                 $file = $files[$id];
                 $temps[$id] = tmpfile();
                 abort_unless($temps[$id], 500, '无法创建附件临时文件。');
-                $size = $this->copySource($file, $temps[$id]);
+                $size = $this->copySource($file, $temps[$id], $policy['max_size_mb']);
                 $path = stream_get_meta_data($temps[$id])['uri'];
                 $mime = $assertAllowedFile($path, $file->name, $data['attachment_type']);
                 $prepared[$id] = [$path, $mime, $size];
             }
 
-            return DB::transaction(function () use ($data, $actor, $files, $ids, $prepared, $logConfirmedOrder, &$stored) {
+            return DB::transaction(function () use ($data, $actor, $files, $ids, $prepared, $policy, $logConfirmedOrder, &$stored) {
+                // 读取 OSS 期间销售规则可能已收紧，锁读最新配置后才能将整批文件写入销售附件。
+                abort_unless(SalesOrderAttachmentService::policy() === $policy, 409, '附件规则已变化，请刷新后重新选择。');
                 // 预检期间可能撤销代开、关闭订单或移除资料，写入前按业务锁顺序重查。
                 [$order, $query] = $this->source($data, $actor, lock: true);
                 $current = $query->whereIn('a.id', $ids)->orderBy('a.id')->lockForUpdate()->get()->keyBy('id');
@@ -225,10 +229,11 @@ final class SalesOrderOpportunityAttachmentService
         }
     }
 
-    private function copySource(CrmAttachment $file, $temp): int
+    private function copySource(CrmAttachment $file, $temp, int $maxMB): int
     {
         // OSS 适配器可能先缓存整个对象，已知超限的文件不发起读取，复制时仍按实际字节限流。
-        abort_if((int) $file->size > self::MAX_BYTES, 422, '单个附件不能超过 50 MB。');
+        $maxBytes = $maxMB * 1024 * 1024;
+        abort_if((int) $file->size > $maxBytes, 422, "单个附件不能超过 {$maxMB} MB。");
         try {
             $stream = Storage::disk($file->storage_disk)->readStream($file->storage_path);
         } catch (UnableToReadFile) {
@@ -236,10 +241,10 @@ final class SalesOrderOpportunityAttachmentService
         }
         abort_unless(is_resource($stream), 422, '无法读取资料「'.$file->name.'」，请检查原件。');
         try {
-            $size = stream_copy_to_stream($stream, $temp, self::MAX_BYTES + 1);
+            $size = stream_copy_to_stream($stream, $temp, $maxBytes + 1);
             abort_if($size === false || !fflush($temp), 500, '附件读取失败，请重试。');
             abort_if(!$size, 422, '不能导入空文件「'.$file->name.'」。');
-            abort_if($size > self::MAX_BYTES, 422, '单个附件不能超过 50 MB。');
+            abort_if($size > $maxBytes, 422, "单个附件不能超过 {$maxMB} MB。");
             abort_if($file->size && $size !== (int) $file->size, 422, '资料「'.$file->name.'」读取不完整，请检查原件。');
             return $size;
         } finally {

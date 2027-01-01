@@ -36,7 +36,7 @@
         <el-form-item v-if="form.id" label="修改原因" required class="crm-span-all"><el-input v-model.trim="form.reason" type="textarea" :rows="2" maxlength="500" /></el-form-item>
       </div>
     </el-form>
-    <div class="crm-note"><i class="el-icon-info" /> 保存后同步当前进度；仅已约好下次联系的安排进入待办。</div>
+    <div class="crm-note"><i class="el-icon-info" /> {{ convertedLeadEdit ? '线索已转商机，仅可更正本次沟通和联系安排。' : '保存后同步当前进度；仅已约好下次联系的安排进入待办。' }}</div>
     <span slot="footer"><el-button size="small" :disabled="saving" @click="close">取消</el-button><el-button size="small" type="success" :loading="saving" :disabled="loading || uploading || !!loadError" @click="save">保存跟进</el-button></span>
   </el-dialog>
 </template>
@@ -76,9 +76,19 @@ export default {
   data: () => ({ loadError: '', visible: false, saving: false, loading: false, uploading: false, aiPrefilled: false, session: 0, subject: {}, metadata: {}, target: {}, probabilities, contacts: [], form: blank(), originalPayDate: '', attachments: [], methods: actions, results: ['已联系', '未接通', '已约见', '待回复', '继续跟进'], contactTimeOptions: { disabledDate: date => date.getTime() > Date.now() } }),
   computed: {
     targetAbilities() { return this.target.abilities || {} },
-    canChangePool() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : !!this.targetAbilities.pool },
-    canChangeStage() { return this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : this.subject.subject_type === 'lead' && !!this.targetAbilities.progress },
-    canChangeDetails() { return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : !!(this.targetAbilities.edit || this.targetAbilities.follow) },
+    convertedLeadEdit() { return !!this.form.id && this.subject.subject_type === 'lead' && this.target.status === 'converted' },
+    canChangePool() {
+      if (this.convertedLeadEdit) return false
+      return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : !!this.targetAbilities.pool
+    },
+    canChangeStage() {
+      if (this.convertedLeadEdit) return false
+      return this.subject.subject_type === 'opportunity' ? !!this.targetAbilities.stage : this.subject.subject_type === 'lead' && !!this.targetAbilities.progress
+    },
+    canChangeDetails() {
+      if (this.convertedLeadEdit) return false
+      return this.subject.subject_type === 'customer' ? !!this.targetAbilities.edit : !!(this.targetAbilities.edit || this.targetAbilities.follow)
+    },
     pools() { return poolNames(this.metadata, this.subject.subject_type, this.target.customer_pool, this.target) },
     stages() { return stageOptions(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
     currentStageLabel() { return stageLabel(this.metadata, this.subject.subject_type, this.target, this.form.nine_step_stage, this.target.stage_label || this.target.lifecycle_stage_label) },
@@ -224,11 +234,12 @@ export default {
       }
       // 只提交用户实际改动的推进字段；普通沟通不能因回显空串或旧状态取得额外写权限。
       for (const [field, value] of Object.entries(currentProgress)) {
-        if (String(payload[field] || '') === String(value || '')) {
+        if (this.convertedLeadEdit || String(payload[field] || '') === String(value || '')) {
           delete payload[field]
           if (field === 'nine_step_stage') delete payload.stage
         }
       }
+      if (this.convertedLeadEdit) delete payload.lifecycle_stage
       if (subject.subject_type === 'customer' && !this.form.nine_step_stage) { delete payload.nine_step_stage; delete payload.stage; delete payload.win_probability }
       this.saving = true
       try {

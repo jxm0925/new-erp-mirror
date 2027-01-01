@@ -46,10 +46,10 @@
 
     <section class="rule-section">
       <header class="section-head">
-        <h2><i class="el-icon-connection" />多条件用料规则</h2>
+        <h2><i class="el-icon-connection" />用料与工序规则</h2>
         <el-button size="small" type="success" icon="el-icon-plus" @click="addRule">新增规则</el-button>
       </header>
-      <div v-if="!rules.length" class="empty-state">尚未配置用料规则，将沿用原用料清单</div>
+      <div v-if="!rules.length" class="empty-state">尚未配置规则，将沿用 BOM 用料与路线默认工序</div>
       <article v-for="(rule, index) in rules" :key="index" class="rule-card">
         <div class="rule-head">
           <el-input v-model.trim="rule.rule_name" size="small" maxlength="160" placeholder="规则名称" aria-label="规则名称" />
@@ -58,7 +58,7 @@
           </label>
           <div class="tool-group">
             <el-switch v-model="rule.enabled" active-color="#008b4b" active-text="启用" />
-            <el-button class="danger-link" type="text" size="small" icon="el-icon-delete" @click="rules.splice(index, 1)">删除规则</el-button>
+            <el-button class="danger-link" type="text" size="small" icon="el-icon-delete" :disabled="rule.actions_json.some(rateLocked)" @click="rules.splice(index, 1)">删除规则</el-button>
           </div>
         </div>
         <div class="rule-body">
@@ -80,14 +80,60 @@
             <el-button class="danger-link" size="small" type="text" icon="el-icon-delete" :disabled="rule.conditions_json.length === 1" @click="rule.conditions_json.splice(ci, 1)">删除</el-button>
           </div>
           <div class="section-head action-heading">
-            <strong>执行用料动作</strong>
-            <el-button class="add-link" size="small" type="text" icon="el-icon-plus" @click="rule.actions_json.push(newAction())">添加用料动作</el-button>
+            <strong>执行动作</strong>
+            <el-button class="add-link" size="small" type="text" icon="el-icon-plus" @click="rule.actions_json.push(newAction())">添加动作</el-button>
           </div>
           <div v-for="(action, ai) in rule.actions_json" :key="'action-' + ai" class="action-row">
-            <el-select :value="action.type" size="small" placeholder="选择动作" @change="rule.actions_json.splice(ai, 1, newAction($event, action))">
-              <el-option v-for="(name, type) in actionNames" :key="type" :label="name" :value="type" />
+            <el-select :value="action.type" size="small" placeholder="选择动作" :disabled="rateLocked(action)" @change="rule.actions_json.splice(ai, 1, newAction($event, action))">
+              <el-option-group v-for="group in actionGroups" :key="group.label" :label="group.label">
+                <el-option v-for="type in group.types" :key="type" :label="actionName(type, perfView)" :value="type" />
+              </el-option-group>
             </el-select>
-            <div class="action-fields">
+            <div v-if="isOperationAction(action.type)" class="action-fields">
+              <el-alert v-if="!bom.routing_id" type="warning" show-icon :closable="false" title="请先在「工艺路线与工时提成」中选定工艺路线" />
+              <template v-else>
+                <el-select
+                  v-model="action.routing_operation_id" size="small" filterable placeholder="选择车间生产工序"
+                  :disabled="standardsLoading || rateLocked(action)" no-data-text="当前路线没有车间生产工序"
+                >
+                  <el-option
+                    v-for="node in productionNodes" :key="node.routing_operation_id"
+                    :value="node.routing_operation_id" :label="nodeLabel(node, action.type)"
+                    :disabled="action.type === 'exclude_operation' && node.output_mode !== 'flow_only'"
+                  />
+                  <el-option
+                    v-if="staleNode(action)" disabled :value="action.routing_operation_id"
+                    :label="(action.operation_name || '原路线工序') + '（请重新选择）'"
+                  />
+                </el-select>
+                <span v-if="staleNode(action)" class="remove-hint">该工序已不在所选路线中</span>
+                <span v-if="rateLocked(action)" class="readonly-rate">提成只读，可调整工时</span>
+                <div v-if="action.type === 'set_operation_standard'" class="extra-fields standard-fields">
+                  <label>准备工时（小时/单）
+                    <el-input v-model.trim="action.setup_hours" size="small" placeholder="留空沿用基准" />
+                  </label>
+                  <label>单件工时（小时/台）
+                    <el-input v-model.trim="action.unit_hours" size="small" placeholder="留空沿用基准" />
+                  </label>
+                  <div v-if="perfView" class="mode-field">
+                    <span>提成方式
+                      <el-button v-if="perfEdit && action.performance_mode && !action.price_locked" type="text" class="add-link" @click="action.performance_mode = ''">取消调整</el-button>
+                      <small v-else-if="!action.performance_mode">（不调整）</small>
+                    </span>
+                    <el-radio-group v-model="action.performance_mode" size="small" :disabled="!perfEdit || action.price_locked" class="perf-mode-group">
+                      <el-radio-button label="inherit">沿用基准</el-radio-button>
+                      <el-radio-button label="override">自定义</el-radio-button>
+                      <el-radio-button label="zero">不计</el-radio-button>
+                    </el-radio-group>
+                  </div>
+                  <div v-if="perfView && action.performance_mode === 'override'" class="mode-field">
+                    <span>计酬方式与单价 / 比例</span>
+                    <bom-pricing-input :row="action" :disabled="!perfEdit" />
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div v-else class="action-fields">
               <el-select v-if="action.type !== 'add_item'" v-model="action.target_position_uid" size="small" filterable placeholder="选择原 BOM 用料行" no-data-text="请先添加组成物料">
                 <el-option v-for="line in baseOptions" :key="line.uid" :label="line.label" :value="line.uid" />
               </el-select>
@@ -106,32 +152,36 @@
                   @input="$set(action, 'qty', $event)"
                 />
               </label>
-              <div v-if="action.type === 'add_item'" class="extra-fields">
-                <label>损耗 %
+              <div v-if="['add_item', 'replace_item'].includes(action.type)" class="extra-fields">
+                <label v-if="action.type === 'add_item'">损耗 %
                   <el-input-number v-model="action.loss_rate" size="small" :min="0" :max="100" :precision="4" :controls="false" />
                 </label>
-                <label>固定量
+                <label v-if="action.type === 'add_item'">固定量
                   <el-input-number v-model="action.fixed_qty" size="small" :min="0" :precision="4" :controls="false" />
                 </label>
-                <label>用料工序
-                  <el-select v-model="action.operation_id" size="small" clearable filterable placeholder="按路线规则">
+                <label :class="{ 'replace-operation': action.type === 'replace_item' }">
+                  {{ action.type === 'replace_item' ? '用料工序（留空按路线规则）' : '用料工序' }}
+                  <el-select v-model="action.operation_id" size="small" clearable filterable :placeholder="action.type === 'replace_item' ? '按路线规则重新匹配' : '按路线规则'">
                     <el-option v-for="op in operations" :key="op.id" :label="op.operation_name" :value="op.id" />
                     <el-option v-if="action.operation_id && !operations.some(op => op.id === action.operation_id)" disabled :label="(action.operation_name || '工序 ' + action.operation_id) + '（不在适用路线）'" :value="action.operation_id" />
                   </el-select>
                 </label>
-                <label>用料备注
+                <label v-if="action.type === 'add_item'">用料备注
                   <el-input v-model.trim="action.remark" size="small" maxlength="500" placeholder="可留空" />
                 </label>
               </div>
             </div>
-            <el-button class="danger-link" size="small" type="text" icon="el-icon-delete" :disabled="rule.actions_json.length === 1" @click="rule.actions_json.splice(ai, 1)">删除</el-button>
+            <el-button class="danger-link" size="small" type="text" icon="el-icon-delete" :disabled="rule.actions_json.length === 1 || rateLocked(action)" @click="rule.actions_json.splice(ai, 1)">删除</el-button>
           </div>
           <el-input v-model.trim="rule.remark" class="rule-remark" size="small" maxlength="500" placeholder="规则备注（可选）" />
         </div>
       </article>
     </section>
 
-    <bom-rule-preview :bom="bom" :cut-previews="cutPreviews" :operations="operations" />
+    <bom-rule-preview
+      :bom="bom" :cut-previews="cutPreviews" :operations="operations" :nodes="nodes"
+      :routing="routing" :performance-permissions="performancePermissions" :standards-loading="standardsLoading"
+    />
     <bom-item-picker master-data :picker="picker" can-edit :current-single-picked-item-id="target && target.component_item_id" :disabled-reason="disabledReason" @select="selectItem" />
   </div>
 </template>
@@ -139,21 +189,26 @@
 <script>
 import BomItemPicker, { createBomItemPicker } from './BomItemPicker.vue'
 import BomRulePreview from './BomRulePreview.vue'
-import { actionNames, operatorNames, materialLabel } from './conditionRules'
+import BomPricingInput from './BomPricingInput.vue'
+import { actionGroups, actionName, isOperationAction, operatorNames, materialLabel, standardInputs } from './conditionRules'
 
 export default {
   name: 'BomConditionRules',
-  components: { BomItemPicker, BomRulePreview },
+  components: { BomPricingInput, BomItemPicker, BomRulePreview },
   props: {
     bom: { type: Object, required: true },
     operations: { type: Array, required: true },
+    nodes: { type: Array, required: true },
+    routing: { type: Object, default: null },
+    standardsLoading: Boolean,
+    performancePermissions: { type: Object, required: true },
     cutPreviews: { type: Array, required: true }
   },
   data: () => ({
     picker: createBomItemPicker('component'),
     target: null,
     oldCode: '',
-    actionNames,
+    actionGroups,
     operatorNames,
     presets: [
       { name: '工作电压', code: 'electric', values: ['220V', '380V'] },
@@ -162,6 +217,9 @@ export default {
     ]
   }),
   computed: {
+    perfView() { return Boolean(this.performancePermissions.view) },
+    perfEdit() { return this.perfView && Boolean(this.performancePermissions.edit) },
+    productionNodes() { return this.nodes.filter(node => node.execution_context === 'production') },
     options() { return this.bom.option_definitions },
     rules() { return this.bom.condition_rules },
     conditions() { return this.rules.flatMap(rule => rule.conditions_json) },
@@ -176,6 +234,21 @@ export default {
     this.picker.visible = false
   },
   methods: {
+    actionName,
+    isOperationAction,
+    rateLocked(action) {
+      return this.perfView && (!this.perfEdit || action.price_locked) && action.type === 'set_operation_standard' && Boolean(action.performance_mode)
+    },
+    nodeLabel(node, actionType) {
+      const labels = [node.sequence + '. ' + node.operation_name]
+      if (node.is_default_material_operation) labels.push('默认接料')
+      if (!node.default_enabled) labels.push('默认跳过')
+      if (actionType === 'exclude_operation' && node.output_mode !== 'flow_only') labels.push('入库工序不可跳过')
+      return labels.join(' · ')
+    },
+    staleNode(action) {
+      return action.routing_operation_id && !this.productionNodes.some(node => node.routing_operation_id === Number(action.routing_operation_id))
+    },
     materialLabel,
     addOption({ name = '', code = '', values = [] } = {}) {
       const sortOrder = this.options.reduce((max, option) => Math.max(max, Number(option.sort_order)), 0)
@@ -228,7 +301,14 @@ export default {
     },
     newAction(type = 'set_qty', old = {}) {
       const action = { type }
+      if (isOperationAction(type)) {
+        const node = this.productionNodes.find(row => row.routing_operation_id === old.routing_operation_id)
+        action.routing_operation_id = node && (type !== 'exclude_operation' || node.output_mode === 'flow_only') ? node.routing_operation_id : null
+        if (type === 'set_operation_standard') Object.assign(action, standardInputs({}))
+        return action
+      }
       if (type !== 'add_item') action.target_position_uid = old.target_position_uid || null
+      if (type === 'replace_item') action.operation_id = null
       if (type === 'add_item') Object.assign(action, { qty: 1, loss_rate: 0, fixed_qty: 0, operation_id: null, remark: '' })
       return action
     },
@@ -337,6 +417,7 @@ h2 i,
 }
 .option-row label,
 .values-field,
+.mode-field,
 .extra-fields label {
   display: grid;
   color: #475569;
@@ -404,7 +485,7 @@ h2 i,
   border-top: 1px solid #edf1f5;
 }
 .action-row {
-  grid-template-columns: 118px minmax(0, 1fr) auto;
+  grid-template-columns: 170px minmax(0, 1fr) auto;
   align-items: start;
   margin-top: 8px;
 }
@@ -437,12 +518,42 @@ h2 i,
 .remove-hint {
   color: #b45309;
 }
+.readonly-rate {
+  color: #64748b;
+  font-size: 12px;
+}
 .qty-field .el-input-number {
   width: 116px;
 }
 .extra-fields {
   flex: 1 0 100%;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 2fr);
+}
+.replace-operation {
+  grid-column: span 2;
+}
+.standard-fields {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(210px, 1.3fr) minmax(0, 0.9fr);
+}
+.standard-fields ::v-deep .el-input-group__append {
+  padding: 0 8px;
+}
+.mode-field .add-link {
+  font-size: 12px;
+  padding: 0;
+  margin-left: 6px;
+}
+.mode-field ::v-deep .el-radio-button__inner {
+  padding: 9px 7px;
+}
+.mode-field ::v-deep .el-radio-button__inner:hover {
+  color: #008b4b;
+}
+.mode-field ::v-deep .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+  color: #fff;
+  background: #008b4b;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 #008b4b;
 }
 .extra-fields .el-input-number,
 .bom-rules .el-select {
@@ -489,6 +600,9 @@ h2 i,
   .extra-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .standard-fields .mode-field {
+    grid-column: 1 / -1;
+  }
 }
 @media (max-width: 780px) {
   .rule-section,
@@ -505,6 +619,9 @@ h2 i,
   }
   .values-field {
     grid-area: auto;
+  }
+  .replace-operation {
+    grid-column: 1;
   }
   .action-row > .el-button,
   .condition-row > .el-button {

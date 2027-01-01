@@ -59,9 +59,7 @@
               <span v-if="r.work_order_id && $can('production.work_order.view')" class="lk mono wo-link" @click="openWorkOrder(r.work_order_id)">{{ r.work_order_no }}</span>
               <span v-else class="mono wo-text">{{ r.work_order_no }}</span>
               <span v-if="r.sales_order_no" class="mono">订单 {{ r.sales_order_no }}</span>
-              <span v-if="r.priority === 1" class="chip c-r">特急</span>
-              <span v-else-if="r.is_urgent" class="chip c-r">加急</span>
-              <span v-else-if="r.priority === 4" class="chip">可延后</span>
+              <el-tag v-if="r.is_urgent || [1, 2, 4].includes(r.priority)" size="mini" :type="priorityTagType(r.priority || 2)" :title="priorityRule(r.priority || 2).description">{{ priorityText(r) }}</el-tag>
               <b class="op-badge">{{ r.operation_name }}</b>
               <span class="prod-name">{{ r.item_name }}</span>
             </div>
@@ -146,8 +144,10 @@
       </template>
 
       <div class="pg">
-        <span>共 {{ total }} 条记录</span>
-        <el-pagination background small layout="prev, pager, next" :current-page="page" :page-size="10" :total="total" @current-change="v => { page = v; load() }" />
+        <el-pagination background small layout="total, sizes, prev, pager, next" :pager-count="5"
+          :page-sizes="[10, 20, 50, 100]" :page-size="pageSize"
+          @size-change="size => { pageSize = size; search() }"
+          :current-page="page" :total="total" @current-change="v => { page = v; load() }" />
       </div>
     </div>
 
@@ -206,6 +206,7 @@
 </template>
 
 <script>
+import { priorityDisplay } from '@/components/sales/salesRulesMixin'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { listPendingDeliveries, listMaterialDeliveries, previewMaterialDelivery, createMaterialDelivery, materialDeliveryAction, getOperationSerialOptions } from '../../../api/erp/production'
 import { qty, errorText } from '../production/mfg-helpers'
@@ -217,7 +218,7 @@ import { pendingWarehouseCommands, submitWarehouseCommand, getWarehouseLocators 
 const CHIP = { prepared: 'c-o', dispatched: 'c-n', signed: 'c-g', rejected: 'c-r', recalled: 'c-n', cancelled: 'c-n' }
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
+  mixins: [priorityDisplay, createTabRefreshMixin(function () {
     if (!this.loading) this.load()
   })],
   name: 'ProductionMaterialDeliveryList',
@@ -228,7 +229,7 @@ export default {
     saving: false,
     rows: [],
     total: 0,
-    page: 1,
+    page: 1, pageSize: 10,
     summary: {},
     canManage: false,
     orderDeliveryOpen: false,
@@ -259,27 +260,32 @@ export default {
     qty,
     chip(s) { return CHIP[s] || 'c-n' },
     async load() {
+      const request = this._listRequest = {}
       this.loading = true
       this.pendingRecalls = pendingWarehouseCommands('material_delivery.recall')
       try {
-        const params = { page: this.page, per_page: 10, keyword: this.keyword || undefined }
+        const params = { page: this.page, per_page: this.pageSize, keyword: this.keyword || undefined }
         if (this.status === 'pending') {
           const [{ data }, { data: meta }] = await Promise.all([listPendingDeliveries(params), listMaterialDeliveries({ per_page: 1 })])
+          if (request !== this._listRequest) return
+          this.salesRules = { order_priorities: data.order_priorities }
           this.rows = data.data || []
           this.total = data.total || 0
           this.summary = { ...(meta.summary || {}), pending: data.total || 0 }
           this.canManage = !!meta.can_manage
         } else {
           const { data } = await listMaterialDeliveries({ ...params, status: this.status || undefined })
+          if (request !== this._listRequest) return
           this.rows = data.data || []
           this.total = data.total || 0
           this.summary = data.summary || {}
           this.canManage = !!data.can_manage
         }
       } catch (e) {
+        if (request !== this._listRequest) return
         this.$message.error(errorText(e, '配料数据加载失败'))
       } finally {
-        this.loading = false
+        if (request === this._listRequest) this.loading = false
       }
     },
     search() { this.page = 1; this.load() },
@@ -459,7 +465,7 @@ export default {
 .prep-lines-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 12px; background: #fbfcfd; max-height: 320px; overflow-y: auto; }
 .warn { color: #b54708; background: #fffaeb; border: 1px solid #fed7aa; border-radius: 6px; padding: 8px 10px; font-size: 12px; }
 .remark { margin-top: 4px; }
-.pg { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; color: #6b7280; font-size: 12px; flex-wrap: wrap; gap: 8px; }
+.pg { display: flex; justify-content: flex-end; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; color: #6b7280; font-size: 12px; flex-wrap: wrap; gap: 8px; }
 
 .delivery-page, .main-card, .m-row, .m-title-wrap, .picks, .pick-line, .pick-badges, .pick-pill {
   min-width: 0;

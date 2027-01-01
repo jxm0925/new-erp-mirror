@@ -7,6 +7,8 @@ use App\Models\Erp\MfgWorkOrderLink;
 use App\Models\Erp\SalesOrderChange;
 use App\Models\Erp\SalesOrderChangeCandidate;
 use App\Services\Erp\ErpUserProjectionService;
+use App\Services\Erp\SalesOrderFundingGateService;
+use App\Services\Erp\SalesOrderPriorityService;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -188,6 +190,7 @@ class OrderBrief
         $baseline = ($snapshot['taken_at'] ?? null) ?: $wo->created_at?->toDateTimeString();
         $changes = $this->changes($snapshot, $info, $lineId);
         return $info + [
+            'priority_label' => SalesOrderPriorityService::label($info['priority']),
             'changed' => $this->mergeChanges($orderId, $changes, $lineId, $lineId ? [$lineId] : [], $baseline, true),
             'snapshot_at' => $snapshot['taken_at'] ?? null,
             'pending_change' => $this->pendingChange($orderId, $lineId, workOrderId: (int) $wo->id),
@@ -229,6 +232,7 @@ class OrderBrief
             }
         }
         return $info + [
+            'priority_label' => SalesOrderPriorityService::label($info['priority']),
             'changed' => $this->mergeChanges($orderId, $changed, $lineId, $visibleLineIds),
             'snapshot_at' => $snapshot['taken_at'] ?? null,
             'pending_change' => $this->pendingChange($orderId, $lineId, $visibleLineIds),
@@ -343,6 +347,15 @@ class OrderBrief
         return $this->resolved[(int) $wo->id];
     }
 
+    /** 跨工序摘要和发货进度只允许带出放行结果，不复制金额、条款快照及客户资料。 */
+    public static function shipmentFunding(?array $info): ?array
+    {
+        return $info === null ? null : array_intersect_key($info, array_flip([
+            'funding_ready', 'shipment_funding_status', 'funding_label', 'credit_shipment_enabled',
+            'shipment_requires_full_payment', 'shipment_block_message',
+        ]));
+    }
+
     private function current(int $orderId, ?int $lineId): ?array
     {
         $this->preload([$orderId]);
@@ -363,6 +376,16 @@ class OrderBrief
         $daysDiff = $effectiveDue ? (int) now()->startOfDay()->diffInDays(\Carbon\Carbon::parse($effectiveDue)->startOfDay(), false) : null;
         $fundingStatus = (string) ($o->shipment_funding_status ?? 'blocked');
         $fundingReady = $fundingStatus === 'passed';
+        // 车间批量列表只读订单冻结条款与放行投影，不逐单联查核销或泄露金额。发运提交时仍由门禁锁读复核。
+        $policy = (array) json_decode((string) $o->funding_policy_snapshot, true);
+        $credit = SalesOrderFundingGateService::supportsAgreedDeposit($policy['policy_type'] ?? null)
+            && !SalesOrderFundingGateService::shipmentRequiresFullPayment($policy);
+        $fundingLabel = match (true) {
+            !$fundingReady => $credit ? '未达发货门槛' : '待放行',
+            $o->payment_status === 'paid' => '款已收齐',
+            $credit => '账期可发货',
+            default => '已放行',
+        };
 
         return [
             'sales_order_id' => (int) $o->id, 'sales_order_no' => $o->sales_order_no,
@@ -395,7 +418,10 @@ class OrderBrief
             'shipment_funding_status' => $fundingStatus,
             'operation_note_changes' => array_values(array_filter($this->noteChanges[$orderId] ?? [], fn ($note) => ! $lineId || (int) ($note['sales_order_line_id'] ?? 0) === $lineId)),
             'funding_ready' => $fundingReady,
-            'funding_label' => $fundingReady ? ($o->payment_status === 'paid' ? '款已收齐' : '已放行') : '待放行',
+            'funding_label' => $fundingLabel,
+            'credit_shipment_enabled' => $credit,
+            'shipment_requires_full_payment' => !$credit,
+            'shipment_block_message' => $fundingReady ? null : ($credit ? SalesOrderFundingGateService::CREDIT_SHIPMENT_BLOCKED : '待财务确认收齐全款后可发运。'),
             'line_no' => $line && $line->line_no !== null ? (int) $line->line_no : null,
             'line_remark' => $line ? $text($line->remark) : null,
         ];

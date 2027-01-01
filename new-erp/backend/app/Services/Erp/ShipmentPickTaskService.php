@@ -15,7 +15,7 @@ use Illuminate\Validation\ValidationException;
 /**
  * 发货拣配任务与按人计时服务（2026-12-02 最终版 F4/F5/F6）：
  * - 与试水/打包/装车统一采用“开始即接单并开始计时 → 暂停 → 移入待发区自动结束计时”；
- * - 独立维护负责人/协同人与按人工时，并在 erp_shipment_pick_tasks 预留计酬模式与公式快照，便于后续无缝接入拣配提成公式。
+ * - 独立维护负责人/协同人与按人工时，初建任务时冻结当时的拣配计酬策略。
  */
 final class ShipmentPickTaskService
 {
@@ -27,8 +27,16 @@ final class ShipmentPickTaskService
         if ($lines->isEmpty()) return collect();
         (new \Illuminate\Database\Eloquent\Collection($lines->all()))->loadMissing('shipment');
         $existing = ShipmentPickTask::query()->whereIn('shipment_line_id', $lines->pluck('id')->all())->get()->keyBy('shipment_line_id');
+        $policy = null;
         foreach ($lines as $line) {
             if ($existing->has($line->id)) continue;
+            // 同批新任务使用同一版本，首次查询补任务和并发创建都不得重价已有任务。
+            $policy ??= app(ProductionPerformanceCalculator::class)->policy();
+            $mode = match ($policy['picking_commission_mode']) {
+                'sales_ratio' => 'rate',
+                'fixed_piece_rate' => 'piece_rate',
+                default => 'none',
+            };
             $status = match ($line->line_status) {
                 'cancelled', 'replaced' => 'CANCELLED',
                 'prepared', 'outbound_posted', 'shipped' => 'COMPLETED',
@@ -46,7 +54,9 @@ final class ShipmentPickTaskService
                     'planned_base_qty' => (string) $line->base_qty,
                     'picked_base_qty' => $status === 'COMPLETED' ? (string) $line->base_qty : '0.00000000',
                     'status' => $status,
-                    'performance_mode' => 'none',
+                    'performance_mode' => $mode,
+                    'performance_rate_snapshot' => $mode === 'rate' ? $policy['picking_commission_rate'] : null,
+                    'piece_rate_snapshot' => $mode === 'piece_rate' ? $policy['picking_fixed_unit_price'] : null,
                 ]
             );
             $existing->put($line->id, $task);

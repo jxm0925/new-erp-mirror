@@ -19,7 +19,7 @@
           <div class="text-muted hint">{{ typeHint }}</div>
         </el-form-item>
         <el-form-item v-for="m in visibleMaterials" :key="m.material_id" :label="materialLabel(m)">
-          <el-select v-if="m.by_number && serialsFor(m).length" v-model="form.serials[m.material_id]" multiple filterable placeholder="选择要退的编号" class="full">
+          <el-select v-if="m.by_number && serialsFor(m).length" v-model="form.serials[m.material_id]" multiple filterable :multiple-limit="serialLimit(m)" placeholder="选择要退的编号" class="full">
             <el-option v-for="s in serialsFor(m)" :key="s.id" :label="serialLabel(s)" :value="s.id" />
           </el-select>
           <div v-if="m.by_qty && limitOf(m) > 0" :class="{ locate: m.by_number && serialsFor(m).length }">
@@ -59,7 +59,7 @@ import { qty, errorText } from './mfg-helpers'
 import { pendingWarehouseCommand } from '@/api/erp/warehouse'
 
 const HINTS = {
-  surplus: '多领或领错的料，最多退到“已领 − 已到本道的设备应用量”，冲减已领数量。',
+  surplus: '余料或错料可按已领未退量申请，扣除待审核和停产冻结数量。退回后如有缺料，需重新领用。',
   defective: '装上后发现不良的料，冲减已领数量，退后重新收料补上。',
   scrapped: '报废设备上还能用的料拆回仓库，不冲减已领数量。',
   cancellation: '订单变更或取消后拆回可用料，按原领用来源申请退回，仓库接收入库后形成库存。'
@@ -132,9 +132,18 @@ export default {
         this.loading = false
       }
     },
-    limitOf(m) { return Number((m.limits || {})[this.form.return_type] || 0) },
+    limitOf(m) {
+      const limit = Number((m.limits || {})[this.form.return_type] || 0)
+      if (this.form.return_type !== 'surplus' || m.surplus_total == null) return limit
+      const selected = (this.form.serials[m.material_id] || []).filter(id => this.serialsFor(m).some(s => s.id === id))
+      return Math.max(0, Math.min(limit, Number((m.surplus_total - selected.length).toFixed(4))))
+    },
+    serialLimit(m) {
+      return this.form.return_type === 'surplus' && m.surplus_total != null ? Math.floor(m.surplus_total) : 0
+    },
     serialsFor(m) {
       if (this.form.return_type === 'cancellation') return m.serials || []
+      if (this.form.return_type === 'surplus' && m.surplus_total < 1) return []
       const scrapped = this.form.return_type === 'scrapped'
       return (m.serials || []).filter(s => (s.kind === 'scrapped') === scrapped)
     },

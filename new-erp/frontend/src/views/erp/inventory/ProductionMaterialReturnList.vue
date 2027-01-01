@@ -132,8 +132,10 @@
       </div>
 
       <div class="pg">
-        <span>共 {{ total }} 条记录</span>
-        <el-pagination background small layout="prev, pager, next" :current-page="page" :page-size="10" :total="total" @current-change="v => { page = v; load() }" />
+        <el-pagination background small layout="total, sizes, prev, pager, next" :pager-count="5"
+          :page-sizes="[10, 20, 50, 100]" :page-size="pageSize"
+          @size-change="size => { pageSize = size; search() }"
+          :current-page="page" :total="total" @current-change="v => { page = v; load() }" />
       </div>
     </div>
 
@@ -181,6 +183,14 @@
                 <el-select v-model="approve.dispose[s.row.id].action" :disabled="saving" size="mini" clearable placeholder="选处置方式" class="disp-sel">
                   <el-option v-for="a in actions" :key="a.value" :label="a.label" :value="a.value" />
                 </el-select>
+                <template v-if="approve.dispose[s.row.id].action === 'supplier_return'">
+                  <label v-for="field in supplierReturnFields" :key="field.key" class="return-quality-field">
+                    {{ field.label }}
+                    <el-select v-model="approve.dispose[s.row.id][field.key]" :disabled="saving" size="mini" class="disp-sel" :placeholder="'请选择' + field.label">
+                      <el-option v-for="option in field.options" :key="option.code" :value="option.code" :label="option.label" />
+                    </el-select>
+                  </label>
+                </template>
                 <el-input-number v-if="!s.row.serial_no && approve.dispose[s.row.id].action" v-model="approve.dispose[s.row.id].qty" :disabled="saving" size="mini" :min="0" :max="s.row.held_qty" :precision="4" controls-position="right" class="disp-qty" />
               </template>
               <span v-else-if="s.row.held_qty > 0" class="chip c-o">冻结 {{ qty(s.row.held_qty) }}</span>
@@ -229,7 +239,7 @@
       </span>
     </el-dialog>
     <el-dialog title="不良处置影像" :visible.sync="videoVisible" width="min(960px, calc(100vw - 48px))" top="6vh" append-to-body destroy-on-close @closed="videoMedia = null"><div v-if="videoMedia" class="return-video-preview"><video :src="videoMedia.url" :poster="videoMedia.poster_url || undefined" controls autoplay /></div></el-dialog>
-    <system-record-picker :visible.sync="picker.visible" :request="requestLocators" :params="{ mode: picker.type === 'warehouses' ? 'warehouse' : 'location', warehouse_id: picker.type === 'locations' ? approve.warehouse_id : undefined, location_purpose: picker.type === 'locations' ? 'general' : undefined }" :multiple="false" :value="[]" :config="{ title: picker.type === 'warehouses' ? '选择接收仓库' : '选择实际接收库位' }" :columns="[{ prop: 'code', label: '编码' }, { prop: 'name', label: '名称' }]" @confirm="pick" />
+    <system-record-picker :visible.sync="picker.visible" :request="requestLocators" :placeholder="picker.type === 'warehouses' ? '仓库编码 / 名称' : '库位编码 / 名称'" :params="{ mode: picker.type === 'warehouses' ? 'warehouse' : 'location', warehouse_id: picker.type === 'locations' ? approve.warehouse_id : undefined, location_purpose: picker.type === 'locations' ? 'general' : undefined }" :multiple="false" :value="[]" :config="{ title: picker.type === 'warehouses' ? '选择接收仓库' : '选择实际接收库位' }" :columns="[{ prop: 'code', label: '编码' }, { prop: 'name', label: '名称' }]" @confirm="pick" />
   </section>
 </template>
 
@@ -253,10 +263,11 @@ export default {
     saving: false,
     rows: [],
     total: 0,
-    page: 1,
+    page: 1, pageSize: 10,
     summary: {},
     canApprove: false,
     canDispose: false,
+    supplierReturnFields: [],
     pendingReturns: [],
     checkedSerials: {},
     serialCode: '',
@@ -296,7 +307,14 @@ export default {
       if (!this.canDispose || !this.isDefect || !(this.approve.row.held_qty > 0)) return []
       const d = this.approve.dispose
       return ((this.approve.row && this.approve.row.lines) || []).filter(l => d[l.id] && d[l.id].action && (l.serial_no || Number(d[l.id].qty) > 0))
-        .map(l => ({ line_id: l.id, action: d[l.id].action, qty: l.serial_no ? 1 : Number(d[l.id].qty) }))
+        .map(l => {
+          const draft = d[l.id]
+          const line = { line_id: l.id, action: draft.action, qty: l.serial_no ? 1 : Number(draft.qty) }
+          if (draft.action === 'supplier_return') {
+            for (const field of this.supplierReturnFields) line[field.key] = draft[field.key]
+          }
+          return line
+        })
     }
   },
   created() {
@@ -315,20 +333,24 @@ export default {
     requestLocators: getWarehouseLocators,
     checkSerial() { const code = this.serialCode.trim().replace(/^ERP:SN:/i, ''); if (!this.expectedSerials.includes(code)) return this.$message.error('该序列号不属于本单'); if (this.checkedSerials[code]) return this.$message.warning('该序列号已核对'); this.$set(this.checkedSerials, code, true); this.serialCode = '' },
     async load() {
+      const request = this._listRequest = {}
       this.loading = true
       try {
-        const params = { page: this.page, per_page: 10, status: this.filters.status || undefined, keyword: this.filters.keyword || undefined }
+        const params = { page: this.page, per_page: this.pageSize, status: this.filters.status || undefined, keyword: this.filters.keyword || undefined }
         const { data } = await listMaterialReturns(params)
+        if (request !== this._listRequest) return
         this.rows = data.data || []
         this.total = data.total || 0
         this.summary = data.summary || {}
         this.canApprove = !!data.can_approve
         this.canDispose = !!data.can_dispose
+        this.supplierReturnFields = data.supplier_return_fields || []
         this.pendingReturns = ['request', 'approve', 'reject', 'cancel', 'dispose'].flatMap(action => pendingWarehouseCommands('material_return.' + action))
       } catch (e) {
+        if (request !== this._listRequest) return
         this.$message.error(errorText(e, '退料单加载失败'))
       } finally {
-        this.loading = false
+        if (request === this._listRequest) this.loading = false
       }
     },
     search() { this.page = 1; this.load() },
@@ -366,6 +388,11 @@ export default {
     async submitDispose() {
       const a = this.approve
       if (!this.canDispose || this.saving || !this.disposeLines.length) return
+      for (const field of this.supplierReturnFields) {
+        if (this.disposeLines.some(line => line.action === 'supplier_return' && !field.options.some(option => option.code === line[field.key]))) {
+          return this.$message.warning('请为退供应商的明细选择' + field.label)
+        }
+      }
       if (await this.act(() => disposeMaterialReturn(a.row.id, { expected_version: a.row.business_version, lines: this.disposeLines, remark: a.remark || undefined }), '已处置')) a.visible = false
     },
     async reject(row) {
@@ -523,6 +550,12 @@ export default {
   padding: 0 6px;
   overflow-wrap: anywhere;
 }
+.return-quality-field {
+  display: block;
+  min-width: 0;
+  margin-top: 6px;
+  color: #475569;
+}
 .disp-sel,
 .disp-qty {
   display: block;
@@ -532,7 +565,7 @@ export default {
 .disp-qty {
   margin-top: 6px;
 }
-.pg { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; color: #6b7280; font-size: 12px; flex-wrap: wrap; gap: 8px; }
+.pg { display: flex; justify-content: flex-end; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; color: #6b7280; font-size: 12px; flex-wrap: wrap; gap: 8px; }
 .mobile-only { display: none; }
 .m-row { border: 1px solid #e3e8f0; border-radius: 10px; padding: 12px; margin-bottom: 10px; display: grid; gap: 6px; font-size: 12px; }
 .m-head, .m-foot { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

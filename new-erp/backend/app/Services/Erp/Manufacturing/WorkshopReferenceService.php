@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Collection as ModelCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 
 /** 车间执行资料：只返回生产要求与有效图纸，不返回订单金额、合同或付款附件。 */
 class WorkshopReferenceService
@@ -290,13 +291,60 @@ class WorkshopReferenceService
         return $this->salesReference($order, $line, $this->salesAttachments([$orderId], $line ? [$line->id] : []));
     }
 
+    /** 预览和看板只取车间可见的资料。按订单、销售行双重隔离，避免同单不同机型串图。 */
+    public function salesFilesByLine(Collection $lines): array
+    {
+        if ($lines->isEmpty()) return [];
+        $orderIds = $lines->pluck('sales_order_id')->unique()->all();
+        $orders = DB::table('erp_sales_orders')->whereIn('id', $orderIds)
+            ->get(['id', 'sales_order_no', 'order_remark', 'remark'])->keyBy('id');
+        $attachments = $this->salesAttachments($orderIds, $lines->pluck('id')->all())->groupBy('sales_order_id');
+        $files = [];
+        foreach ($lines as $line) {
+            if (!isset($orders[$line->sales_order_id])) continue;
+            $files[$line->id] = $this->salesReference($orders[$line->sales_order_id], $line,
+                $attachments->get($line->sales_order_id, collect()))['files'];
+        }
+        return $files;
+    }
+
+    public static function salesAttachmentUrl(SalesOrderAttachment $attachment): ?string
+    {
+        // 生产确认可能还未建工单，不能借公开看板取件。只给已获单据访问权的当前账号签发短时凭据。
+        $actor = app()->bound('request') ? (int) request()->attributes->get('erp_legacy_id') : 0;
+        if (!$actor || !isset(self::ATTACHMENT_LABELS[$attachment->attachment_type])) return null;
+        return URL::temporarySignedRoute('erp.production.sales-attachment.download', now()->addMinutes(30), [
+            'id' => $attachment->id, 'actor' => $actor, 'order' => (int) $attachment->sales_order_id,
+            'line' => (int) $attachment->sales_order_line_id,
+        ], absolute: false);
+    }
+
+    public function salesAttachment(int $id, int $orderId, int $lineId): SalesOrderAttachment
+    {
+        $attachment = $this->salesAttachmentQuery([$orderId], $lineId ? [$lineId] : [])
+            ->whereHas('order', fn ($q) => $q->whereIn('order_status', ['confirmed', 'closed']))
+            ->findOrFail($id);
+        abort_unless(isset(self::ATTACHMENT_LABELS[$attachment->attachment_type])
+            && (int) $attachment->sales_order_line_id === $lineId
+            && ($attachment->attachment_scope !== 'order' || $attachment->attachment_type !== 'other'
+                || str_starts_with((string) $attachment->mime_type, 'image/')), 404);
+        return $attachment;
+    }
+
     private function salesAttachments(array $orderIds, array $lineIds): Collection
+    {
+        return $this->salesAttachmentQuery($orderIds, $lineIds)->orderBy('id')->get();
+    }
+
+    private function salesAttachmentQuery(array $orderIds, array $lineIds): \Illuminate\Database\Eloquent\Builder
     {
         return SalesOrderAttachment::query()->whereIn('sales_order_id', $orderIds)->where('status', 'active')->whereNull('deleted_at')
             ->whereIn('attachment_type', array_keys(self::ATTACHMENT_LABELS))->where(function ($query) use ($lineIds) {
                 $query->where(fn ($q) => $q->where('attachment_scope', 'order')->whereNull('sales_order_line_id'));
-                if ($lineIds) $query->orWhere(fn ($q) => $q->where('attachment_scope', 'line')->whereIn('sales_order_line_id', $lineIds));
-            })->orderBy('id')->get();
+                if ($lineIds) $query->orWhere(fn ($q) => $q->where('attachment_scope', 'line')->whereIn('sales_order_line_id', $lineIds)
+                    ->whereHas('line', fn ($line) => $line->whereColumn('erp_sales_order_lines.sales_order_id', 'erp_sales_order_attachments.sales_order_id')
+                        ->where('line_status', '!=', 'removed')));
+            });
     }
 
     private function salesReference(object $order, ?SalesOrderLine $line, Collection $attachments): array
@@ -317,13 +365,14 @@ class WorkshopReferenceService
                 'url' => $design, 'source' => $source.' · 设计图纸']);
         }
         foreach ($attachments as $attachment) {
+            if (!isset(self::ATTACHMENT_LABELS[$attachment->attachment_type])) continue;
             if ($attachment->attachment_scope === 'line' && (int) $attachment->sales_order_line_id !== (int) $line?->id) continue;
             // 订单级“其他”只收图片；订单行明确上传的其他生产资料沿用技术资料范围。
             if ($attachment->attachment_scope === 'order' && $attachment->attachment_type === 'other'
                 && ! str_starts_with((string) $attachment->mime_type, 'image/')) continue;
             $attachmentSource = $attachment->attachment_scope === 'line' ? $source : $order->sales_order_no;
             $this->file($result, 'order_upload', ['id' => 'attachment-'.$attachment->id, 'name' => $attachment->original_name,
-                'url' => $this->attachmentUrl($attachment), 'version' => $attachment->version_no,
+                'url' => self::salesAttachmentUrl($attachment), 'version' => $attachment->version_no,
                 'mime_type' => $attachment->mime_type, 'source' => $attachmentSource.' · '.self::ATTACHMENT_LABELS[$attachment->attachment_type],
                 'updated_at' => $attachment->uploaded_at?->toDateTimeString()]);
         }
@@ -383,8 +432,12 @@ class WorkshopReferenceService
             if (!preg_match('#^https?://#i', $url)) {
                 if (preg_match('#^[a-z][a-z0-9+.-]*:|^(?:null|false)$#i', $url)) continue;
                 $path = ltrim($url, '/');
-                $url = str_starts_with($path, 'storage/') ? url($path)
-                    : 'https://'.trim(config('filesystems.disks.oss.domain'), '/').'/'.$path;
+                $origin = trim((string) config('filesystems.disks.oss.domain'));
+                if ($origin === '' && !str_starts_with($path, 'storage/')) {
+                    $origin = app(\App\Services\Erp\SystemSettingService::class)->brandProfile()['media_domain'] ?? '';
+                }
+                if ($origin !== '' && !str_contains($origin, '://')) $origin = 'https://'.$origin;
+                $url = str_starts_with($path, 'storage/') || $origin === '' ? url($path) : rtrim($origin, '/').'/'.$path;
             }
             if (parse_url($url, PHP_URL_HOST)) return $url;
         }
@@ -404,7 +457,7 @@ class WorkshopReferenceService
         $result['files'][] = $file + ['source_kind' => $kind, 'source_badge' => self::SOURCE_BADGES[$kind]];
     }
 
-    private function attachmentUrl(SalesOrderAttachment|MfgDrawing $attachment): ?string
+    private function attachmentUrl(MfgDrawing $attachment): ?string
     {
         if ($attachment->storage_disk === 'oss') {
             return WorkOrderDrawingService::ossPreviewUrl($attachment->storage_path, $attachment->url);

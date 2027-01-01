@@ -44,7 +44,26 @@ class FinanceDashboardQueryService
             'comparison_period' => ['start' => $previousStart->toDateString(), 'end' => $previousEnd->toDateString()],
             'as_of' => now()->toISOString(), 'timezone' => config('app.timezone', 'UTC'), 'permissions' => $permissions,
             'cash' => $this->cash($currency, $start, $end, $previousStart, $previousEnd),
+            'payment_request_ledger' => $this->paymentRequestLedger($currency, $start, $end),
             'accounts' => $this->accounts($currency), 'payables' => $payables, 'suppliers' => $suppliers,
+        ];
+    }
+
+    private function paymentRequestLedger(string $currency, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        // 付款申请与收付款单分列，账户余额已包含这部分过账流水，不能再与现金单汇总重复结算。
+        $rows = DB::table('erp_finance_account_movements')->where('status', 'confirmed')->where('currency', $currency)
+            ->whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
+            ->whereIn('source_type', ['payment_request', 'payment_request_refund'])
+            ->select('source_type', 'direction')->selectRaw('COUNT(*) AS size, SUM(original_amount) AS amount')
+            ->groupBy('source_type', 'direction')->get()->keyBy(fn ($row) => $row->source_type.':'.$row->direction);
+        $paid = $rows->get('payment_request:out');
+        $refunded = $rows->get('payment_request_refund:in');
+
+        return [
+            'currency' => $currency,
+            'payment_count' => (int) ($paid?->size ?? 0), 'payment_amount' => Money::normalize($paid?->amount ?? '0'),
+            'refund_count' => (int) ($refunded?->size ?? 0), 'refund_amount' => Money::normalize($refunded?->amount ?? '0'),
         ];
     }
 

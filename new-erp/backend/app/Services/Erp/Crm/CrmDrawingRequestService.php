@@ -43,9 +43,7 @@ final class CrmDrawingRequestService
         abort_unless($this->isTechnician($actor) || $this->customers->can($actor, 'crm.lead.view') || $this->customers->can($actor, 'crm.opportunity.view'), 403, '没有查看技术人员的权限。');
         $query = DB::table('erp_legacy_admin_users as u')->whereNull('u.deleted_at')->whereIn(DB::raw('LOWER(TRIM(u.status))'), ['normal', 'active'])
             ->where(function ($eligible) {
-                $eligible->where('u.username', 'admin')->orWhere('u.auth_group_names', 'like', '%"Admin group"%')
-                    ->orWhereExists(fn ($q) => $q->from('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
-                        ->whereColumn('ur.user_legacy_id', 'u.legacy_id')->where('r.enabled', true)->where('r.code', 'admin'))
+                $eligible->whereIn('u.legacy_id', AuthContextService::superAdminIdsQuery())
                     ->orWhereExists(fn ($q) => $q->from('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
                         ->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'r.id')->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
                         ->whereColumn('ur.user_legacy_id', 'u.legacy_id')->where('r.enabled', true)->where('p.enabled', true)->where('p.code', 'production.tech.manage'));

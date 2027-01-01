@@ -25,7 +25,7 @@
         <span>任务编号</span><b>{{ task.task_no || "-" }}</b>
       </div>
       <div>
-        <span>业务类型</span><b>{{ businessText(task.business_type) }}</b>
+        <span>业务类型</span><b>{{ businessName }}</b>
       </div>
       <div>
         <span>业务单号</span><b>{{ task.business_no || "-" }}</b>
@@ -209,11 +209,11 @@
             <dt>流程名称</dt>
             <dd>{{ flowName }}</dd>
             <dt>业务类型</dt>
-            <dd>{{ businessText(task.business_type) }}</dd>
+            <dd>{{ businessName }}</dd>
             <dt>业务单号</dt>
             <dd>{{ task.business_no || "-" }}</dd>
             <dt>数据来源</dt>
-            <dd>{{ sourceTable }}</dd>
+            <dd>{{ isFormTask ? '自定义表单' : '业务单据' }}</dd>
           </dl>
         </section>
         <section class="card side-card">
@@ -229,7 +229,7 @@
                 permissionText(currentNode.permission_code)
               }}
             </dd>
-            <dt>SLA 剩余时间</dt>
+            <dt>剩余处理时间</dt>
             <dd class="orange">{{ dueText(currentNode.due_at) }}</dd>
             <dt>是否可驳回</dt>
             <dd>{{ canDecide && task.can_reject ? "是" : "否" }}</dd>
@@ -253,7 +253,7 @@
             <div>
               <b>{{ record.node_name }} · 第{{ record.round_no }}轮 · {{ record.decision === "APPROVE" ? "通过" : "驳回" }}</b>
               <span>{{ record.comment || "未填写审核意见" }}</span>
-              <span>{{ record.approver_name || "系统" }}　{{ time(record.decided_at) }}</span>
+              <span>{{ record.approver_name || "系统" }}&emsp;{{ time(record.decided_at) }}</span>
             </div>
           </div>
           <div v-for="log in task.logs || []" :key="log.id" class="history-row">
@@ -261,7 +261,7 @@
             <div>
               <b>{{ log.content || actionText(log.action) }}</b
               ><span
-                >{{ log.operator_name || "系统" }}　{{
+                >{{ log.operator_name || "系统" }}&emsp;{{
                   time(log.operated_at)
                 }}</span
               >
@@ -338,6 +338,7 @@
 
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
+import { approvalBusinessName, approvalStatusText, recordFieldText } from './approvalDisplay'
 import { approvalDecisionCommand, deleteApprovalAttachment, decideApprovalTask, getApprovalTask, listApprovalTransferCandidates, previewApprovalAttachment, uploadApprovalAttachment, transferApprovalTask, retryApprovalTaskAction } from "@/api/erp/approval";
 import { parseSystemArray } from "@/utils/systemManagement";
 import FilePreviewDialog from "@/components/common/FilePreviewDialog.vue";
@@ -355,14 +356,14 @@ function formPart(value, field) {
   if (field.type !== "attachment") return { text };
   const path = String(item.url || item.href || item.path || value).trim();
   // 附件地址来自申请人，只允许预览 HTTP(S) 及站内路径，其余原样展示。
-  if (/^(https?:\/\/|\/(?![\/\\]))/i.test(path)) {
+  if (/^(https?:\/\/|\/(?![/\\]))/i.test(path)) {
     try {
       const url = new URL(path, window.location.origin);
       if (["http:", "https:"].includes(url.protocol)) {
         const name = item.name || item.original_name || item.file_name;
         return { href: url.href, name, text: name || path };
       }
-    } catch (_) { /* 保留不完整地址供核对 */ }
+    } catch { /* 保留不完整地址供核对 */ }
   }
   return { text };
 }
@@ -461,11 +462,12 @@ export default {
         (this.task.flow_snapshot && this.task.flow_snapshot.flow_name) || "-"
       );
     },
-    sourceTable() {
-      return (this.task.metadata && this.task.metadata.source_table) || "-";
+    businessName() {
+      return approvalBusinessName(this.task.business_object_code || this.task.business_type, this.task.business_object_name);
     },
     summaryRows() {
       const snapshot = this.task.business_snapshot || {};
+      const registeredLabels = this.task.business_field_labels || {};
       const formFieldLabels = snapshot.form_field_labels || {};
       const skipped = [
         "id",
@@ -483,8 +485,84 @@ export default {
       const labels = {
         supplier_code: "供应商编码",
         supplier_name: "供应商名称",
+        supplier_id: "供应商编号",
+        management_scope: "管理范围",
+        created_by: "创建人",
+        bom_no: "物料清单编号",
+        bom_name: "方案名称",
+        product_id: "商品编号",
+        sku_id: "规格编号",
+        output_item_id: "产出物料编号",
+        routing_id: "工艺路线编号",
+        bom_type: "方案类型",
+        version: "版本",
+        is_default: "默认版本",
+        effective_date: "生效日期",
+        expire_date: "失效日期",
         short_name: "简称",
         status: "状态",
+        candidate_no: "变更单号",
+        candidate_version: "候选版本",
+        candidate_status: "候选状态",
+        sales_order_id: "销售订单编号",
+        base_version: "原版本",
+        change_reason: "变更原因",
+        approval_requirements: "审核要求",
+        impact_summary: "影响摘要",
+        submitted_by: "提交人编号",
+        submitted_by_name: "提交人",
+        submitted_at: "提交时间",
+        audit_status: "审核状态",
+        purchase_order_no: "采购订单号",
+        purchase_status: "采购状态",
+        order_date: "订单日期",
+        expected_arrival_date: "预计到货",
+        receipt_status: "到货状态",
+        currency: "币种",
+        tax_mode: "税率口径",
+        settlement_method: "结算方式",
+        amount_excl_tax: "未税金额",
+        amount_incl_tax: "含税金额",
+        tax_amount: "税额",
+        freight_amount: "运费",
+        other_purchase_cost_amount: "其他采购成本",
+        finance_fact_status: "财务数据状态",
+        plan_no: "计划单号",
+        plan_date: "计划日期",
+        plan_status: "计划状态",
+        return_no: "退货单号",
+        return_date: "退货日期",
+        return_status: "退货状态",
+        source_receipt_id: "来源到货单编号",
+        source_order_id: "来源订单编号",
+        return_scope: "退货范围",
+        return_reason: "退货原因",
+        currency_snapshot: "币种",
+        reason: "原因",
+        adjustment_no: "调整单号",
+        adjustment_date: "调整日期",
+        adjustment_status: "调整状态",
+        total_qty: "总数量",
+        total_amount: "总金额",
+        handling_no: "处置单号",
+        handling_method: "处置方式",
+        handling_status: "处置状态",
+        current_step: "当前环节",
+        handling_qty: "处置数量",
+        defect_reason: "不合格原因",
+        defect_description: "不合格描述",
+        request_no: "申请单号",
+        title: "申请主题",
+        applicant_name: "申请人",
+        department_name: "所属部门",
+        channel: "付款方式",
+        payment_entity: "付款主体",
+        expense_category: "费用类别",
+        amount: "金额",
+        is_urgent: "是否加急",
+        invoice_type: "开票需求",
+        invoice_status: "发票状态",
+        remark: "备注",
         customer_name: "客户",
         sales_owner: "销售负责人",
         order_amount: "订单金额",
@@ -505,8 +583,9 @@ export default {
         .slice(0, 12)
         .map(([key, value]) => ({
           key,
-          label: formFieldLabels[key] || labels[key] || key.replace(/_/g, " "),
-          value: key === "submission_status" && value === "submitted" ? "已提交" : this.display(value),
+          // 旧登记可能仅把字段编码复制到名称，保留已有的中文回退。
+          label: (registeredLabels[key] !== key && registeredLabels[key]) || formFieldLabels[key] || labels[key] || key.replace(/_/g, " "),
+          value: this.display(this.isFormTask && key !== "submission_status" ? value : recordFieldText(key, value)),
         }));
     },
     progressSteps() {
@@ -521,17 +600,10 @@ export default {
               ? "done"
               : n.node_status === "PENDING"
               ? "active"
-              : ["REJECTED", "SKIPPED"].includes(n.node_status)
+              : ["REJECTED", "FAILED"].includes(n.node_status)
               ? "failed"
               : "wait",
-          caption:
-            {
-              APPROVED: "已通过",
-              PENDING: "当前节点",
-              REJECTED: "已驳回",
-              SKIPPED: "已跳过",
-              WAITING: "等待中",
-            }[n.node_status] || n.node_status,
+          caption: n.node_status === "PENDING" ? "当前节点" : approvalStatusText(n.node_status),
         })),
       ];
       steps.push({
@@ -679,30 +751,13 @@ export default {
     openSource() {
       if (this.task.source_route) this.$router.push(this.task.source_route);
     },
-    businessText(v) {
-      return this.flowName !== "-"
-        ? this.flowName
-        : { SALES_ORDER_CHANGE: "销售订单变更" }[v] || v || "-";
-    },
     riskText(v) {
       return { high: "高", medium: "中", low: "低" }[v] || v || "-";
     },
     riskTag(v) {
       return { high: "danger", medium: "warning", low: "success" }[v] || "info";
     },
-    statusText(v) {
-      return (
-        {
-          PENDING: "待审核",
-          APPROVED: "已通过",
-          REJECTED: "已驳回",
-          CONFLICTED: "版本冲突",
-          CANCELLED: "已取消",
-        }[v] ||
-        v ||
-        "-"
-      );
-    },
+    statusText: approvalStatusText,
     statusTag(v) {
       return (
         {
@@ -733,6 +788,7 @@ export default {
     permissionText(v) {
       return (
         {
+          "approval.task.decide": "审核处理人",
           "sales_order.change.approve_business": "销售负责人 / 管理员",
           "sales_order.change.approve_finance": "财务负责人",
           "sales_order.change.approve_fulfillment": "库存交付负责人",
@@ -757,11 +813,23 @@ export default {
       return (
         {
           submitted: "发起提交",
+          assignees_resolved: "已确定处理人",
+          start_condition_passed: "满足启动条件",
           node_started: "进入审核节点",
+          node_skipped: "节点已跳过",
+          node_cc_completed: "抄送完成",
+          node_approval_recorded: "已记录审核意见",
           node_approved: "节点通过",
           node_rejected: "节点驳回",
+          transferred: "已转交",
+          returned_previous: "已退回上一节点",
+          condition_node_passed: "条件节点通过",
+          business_action_succeeded: "业务动作执行成功",
+          business_action_failed: "业务动作执行失败",
+          business_action_retry: "重试业务动作",
+          task_cancelled: "审核已取消",
           task_completed: "审核完成",
-        }[v] || v
+        }[v] || "审核操作"
       );
     },
     logIcon(v) {
@@ -818,7 +886,7 @@ export default {
   padding: 17px 20px;
   margin-bottom: 12px;
 }
-.task-meta span {
+.task-meta span:not(.el-tag) {
   display: block;
   color: #788594;
   font-size: 12px;
@@ -826,6 +894,7 @@ export default {
 }
 .task-meta b {
   font-size: 15px;
+  overflow-wrap: anywhere;
 }
 .progress-card {
   min-height: 116px;

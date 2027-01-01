@@ -2,17 +2,20 @@
   <el-dialog
     title="维护估值汇率"
     :visible.sync="dialogVisible"
+    append-to-body
     width="950px"
-    top="12vh"
+    top="5vh"
     :close-on-click-modal="false"
     class="valuation-rate-dialog"
     @open="bootstrap"
+    @close="createVisible = false"
   >
-    <div class="rate-dialog-subtitle">统一方向：1 源币 = X 目标币；已被业务引用的历史版本不可覆盖。</div>
-    <div class="rate-dialog-actions">
-      <el-button v-if="$can('finance.exchange-rate.create')" type="success" class="green" @click="openCreate">新增估值汇率</el-button>
-      <el-button @click="dialogVisible = false">关闭</el-button>
+    <div slot="title" class="rate-dialog-actions">
+      <span class="el-dialog__title">维护估值汇率</span>
+      <el-button v-if="$can('finance.exchange-rate.create')" size="small" type="success" class="green" @click="openCreate">新增估值汇率</el-button>
+      <el-button size="small" @click="dialogVisible = false">关闭</el-button>
     </div>
+    <div class="rate-dialog-subtitle">统一方向：1 源币 = X 目标币；已被业务引用的历史版本不可覆盖。</div>
 
     <section class="rate-filter-card">
       <el-form inline size="small" class="rate-filter">
@@ -34,13 +37,13 @@
         <el-table-column label="来源" min-width="112"><template slot-scope="{row}">{{ sourceLabel(row) }}</template></el-table-column>
         <el-table-column label="状态" width="84"><template slot-scope="{row}"><el-tag size="mini" :type="row.status === 'enabled' ? 'success' : row.status === 'frozen' ? 'info' : 'danger'">{{ statusLabel(row.status) }}</el-tag></template></el-table-column>
         <el-table-column label="已被业务引用" min-width="108"><template slot-scope="{row}"><span :class="Number(row.business_reference_count || 0) > 0 ? 'used' : ''">{{ Number(row.business_reference_count || 0) > 0 ? `是（${row.business_reference_count}）` : '否（0）' }}</span></template></el-table-column>
-        <el-table-column label="操作" width="112"><template slot-scope="{row}"><el-button type="text" @click="view(row)">查看</el-button><el-button v-if="row.status === 'enabled' && $can('finance.exchange-rate.create')" type="text" class="danger" @click="disable(row)">停用</el-button></template></el-table-column>
+        <el-table-column label="操作" width="120" fixed="right"><template slot-scope="{row}"><el-button type="text" @click="view(row)">查看</el-button><el-button v-if="row.status === 'enabled' && $can('finance.exchange-rate.create')" type="text" class="danger" @click="disable(row)">停用</el-button></template></el-table-column>
       </el-table>
       <el-pagination background layout="total, sizes, prev, pager, next, jumper" :total="total" :current-page="page" :page-size="perPage" :page-sizes="[10,20,50,100]" @current-change="changePage" @size-change="changeSize" />
     </section>
     <el-alert class="rate-dialog-note" type="info" :closable="false" show-icon title="估值使用最近有效的估值汇率；历史版本仅可新增或停用，不可覆盖。" />
 
-    <el-dialog title="新增估值汇率" :visible.sync="createVisible" append-to-body width="560px" :close-on-click-modal="false">
+    <el-dialog v-if="createVisible" title="新增估值汇率" :visible.sync="createVisible" append-to-body width="560px" :close-on-click-modal="false">
       <el-alert title="已被正式业务引用的历史汇率不会被编辑覆盖；后续变化请新增版本。" type="info" :closable="false" show-icon />
       <el-form ref="rateForm" :model="form" :rules="rules" label-width="104px" class="create-rate-form">
         <el-form-item label="源币" prop="source_currency"><paged-record-select v-model="form.source_currency" :request="listCurrencies" :columns="[{ prop: 'currency_code', label: '币种编码' }, { prop: 'currency_name', label: '币种名称' }]" :params="{ status: 'enabled' }" value-key="currency_code" :label="currencyLabel" title="选择币种" /></el-form-item>
@@ -80,5 +83,88 @@ export default { components: { PagedRecordSelect },
 </script>
 
 <style scoped>
-.rate-dialog-subtitle{color:#718099;font-size:14px;margin:-8px 0 16px}.rate-dialog-actions{position:absolute;right:58px;top:14px;display:flex;gap:10px}.green{background:#078948;border-color:#078948}.rate-filter-card,.rate-table-card{border:1px solid #e2e8f0;border-radius:6px;background:#fff}.rate-filter-card{padding:16px 18px;margin-bottom:12px}.rate-filter{display:grid;grid-template-columns:1fr 1fr 1.35fr 1fr;gap:12px;align-items:end}.rate-filter .el-form-item{margin:0;display:flex;flex-direction:column}.rate-filter .el-form-item__label{float:none;text-align:left;padding:0 0 7px;line-height:20px;color:#36445e}.rate-filter .el-select,.rate-filter .el-date-editor{width:100%}.filter-actions{grid-column:1 / -1;display:flex!important;flex-direction:row!important;gap:8px}.rate-table-card{padding:0;overflow:auto}.rate-table-card .el-table{min-width:900px;min-height:330px}.rate-table-card .el-pagination{padding:14px;text-align:right}.rate-table-card ::v-deep .el-table th{background:#f7f9fc;color:#34425b}.used{color:#e84b4b}.danger{color:#e84b4b}.rate-dialog-note{margin-top:12px}.create-rate-form{margin-top:20px}.create-rate-form .el-select,.create-rate-form .el-date-editor{width:100%}@media(max-width:1000px){.valuation-rate-dialog ::v-deep .el-dialog{width:calc(100vw - 48px)!important}.rate-filter{grid-template-columns:1fr 1fr}}@media(max-width:700px){.rate-dialog-actions{position:static;margin-bottom:12px}.rate-filter{grid-template-columns:1fr}.valuation-rate-dialog ::v-deep .el-dialog{width:calc(100vw - 24px)!important;margin-top:18px!important}}
+.rate-dialog-subtitle {
+  color: #718099;
+  font-size: 14px;
+  margin: -8px 0 16px;
+}
+.rate-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-right: 36px;
+}
+.rate-dialog-actions .el-dialog__title {
+  margin-right: auto;
+}
+.green {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.rate-filter-card,
+.rate-table-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #fff;
+  min-width: 0;
+}
+.rate-filter-card {
+  padding: 16px 18px;
+  margin-bottom: 12px;
+}
+.rate-filter {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+.rate-filter .el-form-item {
+  min-width: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rate-filter ::v-deep .el-form-item__label {
+  text-align: left;
+  padding: 0 0 7px;
+  line-height: 20px;
+  color: #36445e;
+}
+.rate-filter .el-select,
+.rate-filter .el-date-editor,
+.create-rate-form .el-date-editor {
+  width: 100%;
+}
+.rate-filter .filter-actions {
+  grid-column: 1 / -1;
+  flex-direction: row;
+}
+.rate-table-card .el-table {
+  min-height: 330px;
+}
+.rate-table-card .el-pagination {
+  padding: 14px;
+  text-align: right;
+  white-space: normal;
+}
+.rate-table-card ::v-deep .el-table th {
+  background: #f7f9fc;
+  color: #34425b;
+}
+.used, .danger {
+  color: #e84b4b;
+}
+.rate-dialog-note {
+  margin-top: 12px;
+}
+.create-rate-form {
+  margin-top: 20px;
+}
+@media (max-width: 1000px) {
+  .rate-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px) {
+  .rate-filter { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

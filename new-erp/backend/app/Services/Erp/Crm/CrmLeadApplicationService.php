@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -30,6 +31,7 @@ final class CrmLeadApplicationService
         'customer_tags', 'custom_tags', 'is_new_inquiry', 'customer_pool', 'expected_amount', 'currency', 'content', 'demand_summary',
         'platform_legacy_id', 'platform_buyer_id', 'next_contact_at', 'next_plan',
     ];
+    private const SHARED_CUSTOMER_TABLES = ['erp_crm_opportunities', 'erp_sales_orders', 'erp_sales_invoice_requests', 'erp_sales_returns', 'erp_aftersales_cases', 'erp_customization_records'];
     private ?array $recycleDepartmentOptions = null;
 
     public function __construct(
@@ -56,7 +58,7 @@ final class CrmLeadApplicationService
         $id = (int) $actor->legacy_id;
         $query->where(fn ($q) => $q->where('status', '!=', 'draft')->orWhere('created_by_legacy_id', $id));
         if ($this->customers->dataScope($actor, 'crm.lead.view') === 'all') return;
-        $dept = $this->staff->departmentOf($id);
+        $dept = $this->assignments->salesDepartment($id);
         $poolDepartments = $this->assignments->visiblePoolDepartments($actor, $dept, $this->customers->dataScope($actor, 'crm.lead.view'));
         $departmentUsers = $this->customers->dataScope($actor, 'crm.lead.view') === 'department' ? $this->auth->departmentUserIds($actor) : [];
         $grant = $this->assignments->activeGrant($actor);
@@ -75,11 +77,12 @@ final class CrmLeadApplicationService
                 });
             }
             $q->orWhere(fn ($scope) => $this->assignments->applyVisible($scope, $actor));
-            $q->orWhere(fn ($delegated) => $this->applyDelegated($delegated, $actor));
-            $q->orWhereExists(fn ($c) => $this->collaborationQuery($c, $id)->whereColumn('c.customer_id', 'erp_crm_leads.customer_id'));
+            $delegated = app(CrmSalesDelegationService::class)->activeOwnerIds($actor);
+            if ($delegated) $q->orWhereRaw($this->delegatedPredicate($delegated));
+            $q->orWhereIn('erp_crm_leads.customer_id', $this->collaborationQuery(DB::query(), $id)->select('c.customer_id'));
             if ($reviewDepartments) $q->orWhere(function ($reviewing) use ($grant, $reviewDepartments) {
-                $reviewing->where('status', 'pending_review')->whereExists(function ($review) use ($grant, $reviewDepartments) {
-                    $review->from('erp_crm_duplicate_reviews as r')->where('r.subject_type', 'lead')->whereColumn('r.subject_id', 'erp_crm_leads.id')
+                $reviewing->where('status', 'pending_review')->whereIn('erp_crm_leads.id', function ($review) use ($grant, $reviewDepartments) {
+                    $review->from('erp_crm_duplicate_reviews as r')->select('r.subject_id')->where('r.subject_type', 'lead')
                         ->where('r.status', 'pending')->whereIn('r.review_department_legacy_id', $reviewDepartments);
                     if ($grant->channels) $review->whereIn('r.source_channel', $grant->channels);
                 });
@@ -100,9 +103,17 @@ final class CrmLeadApplicationService
 
     public function applyDelegated(Builder $query, object $actor): void
     {
-        $owners = app(CrmSalesDelegationService::class)->activeOwners($actor);
-        $query->where(fn ($assigned) => $assigned->where(fn ($pending) => $pending->where('status', 'pending_acceptance')->whereIn('pending_user_legacy_id', $owners))
-            ->orWhere(fn ($owned) => $owned->whereIn('status', self::DELEGATED_OWNER_STATUSES)->whereIn('owner_legacy_id', $owners)));
+        // 独立的“我代班的”筛选在无代班时必须返回空集，不能省略整个筛选。
+        $query->whereRaw($this->delegatedPredicate(app(CrmSalesDelegationService::class)->activeOwnerIds($actor)));
+    }
+
+    private function delegatedPredicate(array $owners): string
+    {
+        if (!$owners) return '0 = 1';
+        $ids = implode(',', array_map('intval', $owners));
+        $statuses = implode("','", self::DELEGATED_OWNER_STATUSES);
+        return "((status = 'pending_acceptance' AND pending_user_legacy_id IN ($ids))
+            OR (status IN ('$statuses') AND owner_legacy_id IN ($ids)))";
     }
 
     /** 代班只沿该线索当前归属，不沿共同客户扩大到其他销售的线索。 */
@@ -116,7 +127,7 @@ final class CrmLeadApplicationService
 
     public function applyCollaborating(Builder $query, object $actor): void
     {
-        $query->whereExists(fn ($c) => $this->collaborationQuery($c, (int) $actor->legacy_id)->whereColumn('c.customer_id', 'erp_crm_leads.customer_id'));
+        $query->whereIn('erp_crm_leads.customer_id', $this->collaborationQuery(DB::query(), (int) $actor->legacy_id)->select('c.customer_id'));
     }
 
     /** 页签统计只能接收已授权、已筛选且尚未应用页签/分页的查询；聚合不加载线索关联。 */
@@ -132,73 +143,94 @@ final class CrmLeadApplicationService
         $grant = $this->assignments->activeGrant($actor);
         $canAssign = $this->customers->can($actor, 'crm.lead.assign') && ($super || ($grant && in_array('assign', $grant->actions, true)));
         $canReview = $this->customers->can($actor, 'sales.customer.verify') && ($super || ($grant && in_array('verify', $grant->actions, true)));
-        // 退回重提会生成新的核实申请，不能以线索最初创建时间累计本轮等待。
-        $reviews = DB::table('erp_crm_duplicate_reviews')->where('subject_type', 'lead')->where('status', 'pending')
-            ->where(fn ($q) => $q->whereNull('input_snapshot->purpose')->orWhere('input_snapshot->purpose', 'duplicate'))
-            ->selectRaw('subject_id, MAX(created_at) AS entered_at')->groupBy('subject_id');
-        $reviewTime = 'COALESCE(pending_review_times.entered_at, erp_crm_leads.updated_at, erp_crm_leads.created_at)';
-        $statusRows = (clone $query)->toBase()->leftJoinSub($reviews, 'pending_review_times', 'pending_review_times.subject_id', '=', 'erp_crm_leads.id')
-            ->select('erp_crm_leads.status')->selectRaw('COUNT(*) AS total')
-            ->when($canAssign || $canReview, fn ($q) => $q->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'pending_assignment' AND erp_crm_leads.is_new_inquiry = 1 THEN 1 ELSE 0 END) AS new_inquiry,
-                MIN(CASE WHEN erp_crm_leads.status = 'pending_assignment' THEN erp_crm_leads.created_at END) AS oldest_created_at"))
-            ->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'pending_review' AND $reviewTime >= ? AND $reviewTime < ? THEN 1 ELSE 0 END) AS review_today_new,
-                MIN(CASE WHEN erp_crm_leads.status = 'pending_review' THEN $reviewTime END) AS oldest_review_at", [$today, $tomorrow])
-            ->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'public_pool' AND erp_crm_leads.recycled_at >= ? AND erp_crm_leads.recycled_at < ? THEN 1 ELSE 0 END) AS today_in", [$today, $tomorrow])
-            ->selectRaw("SUM(CASE WHEN erp_crm_leads.status = 'draft' AND (EXISTS (SELECT 1 FROM erp_crm_duplicate_reviews AS returned_review
-                WHERE returned_review.subject_type = 'lead' AND returned_review.subject_id = erp_crm_leads.id AND returned_review.status = 'returned'
-                AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(returned_review.input_snapshot, '$.purpose')), 'duplicate') = 'duplicate')
-                OR EXISTS (SELECT 1 FROM erp_crm_lead_logs AS returned_log WHERE returned_log.lead_id = erp_crm_leads.id AND returned_log.action = 'review_returned'))
-                THEN 1 ELSE 0 END) AS returned")
-            ->groupBy('erp_crm_leads.status')->get()->keyBy('status');
-        $statusCounts = $statusRows->map(fn ($row) => (int) $row->total);
-        $contactStats = fn (Builder $scope) => (clone $scope)->toBase()->selectRaw("COUNT(*) AS total,
-            SUM(CASE WHEN status = 'active' AND next_contact_at < ? THEN 1 ELSE 0 END) AS overdue,
-            SUM(CASE WHEN status = 'active' AND next_contact_at >= ? AND next_contact_at < ? THEN 1 ELSE 0 END) AS due_today", [$now, $now, $tomorrow]);
-        // accepted_at 在自录、接收及领取时写入，assigned_at 只代表分配、尚未取得归属。
-        $mine = $contactStats((clone $query)->where('owner_legacy_id', $id))->selectRaw('SUM(CASE WHEN
-            (created_at >= ? AND created_at < ?) OR (accepted_at >= ? AND accepted_at < ?) THEN 1 ELSE 0 END) AS week_new', [$week, $nextWeek, $week, $nextWeek])->first();
-        $delegated = clone $query;
-        $this->applyDelegated($delegated, $actor);
-        $delegated = $contactStats($delegated)->first();
-        $collaborating = clone $query;
-        $this->applyCollaborating($collaborating, $actor);
-        $collaborating = $collaborating->toBase()->selectRaw("COUNT(*) AS total, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active")->first();
-        $acceptance = (clone $query)->where('status', 'pending_acceptance')->whereIn('pending_user_legacy_id', $handlingOwners)->toBase()
-            ->selectRaw('COUNT(*) AS total, SUM(CASE WHEN COALESCE(assigned_at, updated_at) >= ? AND COALESCE(assigned_at, updated_at) < ? THEN 1 ELSE 0 END) AS today_new,
-                MIN(COALESCE(assigned_at, updated_at)) AS oldest_at', [$today, $tomorrow])->first();
-        $tabs = ['all' => (int) $statusCounts->sum(), 'mine' => (int) $mine->total, 'delegated' => (int) $delegated->total,
-            'collaborating' => (int) $collaborating->total, 'pending_acceptance' => (int) $acceptance->total];
-        foreach (['pending_assignment', 'pending_review', 'public_pool', 'draft'] as $status) $tabs[$status] = (int) ($statusCounts[$status] ?? 0);
-        $waitHours = fn (?string $time) => $time === null ? null : round(max(0, $now->getTimestamp() - Carbon::parse($time)->getTimestamp()) / 3600, 1);
-        $stats = [
-            'all' => ['total' => $tabs['all'], 'active' => (int) ($statusCounts['active'] ?? 0), 'converted' => (int) ($statusCounts['converted'] ?? 0),
-                'conversion_rate' => $tabs['all'] ? round(($statusCounts['converted'] ?? 0) * 100 / $tabs['all'], 1) : 0.0],
-            'mine' => ['overdue' => (int) $mine->overdue, 'due_today' => (int) $mine->due_today, 'week_new' => (int) $mine->week_new],
-            'delegated' => ['overdue' => (int) $delegated->overdue, 'due_today' => (int) $delegated->due_today],
-            'collaborating' => ['active' => (int) $collaborating->active],
-            'pending_acceptance' => ['today_new' => (int) $acceptance->today_new, 'max_wait_hours' => $waitHours($acceptance->oldest_at)],
-            'pending_review' => ['today_new' => (int) ($statusRows->get('pending_review')?->review_today_new ?? 0),
-                'max_wait_hours' => $waitHours($statusRows->get('pending_review')?->oldest_review_at)],
-            'public_pool' => ['today_in' => (int) ($statusRows->get('public_pool')?->today_in ?? 0), 'claimable' => 0],
-            'draft' => ['returned' => (int) ($statusRows->get('draft')?->returned ?? 0)],
-        ];
-        if ($canAssign || $canReview) {
-            $newInquiry = (int) ($statusRows->get('pending_assignment')?->new_inquiry ?? 0);
-            $stats['pending_assignment'] = ['new_inquiry' => $newInquiry, 'old_inquiry' => $tabs['pending_assignment'] - $newInquiry,
-                'max_wait_hours' => $waitHours($statusRows->get('pending_assignment')?->oldest_created_at)];
-        }
+        // 先按原权限及筛选范围标记交叉页签。协作关系按客户去重，不能因同客户多条授权放大线索数量。
+        $collaborations = $this->collaborationQuery(DB::query(), $id)->select('c.customer_id as shared_id')->distinct();
+        $scope = (clone $query)->toBase()->leftJoinSub($collaborations, 'shared_customers', 'shared_customers.shared_id', '=', 'erp_crm_leads.customer_id')
+            ->select(['status', 'created_at', 'updated_at', 'accepted_at', 'assigned_at', 'next_contact_at', 'recycled_at', 'is_new_inquiry', 'shared_id'])
+            ->selectRaw('owner_legacy_id = ? AS mine', [$id])
+            ->selectRaw($this->delegatedPredicate(app(CrmSalesDelegationService::class)->activeOwnerIds($actor)).' AS delegated')
+            ->selectRaw("status = 'pending_acceptance' AND pending_user_legacy_id IN (".implode(',', array_map('intval', $handlingOwners)).') AS acceptance');
         // 与 allows('claim', ..., 本人) 保持相同前置和授权交集；超级管理员也必须是可承接销售。
+        $departments = $channels = [];
         if ($this->customers->can($actor, 'crm.lead.claim') && $this->assignments->activeSales($id) && $this->assignments->accepting($id)) {
-            $departments = $this->assignments->ancestorDepartments($this->staff->departmentOf($id));
-            $claimable = (clone $query)->where('status', 'public_pool');
+            $departments = $this->assignments->ancestorDepartments($this->assignments->salesDepartment($id));
             if (!$super && $grant) {
                 if (in_array('claim', $grant->actions, true)) {
                     $departments = $grant->assignee_mode === 'all' || in_array($id, $grant->assignee_ids, true)
                         ? array_intersect($departments, $this->assignments->expandDepartments($grant->department_ids)) : [];
                 }
-                if ($grant->channels) $claimable->whereIn(DB::raw('BINARY source_channel'), $grant->channels);
+                $channels = $grant->channels ?: [];
             }
-            if ($departments) $stats['public_pool']['claimable'] = $claimable->whereIn('department_legacy_id', $departments)->toBase()->count();
+        }
+        if ($departments) {
+            $claim = "status = 'public_pool' AND department_legacy_id IN (".implode(',', array_map('intval', $departments)).')';
+            if ($channels) $claim .= ' AND BINARY source_channel IN ('.implode(',', array_fill(0, count($channels), '?')).')';
+            $scope->selectRaw($claim.' AS claimable', array_values($channels));
+        } else {
+            $scope->selectRaw('0 AS claimable');
+        }
+        // accepted_at 是实际接收或领取时间。新建与接收在同一周的线索只能计一次。
+        $row = DB::query()->fromSub($scope, 'visible_leads')
+            ->selectRaw("COUNT(*) AS total, SUM(status = 'active') AS active, SUM(status = 'converted') AS converted,
+                SUM(status = 'pending_assignment') AS pending_assignment, SUM(status = 'pending_review') AS pending_review,
+                SUM(status = 'draft') AS draft, SUM(status = 'public_pool') AS public_pool, SUM(claimable) AS claimable,
+                SUM(mine) AS mine, SUM(delegated) AS delegated, COUNT(shared_id) AS collaborating,
+                SUM(shared_id IS NOT NULL AND status = 'active') AS collaborating_active,
+                SUM(mine AND status = 'active' AND next_contact_at < ?) AS mine_overdue,
+                SUM(mine AND status = 'active' AND next_contact_at >= ? AND next_contact_at < ?) AS mine_today,
+                SUM(mine AND ((created_at >= ? AND created_at < ?) OR (accepted_at >= ? AND accepted_at < ?))) AS week_new,
+                SUM(delegated AND status = 'active' AND next_contact_at < ?) AS delegated_overdue,
+                SUM(delegated AND status = 'active' AND next_contact_at >= ? AND next_contact_at < ?) AS delegated_today,
+                SUM(acceptance) AS pending_acceptance,
+                SUM(acceptance AND COALESCE(assigned_at, updated_at) >= ? AND COALESCE(assigned_at, updated_at) < ?) AS today_new,
+                MIN(CASE WHEN acceptance THEN COALESCE(assigned_at, updated_at) END) AS oldest_at,
+                SUM(status = 'public_pool' AND recycled_at >= ? AND recycled_at < ?) AS today_in",
+                [$now, $now, $tomorrow, $week, $nextWeek, $week, $nextWeek, $now, $now, $tomorrow, $today, $tomorrow, $today, $tomorrow])
+            ->when($canAssign || $canReview, fn ($q) => $q->selectRaw("SUM(status = 'pending_assignment' AND is_new_inquiry = 1) AS new_inquiry,
+                MIN(CASE WHEN status = 'pending_assignment' THEN created_at END) AS oldest_created_at"))->first();
+        $tabs = ['all' => (int) $row->total];
+        foreach (['mine', 'delegated', 'collaborating', 'pending_acceptance', 'pending_assignment', 'pending_review', 'public_pool', 'draft'] as $tab) {
+            $tabs[$tab] = (int) $row->$tab;
+        }
+
+        $review = null;
+        if ($tabs['pending_review'] || $tabs['draft']) {
+            // 退回重提按最新的待核实申请计时。无申请的历史数据仍按线索时间和退回日志兜底。
+            $reviewScope = (clone $query)->whereIn('status', ['pending_review', 'draft'])->toBase();
+            $reviews = DB::table('erp_crm_duplicate_reviews')->where('subject_type', 'lead')->whereIn('status', ['pending', 'returned']);
+            $entered = 'COALESCE(erp_crm_leads.updated_at, erp_crm_leads.created_at)';
+            $returned = '0';
+            if ($reviews->exists()) {
+                $reviews->selectRaw("subject_id, MAX(CASE WHEN status = 'pending' AND
+                    (JSON_EXTRACT(input_snapshot, '$.purpose') IS NULL OR JSON_TYPE(JSON_EXTRACT(input_snapshot, '$.purpose')) = 'NULL'
+                    OR JSON_UNQUOTE(JSON_EXTRACT(input_snapshot, '$.purpose')) = 'duplicate') THEN created_at END) AS entered_at,
+                    MAX(status = 'returned' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(input_snapshot, '$.purpose')), 'duplicate') = 'duplicate') AS was_returned")
+                    ->groupBy('subject_id');
+                $reviewScope->leftJoinSub($reviews, 'reviews', 'reviews.subject_id', '=', 'erp_crm_leads.id');
+                $entered = "COALESCE(reviews.entered_at, $entered)";
+                $returned = 'reviews.was_returned';
+            }
+            if ($tabs['draft']) $returned .= " OR EXISTS (SELECT 1 FROM erp_crm_lead_logs WHERE lead_id = erp_crm_leads.id AND action = 'review_returned')";
+            $review = $reviewScope->selectRaw("SUM(status = 'pending_review' AND $entered >= ? AND $entered < ?) AS today_new,
+                MIN(CASE WHEN status = 'pending_review' THEN $entered END) AS oldest_at,
+                SUM(status = 'draft' AND ($returned)) AS returned_count", [$today, $tomorrow])->first();
+        }
+        $waitHours = fn (?string $time) => $time === null ? null : round(max(0, $now->getTimestamp() - Carbon::parse($time)->getTimestamp()) / 3600, 1);
+        $stats = [
+            'all' => ['total' => $tabs['all'], 'active' => (int) $row->active, 'converted' => (int) $row->converted,
+                'conversion_rate' => $tabs['all'] ? round($row->converted * 100 / $tabs['all'], 1) : 0.0],
+            'mine' => ['overdue' => (int) $row->mine_overdue, 'due_today' => (int) $row->mine_today, 'week_new' => (int) $row->week_new],
+            'delegated' => ['overdue' => (int) $row->delegated_overdue, 'due_today' => (int) $row->delegated_today],
+            'collaborating' => ['active' => (int) $row->collaborating_active],
+            'pending_acceptance' => ['today_new' => (int) $row->today_new, 'max_wait_hours' => $waitHours($row->oldest_at)],
+            'pending_review' => ['today_new' => (int) $review?->today_new, 'max_wait_hours' => $waitHours($review?->oldest_at)],
+            'public_pool' => ['today_in' => (int) $row->today_in, 'claimable' => (int) $row->claimable],
+            'draft' => ['returned' => (int) $review?->returned_count],
+        ];
+        if ($canAssign || $canReview) {
+            $newInquiry = (int) $row->new_inquiry;
+            $stats['pending_assignment'] = ['new_inquiry' => $newInquiry, 'old_inquiry' => $tabs['pending_assignment'] - $newInquiry,
+                'max_wait_hours' => $waitHours($row->oldest_created_at)];
         }
         return ['tabs' => $tabs, 'tab_stats' => $stats];
     }
@@ -210,13 +242,26 @@ final class CrmLeadApplicationService
         return $this->followAllowed($lead, $actor, $handles);
     }
 
-    private function followAllowed(CrmLead $lead, object $actor, bool $handles): bool
+    /** 只核对原线索的跟进资格。已转线索仅允许更正，调用方还须校验原作者、编辑权限和关联商机跟进权。 */
+    public function canWriteFollowup(CrmLead $lead, object $actor, bool $delegated, bool $customerFollow, bool $correcting): bool
     {
-        return $lead->status === 'active' && $this->customers->can($actor, 'crm.lead.follow')
-            && ($handles || ($lead->customer_id && $this->canFollowCustomer($lead->customer_id, $actor)));
+        $handles = (int) $lead->owner_legacy_id === (int) $actor->legacy_id || $delegated;
+        return $this->followAllowed($lead, $actor, $handles, $customerFollow, $correcting);
+    }
+
+    private function followAllowed(CrmLead $lead, object $actor, bool $handles, ?bool $customerFollow = null, bool $correcting = false): bool
+    {
+        return ($lead->status === 'active' || ($correcting && $lead->status === 'converted'))
+            && $this->customers->can($actor, 'crm.lead.follow')
+            && ($handles || ($lead->customer_id && ($customerFollow ?? $this->canFollowCustomer($lead->customer_id, $actor))));
     }
 
     public function abilities(CrmLead $lead, object $actor, bool $lock = false, bool $readOnly = false): array
+    {
+        return $this->leadAbilities($lead, $actor, $lock, $readOnly, null);
+    }
+
+    private function leadAbilities(CrmLead $lead, object $actor, bool $lock, bool $readOnly, ?array $page): array
     {
         $own = (int) $lead->owner_legacy_id === (int) $actor->legacy_id;
         $draft = $lead->status === 'draft';
@@ -233,6 +278,9 @@ final class CrmLeadApplicationService
         $receives = (int) $lead->pending_user_legacy_id === (int) $actor->legacy_id || $delegated;
         $manages = $handles || $assign;
         $managerRecycle = $can('recycle') && in_array($lead->status, ['active', 'pending_acceptance', 'pending_assignment'], true) && $scope('recycle');
+        // 已分配但未接收时，原分配人或有权回收的人可在现有分配权限内改派。接收权仍只属于待接收销售及其代班人。
+        $canReassign = $lead->status === 'pending_acceptance'
+            && ($managerRecycle || (int) $lead->assigned_by_legacy_id === (int) $actor->legacy_id);
         $selfRelease = ($can('release') || $can('recycle')) && $lead->status === 'active' && $handles;
         $editable = $can('edit') && match ($lead->status) {
             'draft' => $creator,
@@ -241,15 +289,15 @@ final class CrmLeadApplicationService
             'active' => $manages,
             default => false,
         };
-        $exclusive = $editable && !$draft && $this->isExclusivePotentialCustomer($lead, $lead->customer, $lock);
-        $follow = $this->followAllowed($lead, $actor, $handles);
+        $exclusive = $editable && !$draft && $this->isExclusivePotentialCustomer($lead, $lead->customer, $lock, $page['shared'] ?? null);
+        $follow = $this->followAllowed($lead, $actor, $handles, $page === null ? null : ($page['customerAbilities'][$lead->customer_id]['follow'] ?? false));
         return [
             'edit' => $editable,
             'edit_identity' => $draft || $exclusive,
             'edit_department' => $draft ? !$isSales : ($exclusive && !$isSales && in_array($lead->status, ['pending_assignment', 'pending_acceptance', 'public_pool'], true) && $assign),
             'edit_channel' => $draft || ($exclusive && ($lead->status === 'active' || $assign)),
             'edit_custom_tags' => $editable && (int) $lead->created_by_legacy_id === (int) $actor->legacy_id,
-            'assign' => $can('assign') && in_array($lead->status, ['pending_assignment', 'public_pool'], true) && $assign,
+            'assign' => $can('assign') && $assign && ($canReassign || in_array($lead->status, ['pending_assignment', 'public_pool'], true)),
             'accept' => $can('accept') && $lead->status === 'pending_acceptance' && $receives,
             'return' => $can('return') && $lead->status === 'pending_acceptance' && $receives,
             'transfer' => $can('transfer') && $lead->status === 'active' && $scope('transfer'),
@@ -260,7 +308,10 @@ final class CrmLeadApplicationService
             'invalidate' => $can('invalidate') && in_array($lead->status, ['active', 'pending_assignment'], true) && $manages,
             'progress' => $lead->status === 'active' && ($editable || $follow),
             'follow' => $follow,
-            'convert' => $this->customers->can($actor, 'crm.opportunity.create') && app(CrmOpportunityApplicationService::class)->canConvert($lead, $actor),
+            'convert' => $this->customers->can($actor, 'crm.opportunity.create')
+                && ($page['opportunityService'] ?? app(CrmOpportunityApplicationService::class))->canConvert(
+                    $lead, $actor, $page === null ? null : isset($page['opportunities'][$lead->id])
+                ),
         ];
     }
 
@@ -274,7 +325,7 @@ final class CrmLeadApplicationService
         if (!$abilities['recycle']) return [];
         $ids = null;
         if ($abilities['self_release']) {
-            $ids = $this->assignments->ancestorDepartments($lead->department_legacy_id ?: $this->staff->departmentOf((int) $actor->legacy_id, $lock), $lock);
+            $ids = $this->assignments->ancestorDepartments($lead->department_legacy_id ?: $this->assignments->salesDepartment((int) $actor->legacy_id, $lock), $lock);
         } elseif (!$this->auth->isSuperAdmin($actor)) {
             $grant = $this->assignments->activeGrant($actor, $lock);
             if (!$grant || !in_array('recycle', $grant->actions, true)) return [];
@@ -304,15 +355,23 @@ final class CrmLeadApplicationService
             ->map(fn ($department) => ['id' => (int) $department->legacy_id, 'parent_id' => (int) $department->parent_legacy_id, 'name' => $department->name])->all();
     }
 
-    public function withRecycleOrigin(Builder $query): void
+    /** 只统计本页潜在客户是否被其他业务引用。其他线索无论状态如何，都必须排除独占编辑。 */
+    private function sharedCustomers(Collection $customers): array
     {
-        $query->addSelect(['recycle_origin_department_id' => DB::table('erp_crm_lead_logs')
-            ->selectRaw("JSON_UNQUOTE(JSON_EXTRACT(before_snapshot, '$.department_legacy_id'))")
-            ->whereColumn('lead_id', 'erp_crm_leads.id')->whereIn('action', ['claim', 'accept'])->orderByDesc('id')->limit(1)]);
+        $ids = $customers->where('status', 'potential')->pluck('id')->unique()->values()->all();
+        if (!$ids) return [];
+        $references = DB::table('erp_crm_leads')->select('customer_id')->whereIn('customer_id', $ids)
+            ->groupBy('customer_id')->havingRaw('COUNT(*) > 1');
+        foreach (self::SHARED_CUSTOMER_TABLES as $table) {
+            $references->unionAll(DB::table($table)->select('customer_id')->whereIn('customer_id', $ids)->distinct());
+        }
+        $references->unionAll(DB::table('erp_crm_customer_collaborators')->select('customer_id')
+            ->whereIn('customer_id', $ids)->where('status', 'active')->distinct());
+        return array_fill_keys($references->pluck('customer_id')->all(), true);
     }
 
     /** 仅独占潜在客户可随线索纠错；保存时以持锁读取复核共享业务，避免覆盖其他业务档案。 */
-    private function isExclusivePotentialCustomer(CrmLead $lead, ?SalesCustomer $customer, bool $lock = false): bool
+    private function isExclusivePotentialCustomer(CrmLead $lead, ?SalesCustomer $customer, bool $lock = false, ?array $shared = null): bool
     {
         if (!$customer || $customer->status !== 'potential' || (int) $customer->id !== (int) $lead->customer_id) return false;
         $owner = match ($lead->status) {
@@ -321,22 +380,88 @@ final class CrmLeadApplicationService
             default => null,
         };
         if ($owner === null || ($customer->owner_legacy_id !== null && (int) $customer->owner_legacy_id !== $owner)) return false;
+        if (!$lock && $shared !== null) return !isset($shared[$customer->id]);
         $otherLeads = DB::table('erp_crm_leads')->where('customer_id', $customer->id)->where('id', '!=', $lead->id);
         if ($otherLeads->when($lock, fn ($q) => $q->lockForUpdate())->first(['id'])) return false;
-        foreach (['erp_crm_opportunities', 'erp_sales_orders', 'erp_sales_invoice_requests', 'erp_sales_returns', 'erp_aftersales_cases', 'erp_customization_records'] as $table) {
+        foreach (self::SHARED_CUSTOMER_TABLES as $table) {
             if (DB::table($table)->where('customer_id', $customer->id)->when($lock, fn ($q) => $q->lockForUpdate())->first(['id'])) return false;
         }
         return DB::table('erp_crm_customer_collaborators')->where('customer_id', $customer->id)->where('status', 'active')
             ->when($lock, fn ($q) => $q->lockForUpdate())->first(['id']) === null;
     }
 
+    /** 线索中心和工作台共用同一批量按钮判定，调用方须带上当前页的 customer 关联。 */
+    public function abilitiesForMany(Collection $leads, object $actor): array
+    {
+        return $leads->isEmpty() ? [] : $this->pageAccess($leads, $actor)['abilities'];
+    }
+
+    private function pageAccess(Collection $leads, object $actor): array
+    {
+        $customers = $leads->pluck('customer')->filter()->keyBy('id');
+        $page = [
+            'opportunities' => CrmOpportunity::query()->whereIn('source_lead_id', $leads->pluck('id'))->pluck('id', 'source_lead_id'),
+            'opportunityService' => app(CrmOpportunityApplicationService::class),
+            'customerAbilities' => $this->customers->abilitiesForMany($customers, $actor),
+            'shared' => $this->sharedCustomers($customers),
+        ];
+        foreach ($leads as $lead) {
+            // 列表只读有效销售档案，不触发旧档案自动回填及操作日志扫描。保存仍走持锁复核。
+            $abilities = $this->leadAbilities($lead, $actor, false, true, $page);
+            if ($lead->customer_id) $abilities['transfer_customer'] = $page['customerAbilities'][$lead->customer_id]['transfer'] ?? false;
+            $page['abilities'][$lead->id] = $abilities;
+        }
+        return $page;
+    }
+
+    /** 分页之后再查关联，避免 ofMany 对所有客户的跟进记录做分组自连接。 */
+    public function presentMany(Collection $leads, object $actor): array
+    {
+        if ($leads->isEmpty()) return [];
+        $ids = $leads->pluck('id')->all();
+        $page = $this->pageAccess($leads, $actor);
+        $platformIds = $leads->pluck('platform_legacy_id')->filter()->unique()->values();
+        $reviewIds = $leads->where('status', 'pending_review')->pluck('id')->all();
+
+        // “已转过”用于防止重复转换，不授予查看该商机的权限。编号和名称仅按商机自己的权限查询。
+        $opportunities = $page['opportunities'];
+        $visible = collect();
+        if ($opportunities->isNotEmpty() && $this->customers->can($actor, 'crm.opportunity.view')) {
+            $allowed = CrmOpportunity::query()->whereKey($opportunities->values()->all());
+            $page['opportunityService']->applyVisible($allowed, $actor);
+            $visible = $allowed->get(['id', 'source_lead_id', 'opportunity_no', 'name'])->keyBy('id');
+        }
+        $page += [
+            'visible' => $visible,
+            'followups' => CrmFollowupTimeline::latest(['lead' => $ids], $visible->pluck('source_lead_id', 'id')->all()),
+            'platforms' => $platformIds->isEmpty() ? [] : DB::table('erp_sales_order_trade_platforms')
+                ->whereIn('legacy_id', $platformIds)->pluck('name', 'legacy_id'),
+            'reviews' => $reviewIds ? app(CrmDuplicateReviewApplicationService::class)->forLeads($reviewIds, $actor) : [],
+        ];
+        $missingOrigins = [];
+        foreach ($leads as $lead) {
+            if ($page['abilities'][$lead->id]['recycle'] && !array_key_exists('recycle_origin_department_id', $lead->getAttributes())) $missingOrigins[] = $lead->id;
+        }
+        if ($missingOrigins) {
+            $latest = DB::table('erp_crm_lead_logs')->whereIn('lead_id', $missingOrigins)->whereIn('action', ['claim', 'accept'])
+                ->selectRaw('MAX(id) AS log_id')->groupBy('lead_id');
+            $page['origins'] = DB::table('erp_crm_lead_logs')->joinSub($latest, 'latest', 'latest.log_id', '=', 'erp_crm_lead_logs.id')
+                ->selectRaw("lead_id, JSON_UNQUOTE(JSON_EXTRACT(before_snapshot, '$.department_legacy_id')) AS department_id")
+                ->pluck('department_id', 'lead_id');
+        }
+        return $leads->map(fn ($lead) => $this->presentRow($lead, $actor, $page))->all();
+    }
+
     public function present(CrmLead $lead, object $actor): array
     {
+        return $this->presentRow($lead, $actor, null);
+    }
+
+    private function presentRow(CrmLead $lead, object $actor, ?array $page): array
+    {
         $row = $lead->toArray();
+        if ($page === null) $row['base_currency'] = CrmCurrencyService::baseCurrency();
         unset($row['latest_followup']);
-        if (!$row['latest_followup_summary']) $row['latest_followup_summary'] = $lead->latestFollowup?->content;
-        $row['latest_followup_content'] = $lead->latestFollowup?->content;
-        $row['latest_followup_at'] = $lead->latestFollowup?->contacted_at?->toDateTimeString() ?? $lead->last_contact_at?->toDateTimeString();
         unset($row['customer_input_snapshot'], $row['legacy_payload'], $row['recycle_origin_department_id']);
         if ((int) $lead->created_by_legacy_id !== (int) $actor->legacy_id) $row['custom_tags'] = [];
         if ($lead->status === 'pending_review' && (int) $lead->created_by_legacy_id !== (int) $actor->legacy_id) {
@@ -349,42 +474,70 @@ final class CrmLeadApplicationService
         $row['stage_label'] = CrmNineStepCatalog::label('lead', $lead->nine_step_stage, $lead->department_legacy_id);
         $row['department_name'] = $this->customers->departmentName($lead->department_legacy_id);
         $row['status_label'] = self::STATUSES[$lead->status] ?? $lead->status;
-        $row['abilities'] = $this->abilities($lead, $actor);
+        $row['abilities'] = $page['abilities'][$lead->id] ?? $this->abilities($lead, $actor);
         $recycleDepartments = $this->recycleTargets($lead, $actor, $row['abilities']);
         $row['recycle_departments'] = $recycleDepartments
             ? array_values(array_filter($this->recycleDepartmentOptions(), fn ($department) => in_array($department['id'], $recycleDepartments, true))) : [];
         $row['default_recycle_department_id'] = null;
         if ($recycleDepartments) {
-            $origin = array_key_exists('recycle_origin_department_id', $lead->getAttributes()) ? $lead->getAttribute('recycle_origin_department_id')
-                : DB::table('erp_crm_lead_logs')->where('lead_id', $lead->id)->whereIn('action', ['claim', 'accept'])->orderByDesc('id')
+            $origin = $lead->getAttributes()['recycle_origin_department_id'] ?? $page['origins'][$lead->id] ?? null;
+            if ($page === null && !array_key_exists('recycle_origin_department_id', $lead->getAttributes())) {
+                $origin = DB::table('erp_crm_lead_logs')->where('lead_id', $lead->id)->whereIn('action', ['claim', 'accept'])->orderByDesc('id')
                     ->selectRaw("JSON_UNQUOTE(JSON_EXTRACT(before_snapshot, '$.department_legacy_id')) as department_id")->value('department_id');
+            }
             $default = in_array((int) $origin, $recycleDepartments, true) ? (int) $origin : (int) $lead->department_legacy_id;
             if (in_array($default, $recycleDepartments, true)) $row['default_recycle_department_id'] = $default;
         }
         $row['delegated'] = $this->delegated($lead, $actor);
         $row['delegated_owner'] = $row['delegated'] ? ['id' => (int) ($lead->pending_user_legacy_id ?: $lead->owner_legacy_id),
             'name' => $lead->pending_user_name ?: $lead->owner_name] : null;
-        $opportunity = CrmOpportunity::query()->where('source_lead_id', $lead->id)->first();
-        $row['has_opportunity'] = $opportunity !== null;
-        $row['source_opportunity'] = null;
-        if ($opportunity && $this->customers->can($actor, 'crm.opportunity.view')) {
-            $query = CrmOpportunity::query()->whereKey($opportunity->id);
-            app(CrmOpportunityApplicationService::class)->applyVisible($query, $actor);
-            if ($query->exists()) $row['source_opportunity'] = $opportunity->only(['id', 'opportunity_no', 'name']);
+        if ($page !== null) {
+            $id = $page['opportunities'][$lead->id] ?? null;
+            $row['has_opportunity'] = $id !== null;
+            $opportunity = $page['visible'][$id] ?? null;
+        } else {
+            $id = CrmOpportunity::query()->where('source_lead_id', $lead->id)->value('id');
+            $row['has_opportunity'] = $id !== null;
+            if ($id && $this->customers->can($actor, 'crm.opportunity.view')) {
+                $query = CrmOpportunity::query()->whereKey($id);
+                app(CrmOpportunityApplicationService::class)->applyVisible($query, $actor);
+                $opportunity = $query->first(['id', 'opportunity_no', 'name']);
+            } else {
+                $opportunity = null;
+            }
         }
+        $row['source_opportunity'] = $opportunity?->only(['id', 'opportunity_no', 'name']);
+        $followups = $page['followups'] ?? CrmFollowupTimeline::latest(['lead' => [$lead->id]],
+            $opportunity ? [$opportunity->id => $lead->id] : []);
+        $latest = $followups->get('lead:'.$lead->id);
+        if ($row['has_opportunity'] && !$opportunity) {
+            // 双向回写后持久化摘要和排期可能来自不可见商机。只还原线索本身能证明的事实，不能回退到共享字段。
+            $row['first_contact_at'] = $latest?->first_at;
+            $row['last_contact_at'] = $latest?->contacted_at?->toDateTimeString();
+            $row['latest_followup_summary'] = null;
+            $scheduled = $latest?->next_contact_at && in_array($latest->followup_schedule_mode, [null, 'scheduled'], true);
+            $row['next_contact_at'] = $scheduled ? $latest->next_contact_at->toDateTimeString() : null;
+            $row['next_plan'] = $scheduled ? $latest->next_plan : null;
+        }
+        if ($latest) $row['latest_followup_summary'] = mb_substr((string) $latest->content, 0, 2000);
+        $row['latest_followup_content'] = $latest?->content;
+        $row['latest_followup_at'] = $latest?->contacted_at?->toDateTimeString() ?? $row['last_contact_at'];
         $row['opportunity_id'] = $row['source_opportunity']['id'] ?? null;
         $row['opportunity_no'] = $row['source_opportunity']['opportunity_no'] ?? null;
         if ($lead->customer_id) {
             $customer = $lead->customer;
-            $row['customer'] = $customer && $this->customers->relation($customer, $actor) !== null
+            $customerAbilities = $customer ? ($page['customerAbilities'][$customer->id] ?? $this->customers->abilities($customer, $actor)) : null;
+            $row['customer'] = $customer && $customerAbilities['relation'] !== null
                 ? $customer->only(['id', 'customer_code', 'customer_name', 'owner_name', 'crm_version', 'business_lines'])
                 : ($customer ? $this->customers->masked($customer) : null);
-            $row['abilities']['transfer_customer'] = $customer && $this->customers->abilities($customer, $actor)['transfer'];
+            if ($page === null) $row['abilities']['transfer_customer'] = $customer && $customerAbilities['transfer'];
         }
         $row['attachments'] = $lead->attachments->where('category', 'communication')->map(fn ($file) => app(CrmAttachmentApplicationService::class)->present($file))->values()->all();
         $row['assignment_attachments'] = $lead->attachments->where('category', 'assignment')->map(fn ($file) => app(CrmAttachmentApplicationService::class)->present($file))->values()->all();
-        if ($lead->status === 'pending_review') $row['review'] = app(CrmDuplicateReviewApplicationService::class)->forLead($lead, $actor);
-        if ($lead->platform_legacy_id) $row['platform_name'] = DB::table('erp_sales_order_trade_platforms')->where('legacy_id', $lead->platform_legacy_id)->value('name');
+        if ($lead->status === 'pending_review') $row['review'] = $page !== null ? ($page['reviews'][$lead->id] ?? null)
+            : app(CrmDuplicateReviewApplicationService::class)->forLead($lead, $actor);
+        if ($lead->platform_legacy_id) $row['platform_name'] = $page !== null ? ($page['platforms'][$lead->platform_legacy_id] ?? null)
+            : DB::table('erp_sales_order_trade_platforms')->where('legacy_id', $lead->platform_legacy_id)->value('name');
         return $row;
     }
 
@@ -487,8 +640,8 @@ final class CrmLeadApplicationService
                 $lead->status = 'draft';
                 $lead->version = 1;
                 $lead->customer_kind = $lead->customer_kind ?: 'individual';
-                $lead->currency = $lead->currency ?: 'CNY';
             }
+            $lead->currency = CrmCurrencyService::forWrite($lead->currency, $lead->getRawOriginal('currency'));
             if ($lead->entry_method === 'self' && $lead->status === 'draft') {
                 $lead->department_legacy_id = $this->staff->departmentOf((int) $lead->created_by_legacy_id);
                 $this->assignments->assert($actor, 'self_entry', $lead->department_legacy_id, $lead->source_channel, (int) $actor->legacy_id);
@@ -587,6 +740,7 @@ final class CrmLeadApplicationService
             abort_unless($abilities[$action] ?? false, 403, '当前线索状态或授权范围不允许该操作，请刷新后重试。');
             $before = $this->snapshot($lead);
             $reason = trim((string) ($data['reason'] ?? ''));
+            $reassign = $action === 'assign' && $lead->status === 'pending_acceptance';
             if (in_array($action, ['transfer', 'return', 'recycle', 'invalidate'], true)) {
                 abort_if($reason === '', 422, '请选择操作原因。');
                 abort_if($reason === '其他' && trim((string) ($data['note'] ?? '')) === '', 422, '选择其他原因时请补充说明。');
@@ -598,6 +752,7 @@ final class CrmLeadApplicationService
                     $this->assignments->assert($actor, $action, $lead->department_legacy_id, $lead->source_channel);
                     $this->assignments->assert($actor, $action, $this->staff->departmentOf($to), $lead->source_channel, $to);
                     abort_if($to === (int) $lead->owner_legacy_id, 422, '新负责人不能与当前负责人相同。');
+                    abort_if($reassign && $to === (int) $lead->pending_user_legacy_id, 422, '该销售已在等待接收，请选择其他销售。');
                     if ($action === 'transfer' && !empty($data['transfer_customer'])) {
                         abort_unless($lead->customer_id, 422, '当前线索尚未关联客户。');
                         $this->customerApp->transfer($lead->customer_id, $to, $reason, (int) ($data['customer_version'] ?? 0), $actor);
@@ -607,8 +762,11 @@ final class CrmLeadApplicationService
                         $lead->nine_step_stage = null;
                         $lead->win_probability = null;
                     }
-                    $lead->previous_owner_legacy_id = $lead->owner_legacy_id;
-                    $lead->previous_owner_name = $lead->owner_name;
+                    // 改派时待接收人尚未成为负责人，保留原转交人，并通过分配快照记录每次改派。
+                    if (!$reassign) {
+                        $lead->previous_owner_legacy_id = $lead->owner_legacy_id;
+                        $lead->previous_owner_name = $lead->owner_name;
+                    }
                     $lead->owner_legacy_id = null;
                     $lead->owner_name = null;
                     $lead->pending_user_legacy_id = $to;
@@ -689,6 +847,9 @@ final class CrmLeadApplicationService
             $lead->version++;
             $lead->save();
             $labels = ['assign' => '分配线索', 'transfer' => '转交线索，待新负责人接收', 'accept' => '接收线索', 'return' => '退回待分配', 'recycle' => $recycleSummary ?? '人工回收到公海', 'claim' => '领取公海线索', 'pool' => '人工调整客户池', 'invalidate' => '标记线索无效'];
+            if ($reassign) {
+                $labels['assign'] = '线索由'.($before['pending_user_name'] ?: '原销售').'改派给'.$lead->pending_user_name.'，待接收';
+            }
             $this->log($lead, $action, $labels[$action], $before, $this->snapshot($lead), trim($reason.' '.($data['note'] ?? '')) ?: null, $actor);
             if (in_array($action, ['assign', 'transfer'], true)) {
                 $this->notifications->notifyAssigned($lead, $action, $actor);
@@ -763,6 +924,13 @@ final class CrmLeadApplicationService
         }
     }
 
+    private function customerAddressDetail(CrmLead $lead): string
+    {
+        // 地址表的街道列不允许 NULL。仅未拆分地区的历史地址保留原文，否则地区服务还会再拼一次省市区。
+        $hasRegion = $lead->region_id || trim(implode('', [$lead->province, $lead->city, $lead->district])) !== '';
+        return blank($lead->detail_address) && !$hasRegion ? (string) $lead->full_address : (string) $lead->detail_address;
+    }
+
     /** 调用方已锁定线索、客户及平台规则并确认独占；不走全量子表同步，保留其余联系人和地址。 */
     private function syncExclusiveCustomer(CrmLead $lead, SalesCustomer $customer, object $actor, ?string $country): void
     {
@@ -789,11 +957,9 @@ final class CrmLeadApplicationService
         $hasAddress = $lead->region_id || trim(implode('', [$lead->province, $lead->city, $lead->district, $lead->detail_address, $lead->full_address])) !== '';
         if ($hasAddress) {
             $address ??= $customer->addresses()->make(['is_default' => true, 'status' => 'enabled']);
-            // 只有未拆分地区的存量整段地址才回退为详情，地区本身不能重复写进街道地址。
-            $hasRegion = $lead->region_id || trim(implode('', [$lead->province, $lead->city, $lead->district])) !== '';
             $address->fill([
                 'region_id' => $lead->region_id, 'province' => $lead->province, 'city' => $lead->city, 'district' => $lead->district,
-                'detail_address' => (string) ($lead->detail_address ?: ($hasRegion ? '' : $lead->full_address)),
+                'detail_address' => $this->customerAddressDetail($lead),
                 'full_address' => $lead->full_address ?: trim(implode('', [$lead->province, $lead->city, $lead->district, $lead->detail_address])),
                 'receiver_name' => $contactName, 'receiver_phone' => $lead->mobile,
             ]);
@@ -899,7 +1065,7 @@ final class CrmLeadApplicationService
                 'wechat' => $lead->wechat, 'email' => $lead->email, 'position' => $lead->contact_role, 'is_default' => true, 'status' => 'enabled'];
             abort_if(mb_strlen($contact['contact_name']) > 80, 422, '请填写不超过80字的实际联系人姓名。');
             $address = $lead->full_address || $lead->detail_address ? [['full_address' => $lead->full_address ?: trim(implode('', [$lead->province, $lead->city, $lead->district, $lead->detail_address])),
-                'province' => $lead->province, 'city' => $lead->city, 'district' => $lead->district, 'detail_address' => $lead->detail_address ?: $lead->full_address,
+                'province' => $lead->province, 'city' => $lead->city, 'district' => $lead->district, 'detail_address' => $this->customerAddressDetail($lead),
                 'region_id' => $lead->region_id, 'receiver_name' => $contact['contact_name'], 'receiver_phone' => $lead->mobile, 'is_default' => true, 'status' => 'enabled']] : [];
             $customer = $this->customerApp->create($lead->only(['customer_name', 'customer_kind', 'credit_code', 'region_id', 'customer_grade', 'industry', 'purchasing_power']) + [
                 'business_lines' => $lead->customer_business_lines,

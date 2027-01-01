@@ -65,6 +65,10 @@ export const getApprovalRegistryCandidate = (table) =>
   api.get("/v1/erp/approvals/registry/candidate", { params: { table } });
 export const registerApprovalBusinessObject = (data) =>
   api.post("/v1/erp/approvals/registry/business-objects", data);
+export const getRegisteredApprovalBusinessObject = (code) =>
+  api.get(`/v1/erp/approvals/registry/business-objects/${encodeURIComponent(code)}`);
+export const updateRegisteredApprovalBusinessObject = (code, data) =>
+  api.put(`/v1/erp/approvals/registry/business-objects/${encodeURIComponent(code)}`, data);
 export const getApprovalFlow = (id) => api.get(`/v1/erp/approvals/flows/${id}`);
 export const createApprovalFlow = (data) =>
   api.post("/v1/erp/approvals/flows", data);

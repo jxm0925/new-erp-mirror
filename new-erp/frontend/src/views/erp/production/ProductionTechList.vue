@@ -75,7 +75,7 @@
           stripe
           @row-click="open"
         >
-          <el-table-column label="工单编号 / 产品信息" min-width="190">
+          <el-table-column label="工单编号 / 产品信息" min-width="180">
             <template slot-scope="s">
               <div class="mono-code">{{ s.row.work_order_no }}</div>
               <div class="prod-name">
@@ -85,14 +85,14 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="销售订单 / 客户" min-width="140">
+          <el-table-column label="销售订单 / 客户" min-width="134">
             <template slot-scope="s">
               <div class="mono-sub">{{ s.row.sales_order_no || '-' }}</div>
               <div class="customer-text">{{ s.row.customer_name || '-' }}</div>
             </template>
           </el-table-column>
 
-          <el-table-column label="客户定制需求" min-width="190">
+          <el-table-column label="客户定制需求" min-width="168">
             <template slot-scope="s">
               <div class="custom-desc" :title="s.row.custom_description || '未填写定制需求描述'">
                 {{ s.row.custom_description || '未填写定制需求描述' }}
@@ -100,7 +100,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="技术资料进度" min-width="140">
+          <el-table-column label="技术资料进度" min-width="130">
             <template slot-scope="s">
               <div :class="['progress-item', s.row.drawing_count ? 'text-success' : 'text-muted']">
                 <i :class="s.row.drawing_count ? 'el-icon-document-checked' : 'el-icon-document-remove'" />
@@ -113,19 +113,19 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="工艺状态" width="112">
+          <el-table-column label="工艺状态" width="104">
             <template slot-scope="s">
               <el-tag size="mini" :type="s.row.status === 'pending' ? 'warning' : 'success'" effect="plain">
                 {{ s.row.status === 'pending' ? '待工艺确认' : '已下发车间' }}
               </el-tag>
-              <el-tag v-if="s.row.is_urgent || s.row.priority === 4" size="mini" :type="s.row.priority === 4 ? 'info' : 'danger'" effect="dark" class="urgent-tag">
-                {{ s.row.priority_label || '加急' }}
+              <el-tag v-if="showProductionPriority(s.row)" size="mini" :type="priorityTagType(s.row.priority || 2)" effect="dark" class="urgent-tag">
+                {{ priorityText(s.row) }}
               </el-tag>
               <div v-if="s.row.status === 'released'" class="sub-label">工单{{ s.row.work_order_status_label }}</div>
             </template>
           </el-table-column>
 
-          <el-table-column label="要求交期" width="100">
+          <el-table-column label="要求交期" width="80">
             <template slot-scope="s">
               <span class="date-text">{{ shortDate(s.row.required_date) }}</span>
             </template>
@@ -154,10 +154,11 @@
           <div class="m-head">
             <span class="mono-code">{{ row.work_order_no }}</span>
             <div class="m-tags">
+              <span v-if="row.status === 'released'">工单{{ row.work_order_status_label }}</span>
               <el-tag size="mini" :type="row.status === 'pending' ? 'warning' : 'success'" effect="plain">
                 {{ row.status === 'pending' ? '待工艺确认' : '已下发车间' }}
               </el-tag>
-              <el-tag v-if="row.is_urgent || row.priority === 4" size="mini" :type="row.priority === 4 ? 'info' : 'danger'" effect="dark">{{ row.priority_label || '加急' }}</el-tag>
+              <el-tag v-if="showProductionPriority(row)" size="mini" :type="priorityTagType(row.priority || 2)" effect="dark">{{ priorityText(row) }}</el-tag>
             </div>
           </div>
           <div class="prod-name">{{ productName(row) }} <b>× {{ qty(row.planned_qty) }} {{ row.unit_name || '台' }}</b></div>
@@ -169,18 +170,23 @@
               <span :class="row.drawing_count ? 'text-success' : 'text-muted'">{{ row.drawing_count ? '图纸 ' + row.drawing_count : '未传图' }}</span> ·
               <span :class="row.bom_confirmed ? 'text-success' : 'text-warning'">{{ row.bom_confirmed ? 'BOM已确认' : 'BOM待确认' }}</span>
             </span>
+            <el-button type="text" size="mini" icon="el-icon-edit" class="action-btn-primary" @click.stop="open(row)">
+              {{ row.status === 'pending' ? '编制工艺' : '查看详情' }}
+            </el-button>
           </div>
         </div>
       </div>
 
       <!-- 分页栏 -->
       <div class="pagination-bar">
-        <span class="total-text">共 {{ total }} 条记录</span>
         <el-pagination
           background
-          layout="total, prev, pager, next, jumper"
+          layout="total, sizes, prev, pager, next, jumper"
+          :pager-count="5"
           :current-page="page"
-          :page-size="10"
+          :page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          @size-change="size => { pageSize = size; search() }"
           :total="total"
           @current-change="v => { page = v; load() }"
         />
@@ -191,6 +197,7 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { onSystemNotification } from '@/utils/notificationBus'
@@ -200,7 +207,7 @@ import { qty, shortDate, errorText } from './mfg-helpers'
 
 
 export default {
-  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+  mixins: [salesRulesMixin, cachedPageRoute, createTabRefreshMixin(function () {
     if (!this.loading) this.loadWorkOrders()
     const requests = this.$refs.drawingRequests?.getCurrent()
     // query 会把图纸需求重置到首页，初始化还在读取元数据时由子组件自己加载。
@@ -215,6 +222,7 @@ export default {
     rows: [],
     total: 0,
     page: 1,
+    pageSize: 10,
     summary: null,
     filters: { status: 'pending', keyword: '' },
     tabs: [
@@ -265,6 +273,8 @@ export default {
         this.mode = 'workorders'
         this.filters.status = this.tabs.some(tab => tab.value === status) ? status : 'pending'
         this.filters.keyword = typeof keyword === 'string' ? keyword : ''
+        const size = Number(route.query.per_page)
+        this.pageSize = [10, 20, 50, 100].includes(size) ? size : 10
         this.page = Number.isSafeInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1
       }
       this.loadWorkOrders()
@@ -285,13 +295,13 @@ export default {
       try {
         const params = {
           page: this.page,
-          per_page: 10,
+          per_page: this.pageSize,
           status: this.filters.status || undefined,
           keyword: this.filters.keyword || undefined
         }
         const { data } = await listProductionTech(params)
         if (sequence !== this.sequence) return
-        const lastPage = Math.max(1, Math.ceil((data.total || 0) / 10))
+        const lastPage = Math.max(1, Math.ceil((data.total || 0) / this.pageSize))
         if (this.page > lastPage) { this.page = lastPage; await this.loadWorkOrders(options); return }
         this.rows = data.data || []
         this.total = data.total || 0
@@ -327,7 +337,7 @@ export default {
     open(row) {
       this.$router.push({
         path: `/production/tech/${row.work_order_id}`,
-        query: { from: 'tech-list', mode: this.mode, status: this.filters.status, keyword: this.filters.keyword, page: String(this.page) }
+        query: { from: 'tech-list', mode: this.mode, status: this.filters.status, keyword: this.filters.keyword, page: String(this.page), per_page: String(this.pageSize) }
       })
     },
     productName(row) {
@@ -608,16 +618,12 @@ export default {
 /* 分页器 */
 .pagination-bar {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   padding: 14px 18px;
   border-top: 1px solid #edf1f5;
   flex-wrap: wrap;
   gap: 10px;
-}
-.total-text {
-  font-size: 13px;
-  color: #64748b;
 }
 .pagination-bar ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active {
   background-color: #008b4b !important;
@@ -656,7 +662,12 @@ export default {
 }
 .m-tags {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
+}
+.m-row .custom-desc {
+  display: block;
 }
 .m-foot {
   color: #64748b;
@@ -665,9 +676,12 @@ export default {
   margin-top: 2px;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 1279px) {
   .desktop-only { display: none; }
   .mobile-only { display: block; }
+}
+
+@media (max-width: 767px) {
   .search-input { width: 100%; }
 }
 </style>

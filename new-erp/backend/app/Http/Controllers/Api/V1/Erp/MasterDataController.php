@@ -10,10 +10,12 @@ use App\Services\Erp\MasterDataApplicationService;
 use App\Services\Erp\MasterDataAccessService;
 use App\Services\Erp\MasterDataSummaryService;
 use App\Services\Erp\ItemManagementScopeService;
+use App\Services\Erp\ItemDimensionRules;
 use App\Services\Erp\ItemCategoryApplicationService;
 use App\Services\Erp\ProductMatrixApplicationService;
 use App\Services\Erp\ProductOrderConfigService;
 use App\Services\Erp\SkuAggregateApplicationService;
+use App\Services\Erp\SystemSettingService;
 use App\Services\Erp\ThirdPartyServiceConfigService;
 use App\Services\Erp\UploadStorage;
 use Illuminate\Database\Eloquent\Builder;
@@ -108,14 +110,21 @@ class MasterDataController extends Controller
         if ($request->route('entity') === 'locations' && $request->filled('area')) {
             $query->whereRaw('TRIM(area) = ?', [trim((string) $request->input('area'))]);
         }
-        if ($request->route('entity') === 'locations' && $request->filled('location_purpose')) {
-            $request->validate(['location_purpose' => 'in:general,finished,shipping_staging,repair']);
-            $query->where('location_purpose', $request->input('location_purpose'));
+        if ($model === Warehouse::class && $request->filled('warehouse_type')) {
+            $types = app(SystemSettingService::class)->warehouseTypes();
+            $data = $request->validate(['warehouse_type' => ['string', Rule::in(array_column($types, 'code'))]]);
+            $query->where('warehouse_type', $data['warehouse_type']);
         }
-        if ($request->route('entity') === 'locations' && $request->has('location_purposes')) {
-            $data = $request->validate(['location_purposes' => 'required|array|min:1|max:4',
-                'location_purposes.*' => 'required|in:general,finished,shipping_staging,repair|distinct']);
-            $query->whereIn('location_purpose', $data['location_purposes']);
+        if ($model === Location::class && ($request->filled('location_purpose') || $request->has('location_purposes'))) {
+            // 档案查询可追溯已停用用途。新建和变更则由应用服务在写入事务内复核启用状态。
+            $purposes = Rule::in(array_column(app(SystemSettingService::class)->locationPurposes(), 'code'));
+            $data = $request->validate([
+                'location_purpose' => ['nullable', 'string', $purposes],
+                'location_purposes' => 'sometimes|required|array|min:1',
+                'location_purposes.*' => ['required', 'string', 'distinct', $purposes],
+            ]);
+            if (isset($data['location_purpose'])) $query->where('location_purpose', $data['location_purpose']);
+            if (isset($data['location_purposes'])) $query->whereIn('location_purpose', $data['location_purposes']);
         }
         if (in_array($request->route('entity'), ['warehouses', 'locations'], true) && $request->has('statuses')) {
             $data = $request->validate(['statuses' => 'required|array|min:1|max:2', 'statuses.*' => 'required|in:active,enabled|distinct']);
@@ -253,6 +262,9 @@ class MasterDataController extends Controller
         // 稳定的次级排序保证更新时间相同的记录不会跨页重复或遗漏。
         $perPage = isset($selected) ? count($selected['ids']) : min(100, max(5, (int) $request->input('per_page', 10)));
         $data = $query->latest('updated_at')->orderByDesc('id')->paginate($perPage);
+        // 采购、销售等选择器可读档案，但未必能读整组库存字典。只随当前页下发对应的显示名称。
+        $this->exposeInventoryLabels($model, $data);
+        if ($model === Unit::class) app(MasterDataApplicationService::class)->exposeCuttingLocks($data->getCollection());
         if ($model === Product::class) {
             $products = $data->getCollection();
             $modes = app(ProductOrderConfigService::class)->resolveForProducts($products->modelKeys());
@@ -271,6 +283,15 @@ class MasterDataController extends Controller
             ...($warehouseStats === null ? [] : ['warehouse_stats' => $warehouseStats])]);
     }
 
+    private function exposeInventoryLabels(string $model, iterable $records): void
+    {
+        if ($model !== Warehouse::class && $model !== Location::class) return;
+        $settings = app(SystemSettingService::class);
+        $field = $model === Warehouse::class ? 'warehouse_type' : 'location_purpose';
+        $labels = array_column($model === Warehouse::class ? $settings->warehouseTypes() : $settings->locationPurposes(), 'label', 'code');
+        foreach ($records as $row) $row->setAttribute($field.'_label', $labels[$row->{$field}] ?? $row->{$field});
+    }
+
     public function show(Request $request, int $id)
     {
         [$model, , , $relations] = $this->config($request);
@@ -282,7 +303,9 @@ class MasterDataController extends Controller
         if ($warehouseSummary) $query->withCount('locations')->addSelect(['area_count' => Location::query()
             ->selectRaw("COUNT(DISTINCT NULLIF(TRIM(area), ''))")->whereColumn('warehouse_id', 'erp_warehouses.id')]);
         $record = $query->findOrFail($id);
+        if ($record instanceof Unit) app(MasterDataApplicationService::class)->exposeCuttingLocks([$record]);
         $this->assertManagementContext($request, $record);
+        $this->exposeInventoryLabels($model, [$record]);
         if ($record instanceof Item) {
             $record->setAttribute('base_unit_locked', $this->itemBaseUnitLocked((int) $record->id));
             $record->load('activeMaterialPolicy');
@@ -305,6 +328,7 @@ class MasterDataController extends Controller
             $config = app(ProductOrderConfigService::class)->resolveForProducts([$record->product_id])[$record->product_id];
             $record->setAttribute('product_electric_mode', $config['electric_mode']);
             $record->setAttribute('product_need_pump_mode', $config['need_pump_mode']);
+            $record->setAttribute('product_custom_options', $config['custom_options']);
         }
         return response()->json($record);
     }
@@ -314,7 +338,7 @@ class MasterDataController extends Controller
         if ($request->route('entity') === 'skus') return $this->storeIntegratedSku($request);
         app(MasterDataAccessService::class)->authorize($request, (string) $request->route('entity'), 'create');
         [$model] = $this->config($request);
-        $data = $request->validate($this->rules($request));
+        $data = $request->validate($this->rules($request), [], $this->cuttingLabels());
         $this->protectHiddenCosts($request, $data);
         if ($request->route('entity') === 'units' && empty($data['allow_decimal'])) $data['decimal_places'] = 0;
         if ($request->route('entity') === 'units') $data += ['is_legacy' => false, 'standard_unit_id' => null];
@@ -351,7 +375,7 @@ class MasterDataController extends Controller
         [$model, $code] = $this->config($request);
         $record = $model::findOrFail($id);
         $this->assertManagementContext($request, $record);
-        $data = $request->validate($this->rules($request, $id));
+        $data = $request->validate($this->rules($request, $id), [], $this->cuttingLabels());
         $this->protectHiddenCosts($request, $data);
         if ($request->route('entity') === 'units' && empty($data['allow_decimal'])) $data['decimal_places'] = 0;
         if ($request->route('entity') === 'categories') $data['category_type'] = 'product';
@@ -576,18 +600,7 @@ class MasterDataController extends Controller
 
     private function itemBaseUnitLocked(int $itemId): bool
     {
-        foreach ([
-            ['erp_inventory_balances', 'item_id'],
-            ['erp_inventory_location_balances', 'item_id'],
-            ['erp_inventory_transaction_items', 'item_id'],
-            ['erp_bom_items', 'component_item_id'],
-            ['erp_purchase_order_items', 'item_id'],
-            ['erp_purchase_receipt_items', 'item_id'],
-            ['erp_sales_order_lines', 'item_id'],
-        ] as [$table, $column]) {
-            if (DB::table($table)->where($column, $itemId)->exists()) return true;
-        }
-        return false;
+        return app(MasterDataApplicationService::class)->itemBaseUnitLocked($itemId);
     }
 
     private function skuSalesUnitLocked(int $skuId): bool
@@ -666,6 +679,14 @@ class MasterDataController extends Controller
         return $config;
     }
 
+    private function cuttingLabels(): array
+    {
+        return ItemDimensionRules::labels() + [
+            'cutting_measure_role' => '下料物理角色', 'cutting_metric_factor' => '折合基准因子',
+            'custom_options' => '通用下单选配属性',
+        ];
+    }
+
     private function rules(Request $request, ?int $id = null): array
     {
         $entity = $request->route('entity');
@@ -693,6 +714,7 @@ class MasterDataController extends Controller
                 'cutting_mode' => 'nullable|in:none,sheet,length',
                 'material_management_mode' => 'nullable|in:quantity,physical',
                 'standard_stock_length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
+                ...ItemDimensionRules::inputFields(),
                 'is_length_cut_material' => 'boolean',
                 'unit_id' => 'required|exists:erp_units,id', 'brand' => 'nullable|string|max:100', 'model' => 'nullable|string|max:100',
                 'is_purchase_item' => 'boolean', 'is_stock_item' => 'boolean', 'is_production_item' => 'boolean',
@@ -719,6 +741,8 @@ class MasterDataController extends Controller
             ],
             'units' => [
                 'unit_code' => $unique('erp_units', 'unit_code'), 'unit_name' => 'required|string|max:80',
+                'cutting_measure_role' => ['sometimes', 'required', Rule::in(Unit::CUTTING_ROLES)],
+                'cutting_metric_factor' => 'nullable|numeric',
                 'symbol' => 'nullable|string|max:20', 'unit_type' => 'required|string|max:40',
                 'allow_decimal' => 'required|boolean', 'decimal_places' => 'required|integer|min:0|max:6',
                 'sort_order' => 'nullable|integer|min:0|max:999999',
@@ -762,7 +786,7 @@ class MasterDataController extends Controller
             ],
             'locations' => [
                 'location_code' => $unique('erp_locations', 'location_code'), 'location_name' => 'required|string|max:120',
-                'location_purpose' => 'sometimes|required|in:general,finished,shipping_staging,repair',
+                'location_purpose' => 'sometimes|required|string|max:30',
                 'warehouse_id' => 'required|exists:erp_warehouses,id', 'parent_id' => 'nullable|exists:erp_locations,id',
                 'area' => 'nullable|string|max:60', 'aisle' => 'nullable|string|max:60', 'rack' => 'nullable|string|max:60',
                 'level' => 'nullable|string|max:60', 'standard_capacity' => 'nullable|numeric|min:0',
@@ -787,7 +811,7 @@ class MasterDataController extends Controller
     private function enforceUnitBaseRule(Request $request, array $data, ?int $id = null): void
     {
         if ($request->route('entity') !== 'units' || empty($data['is_base'])) return;
-        $exists = Unit::where('unit_type', $data['unit_type'])->when($id, fn ($q) => $q->whereKeyNot($id))->exists();
+        $exists = Unit::where('unit_type', $data['unit_type'])->where('is_base', true)->when($id, fn ($q) => $q->whereKeyNot($id))->exists();
         abort_if($exists, 422, '同一单位类型只能有一个基本单位');
     }
 

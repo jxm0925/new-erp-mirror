@@ -2,16 +2,16 @@
 
 namespace App\Services\Erp\Manufacturing;
 
-use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\Bom;
 use App\Models\Erp\Item;
+use App\Models\Erp\ItemCategory;
 use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\ProductionRouting;
 use App\Services\Erp\BomMatcher;
+use App\Services\Erp\BomOperationStandardService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\ProductionMasterDataService;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -47,25 +47,27 @@ final class WorkOrderPlanBuilder
         }
         // 未指定路线时优先用 BOM 选用的路线（仍须有效且适用于本物料），否则按原默认路线规则匹配。
         $bomId = ! empty($bom['standalone_custom']) && ($bom['id'] ?? null) === null ? null : (isset($bom['id']) ? (int) $bom['id'] : $bomId);
+        $routingPlan = $bom['routing_plan'] ?? [];
         if (! $routingId && $bomId) {
-            $bomRouting = (int) (Bom::query()->whereKey($bomId)->value('routing_id') ?? 0);
+            // 新快照保留求值时选定的版本。老快照没有 routing_plan 才回读 BOM。
+            $bomRouting = (int) (array_key_exists('routing_id', $routingPlan)
+                ? $routingPlan['routing_id'] : Bom::query()->whereKey($bomId)->value('routing_id'));
             if ($bomRouting && ProductionRouting::query()->where('status', 'active')->applicableToItem((int) $item->id)
                 ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production')->orWhereNull('execution_context'))
                 ->whereKey($bomRouting)->exists()) $routingId = $bomRouting;
         }
         $routing = $routingSnapshot ?? $this->routing($item, $productId, $skuId, $routingId, $blocks, $allowAnyActiveRouting, $lockRouting);
+        if ($routing) $routing = $this->applyRoutingPlan($routing, $routingPlan, $blocks);
         // 仅自动重试传入已核验有效的原路线；补上新 BOM 时须计算其标准，不能沿用无 BOM 时的计酬。
         if ($routing && ($routingSnapshot === null || (int) ($routing['standards_bom_id'] ?? 0) !== (int) $bomId))
-            $routing = $this->applyBomStandards($routing, $bomId, $item, $productId, is_array($bom) ? ($bom['custom_operation_standards'] ?? null) : null);
+            $routing = $this->applyBomStandards($routing, $bomId, $item, $productId, $bom ?? []);
         $operations = $routing ? $routing['operations'] : [];
-        $production = array_values(array_filter($operations, fn ($op) => $op['execution_context'] === 'production'));
-        if ($routing && ! $production) $blocks[] = '工艺路线里没有车间工序，请在路线里补上生产工序';
         // 销售确认调整后会重新分配用料。路线等阻断须保留，已移除物料的工序阻断不能带入新计划。
         $nonMaterialBlocks = array_values($blocks);
-        $materials = $bom && ($bom['phantom_expansion_complete'] ?? null) !== false ? $this->materials($bom['items'], $operations, $qty, $blocks) : [];
+        $materials = $bom && ($bom['phantom_expansion_complete'] ?? null) !== false ? $this->materials($bom['items'], $routing, $qty, $blocks) : [];
 
         return ['bom' => $bom, 'routing' => $routing, 'operations' => $operations, 'materials' => $materials,
-            'block_reasons' => array_values($blocks), 'non_material_block_reasons' => $nonMaterialBlocks,
+            'block_reasons' => array_values(array_unique($blocks)), 'non_material_block_reasons' => $nonMaterialBlocks,
             'bom_selection_error' => $blocks['bom_selection'] ?? null];
     }
 
@@ -78,7 +80,7 @@ final class WorkOrderPlanBuilder
     {
         $plan['bom'] = $bom;
         $plan['block_reasons'] = $plan['non_material_block_reasons'];
-        $plan['materials'] = $this->materials($bom['items'], $plan['operations'], $qty, $plan['block_reasons']);
+        $plan['materials'] = $this->materials($bom['items'], $plan['routing'], $qty, $plan['block_reasons']);
         $plan['block_reasons'] = array_values(array_unique($plan['block_reasons']));
         return $plan;
     }
@@ -220,16 +222,19 @@ final class WorkOrderPlanBuilder
      * 把 BOM 上这条路线每道节点的工时与解析后的比例写入路线快照：工单工序、包装作业都从同一快照取值，口径一致。
      * 工时未设保持 NULL（不按 0 计）；比例来源 bom/zero/category/default/missing 一并记录，模板后改不追溯。
      */
-    private function applyBomStandards(array $routing, ?int $bomId, Item $item, ?int $productId, ?array $overrides = null): array
+    private function applyBomStandards(array $routing, ?int $bomId, Item $item, ?int $productId, array $bom): array
     {
-        $standards = app(\App\Services\Erp\BomOperationStandardService::class)
-            ->resolveForPlan($bomId, (int) $routing['routing_id'], (int) $item->id, $productId, $overrides);
+        $service = app(BomOperationStandardService::class);
+        $overrides = $service->mergeOverrides($bom['routing_plan']['operation_standards'] ?? [], $bom['custom_operation_standards'] ?? []);
+        $standards = $service->resolveForPlan($bomId, (int) $routing['routing_id'], (int) $item->id, $productId, $overrides);
         $routing['operations'] = array_map(function (array $op) use ($standards): array {
             $row = $standards[(int) $op['routing_operation_id']] ?? null;
             return array_merge($op, [
                 'setup_standard_minutes' => $row['setup_minutes'] ?? null,
                 'unit_standard_minutes' => $row['unit_minutes'] ?? null,
                 'performance_rate' => $row['performance_rate'] ?? null,
+                'pricing_mode' => $row['pricing_mode'] ?? 'sales_ratio',
+                'fixed_unit_price' => $row['fixed_unit_price'] ?? null,
                 'performance_source' => $row['performance_source'] ?? 'missing',
                 'performance_template' => $row['performance_template'] ?? null,
             ]);
@@ -258,8 +263,46 @@ final class WorkOrderPlanBuilder
         }
         $snapshot = $this->masterData->snapshot($routing, (int) $item->id);
         $snapshot['is_default'] = (bool) $routing->is_default;
-        $snapshot['operations'] = array_map(fn ($op) => $op + ['key' => 'r'.$op['routing_operation_id']], $snapshot['operations']);
         return $snapshot;
+    }
+
+    /** 试算、销售确认、正式工单共用同一份裁剪结果。跳过的节点仅作追溯，不能进入执行工序和齐套。 */
+    public function applyRoutingPlan(array $routing, array $plan, array &$blocks): array
+    {
+        $included = array_fill_keys($plan['included_operation_ids'] ?? [], true);
+        $excluded = array_fill_keys($plan['excluded_operation_ids'] ?? [], true);
+        $referenced = $included + $excluded + ($plan['operation_standards'] ?? []);
+        $operations = $routing['operations'];
+        // 自动重试可能是在原先无 BOM 的工单上补选 BOM，须能重新启用当时默认跳过的节点。
+        if (! empty($routing['skipped_operations'])) {
+            $operations = collect([...$operations, ...$routing['skipped_operations']])->sortBy('sequence')->values()->all();
+        }
+        $active = $skipped = [];
+        $productionCount = 0;
+        foreach ($operations as $op) {
+            $id = (int) $op['routing_operation_id'];
+            $op['key'] ??= 'r'.$id;
+            $op['execution_context'] ??= 'production';
+            if ($op['execution_context'] === 'production') {
+                unset($referenced[$id]);
+                $enabled = isset($included[$id]) || (! isset($excluded[$id]) && ($op['parameters']['default_enabled'] ?? true) !== false);
+                if (! $enabled && ($op['output_mode'] ?? 'flow_only') !== 'flow_only') {
+                    $blocks[] = '入库工序不能跳过，请检查工艺路线和 BOM 条件规则。';
+                } elseif (! $enabled) {
+                    $skipped[] = $op;
+                    continue;
+                }
+                $productionCount++;
+            }
+            $active[] = $op;
+        }
+        if ($referenced) $blocks[] = 'BOM 条件规则指定的工序不属于当前车间路线，请重新核对工艺路线和条件规则。';
+        if (! $productionCount) $blocks[] = '条件规则裁剪后工艺路线没有剩余车间生产工序，请检查 BOM 条件规则或工艺路线';
+        $routing['operations'] = $active;
+        $routing['skipped_operations'] = $skipped;
+        $routing['operation_count'] = count($active);
+        $routing['production_operation_count'] = $productionCount;
+        return $routing;
     }
 
     /** 正式需求和技术缺料提醒共用同一数量口径，固定用量只按整张工单加一次。 */
@@ -268,64 +311,89 @@ final class WorkOrderPlanBuilder
         return BomExplosionEngine::requiredQuantity($line, $qty);
     }
 
-    /** BOM 决定总量，路线的供料规则决定分到哪道工序；没有规则的料默认给第一道车间工序。 */
-    private function materials(array $bomItems, array $operations, float $qty, array &$blocks = []): array
+    /** 只用实际车间工序分料。跨工序单料比例须整体生效，丢掉任意一段都会少领料。 */
+    public function materials(array $bomItems, ?array $routing, float $qty, array &$blocks): array
     {
-        $production = array_values(array_filter($operations, fn ($op) => $op['execution_context'] === 'production'));
-        $firstKey = $production[0]['key'] ?? null;
-        $rules = collect($operations)->flatMap(fn ($op) => collect($op['material_supply_rules'] ?? [])->map(fn ($rule) => $rule + ['host_key' => $op['key']]));
-        $byRouting = collect($operations)->keyBy('routing_operation_id');
-        $items = Item::query()->with('unit')->whereIn('id', array_column($bomItems, 'component_item_id'))->get()->keyBy('id');
+        $production = collect($routing['operations'] ?? [])->where('execution_context', 'production');
+        $byRouting = $production->keyBy('routing_operation_id');
+        $byOperation = $production->groupBy('operation_id');
+        $default = $production->first(fn ($op) => ! empty($op['parameters']['is_default_material_operation']));
+        $rules = $production->concat($routing['skipped_operations'] ?? [])->flatMap(fn ($op) => $op['material_supply_rules'] ?? [])
+            ->groupBy('component_item_id');
+        $categories = [];
+        foreach ($production as $op) {
+            foreach ($op['parameters']['category_supply_rules'] ?? [] as $rule) {
+                $categories[$rule['category_id']] = $rule + ['key' => $op['key']];
+            }
+        }
+        $parents = $categories ? ItemCategory::query()->where('category_type', 'item')->where('management_scope', 'factory')
+            ->pluck('parent_id', 'id')->all() : [];
+        $ids = array_merge(array_column($bomItems, 'component_item_id'), array_column(array_column($bomItems, 'original_component'), 'id'));
+        $items = Item::query()->with('unit')->whereIn('id', array_unique($ids))->get()->keyBy('id');
         $rows = [];
-        foreach ($bomItems as $line) {
+        foreach ($bomItems as $index => $line) {
             $componentId = (int) $line['component_item_id'];
+            $item = $items->get($componentId);
+            $name = $line['component_item_name'] ?? $item?->item_name ?? '#'.$componentId;
             $unitQty = (float) (data_get($line, 'cutting_quantity_snapshot.theoretical_qty') ?? $line['qty']);
             $loss = (float) ($line['loss_rate'] ?? 0);
             $fixed = (float) ($line['fixed_qty'] ?? 0);
             $total = self::requiredQuantity($line, $qty);
-            // 销售替换只改变此位置领用的物料，供料规则仍按该位置的标准物料匹配。
-            $componentRules = $rules->where('component_item_id', (int) ($line['original_component']['id'] ?? $componentId));
-            // 新增用料选“按路线默认”时会采用全部供料比例。若其中一部分落到发货节点，车间齐套将漏算这部分需求。
-            if (! empty($line['added']) && empty($line['target_routing_operation_id']) && empty($line['operation_id'])
-                && $componentRules->contains(fn ($rule) => ($byRouting->get($rule['target_routing_operation_id'])['execution_context'] ?? null) !== 'production')) {
-                throw new WorkOrderDomainException('operation_invalid', '新增物料 '.($line['component_item_name'] ?? '').' 的供料规则未指向有效车间工序，请指定用料工序。');
-            }
-            // 定制 BOM 行可直接指定用在哪道工序。
+            // 销售人工替代保留原位置的供料依据。条件替换已清除旧绑定，按新物料重新匹配。
+            $supplyId = (int) ($line['original_component']['id'] ?? $componentId);
+            $componentRules = $rules->get($supplyId, collect());
+            $categoryRule = $componentRules->isEmpty() && $categories
+                ? $this->nearestCategoryRule((int) $items->get($supplyId)?->category_id, $parents, $categories) : null;
             $lineTarget = (int) ($line['target_routing_operation_id'] ?? 0);
-            if ($lineTarget && (! $byRouting->has($lineTarget) || $byRouting->get($lineTarget)['execution_context'] !== 'production')) {
-                throw new WorkOrderDomainException('operation_invalid', '定制 BOM 的用料工序已不在当前车间路线中，请重新确认物料对应的工序。');
+            $operationId = (int) ($line['operation_id'] ?? 0);
+            $targets = [];
+            $source = null;
+            if ($lineTarget || $operationId) {
+                $op = $lineTarget ? $byRouting->get($lineTarget) : $byOperation->get($operationId)?->first();
+                if (! $op) {
+                    $blocks[] = ($lineTarget ? '定制 BOM' : 'BOM')." 物料 {$name} 指定的用料工序已被当前选配条件跳过或不在工艺路线中，请调整规则或物料工序绑定";
+                } else {
+                    $rule = $componentRules->firstWhere('target_routing_operation_id', $op['routing_operation_id']);
+                    // 临时 BOM 会把自动分料冻结成显式目标。目标相同时保留该工序的供料和免齐套设置。
+                    if (($categoryRule['key'] ?? null) === $op['key']) $rule = $categoryRule;
+                    $targets[] = ['key' => $op['key']] + ($rule ?? []);
+                    $source = $lineTarget ? 'custom_bom' : (($line['assignment_source'] ?? null) === 'rule_override' ? 'rule_override' : 'bom_line');
+                }
+            } elseif ($componentRules->isNotEmpty()) {
+                if ($componentRules->contains(fn ($rule) => ! $byRouting->has($rule['target_routing_operation_id']))) {
+                    $blocks[] = "物料 {$name} 的单料供料规则指向已跳过或无效的车间工序，请重新分配用量或指定用料工序。";
+                } elseif (abs((float) $componentRules->sum('required_qty_ratio') - 1) > 0.000001) {
+                    $blocks[] = "物料 {$name} 的工序用量占比合计必须等于 100%，请核对工艺路线。";
+                } else {
+                    $source = 'routing_item_rule';
+                    foreach ($componentRules as $rule) {
+                        $targets[] = ['key' => $byRouting->get($rule['target_routing_operation_id'])['key'],
+                            'ratio' => (float) $rule['required_qty_ratio']] + $rule;
+                    }
+                }
+            } elseif ($categoryRule) {
+                $targets[] = $categoryRule;
+                $source = 'routing_category_rule';
+            } elseif ($production->isNotEmpty()) {
+                $targets[] = ['key' => ($default ?? $production->first())['key']];
+                $source = $default ? 'routing_default_operation' : 'routing_first_operation';
             }
-            // 标准 BOM 行可按工序主档指定用料工序（共用路线时各规格用料不同也不用改路线），优先于路线供料规则。
-            $bomOperationId = (int) ($line['operation_id'] ?? 0);
-            $bomTarget = null;
-            if (! $lineTarget && $bomOperationId) {
-                $bomTarget = collect($production)->where('operation_id', $bomOperationId)->sortBy('sequence')->first();
-                if (! $bomTarget) $blocks[] = 'BOM 物料 '.($line['component_item_name'] ?? '').' 指定的用料工序不在工艺路线的车间工序中，请调整 BOM 或路线';
-            }
-            $bomRule = $bomTarget ? $componentRules->first(fn ($rule) => (int) $rule['target_routing_operation_id'] === (int) $bomTarget['routing_operation_id']) : null;
-            $lineRule = $lineTarget ? $componentRules->first(fn ($rule) => (int) $rule['target_routing_operation_id'] === $lineTarget) : null;
-            $targets = $lineTarget
-                ? [['key' => $byRouting->get($lineTarget)['key'], 'ratio' => 1.0, 'supply_mode' => $lineRule['supply_mode'] ?? null,
-                    'kitting' => (bool) ($lineRule['participates_in_kitting'] ?? true)]]
-                : ($bomTarget ? [['key' => $bomTarget['key'], 'ratio' => 1.0, 'supply_mode' => $bomRule['supply_mode'] ?? null,
-                    'kitting' => (bool) ($bomRule['participates_in_kitting'] ?? true)]]
-                : ($componentRules->isNotEmpty()
-                ? $componentRules->map(fn ($rule) => ['key' => $byRouting->get($rule['target_routing_operation_id'])['key'] ?? $rule['host_key'],
-                    'ratio' => (float) $rule['required_qty_ratio'], 'supply_mode' => $rule['supply_mode'] ?? null,
-                    'kitting' => (bool) ($rule['participates_in_kitting'] ?? true)])->values()->all()
-                : [['key' => $firstKey, 'ratio' => 1.0, 'supply_mode' => null, 'kitting' => true]]));
-            $item = $items->get($componentId);
+            // 保留未分配的需求以便调整和预览。阻断行不能再落到首道或任意其他工序。
+            if (! $targets) $targets[] = ['key' => null];
             foreach ($targets as $target) {
+                $ratio = $target['ratio'] ?? 1.0;
+                $mode = $target['supply_mode'] ?? null;
                 $rows[] = [
+                    'source_line_index' => $index, 'operation_assignment_source' => $source,
                     'operation_key' => $target['key'], 'bom_item_id' => $line['id'] ?? null,
                     'component_item_id' => $componentId,
                     'component_item_code' => $line['component_item_code'] ?? $item?->item_code,
                     'component_item_name' => $line['component_item_name'] ?? $item?->item_name,
                     'unit_name' => $line['component_snapshot']['unit_name'] ?? $item?->unit?->unit_name,
-                    'unit_qty' => $unitQty, 'loss_rate' => $loss, 'fixed_qty' => $fixed, 'qty_ratio' => $target['ratio'],
-                    'required_qty' => round($total * $target['ratio'], 4), 'issued_qty' => 0,
-                    'supply_mode' => $target['supply_mode'],
-                    'participates_in_kitting' => $target['kitting'] && ! in_array($target['supply_mode'], MaterialDeliveryService::NOT_DELIVERED, true),
+                    'unit_qty' => $unitQty, 'loss_rate' => $loss, 'fixed_qty' => $fixed, 'qty_ratio' => $ratio,
+                    'required_qty' => round($total * $ratio, 4), 'issued_qty' => 0,
+                    'supply_mode' => $mode,
+                    'participates_in_kitting' => ($target['participates_in_kitting'] ?? true) && ! in_array($mode, MaterialDeliveryService::NOT_DELIVERED, true),
                     'cutting_mode' => $item ? $item->cuttingMode() : null,
                     'position_path' => $line['position_path'] ?? $line['position_uid'] ?? null,
                     'remark' => ($line['phantom_item_name'] ?? null) ? trim('来自虚拟件 '.$line['phantom_item_name'].' '.($line['remark'] ?? '')) : ($line['remark'] ?? null),
@@ -333,5 +401,17 @@ final class WorkOrderPlanBuilder
             }
         }
         return $rows;
+    }
+
+    private function nearestCategoryRule(int $categoryId, array $parents, array $rules): ?array
+    {
+        // 从自身分类向上查，子类覆盖父类。防止历史分类环导致无法结束。
+        $seen = [];
+        while ($categoryId && ! isset($seen[$categoryId])) {
+            if (isset($rules[$categoryId])) return $rules[$categoryId];
+            $seen[$categoryId] = true;
+            $categoryId = (int) ($parents[$categoryId] ?? 0);
+        }
+        return null;
     }
 }

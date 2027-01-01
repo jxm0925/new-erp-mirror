@@ -1,10 +1,10 @@
 <template>
-  <el-dialog :visible.sync="visible" :title="dialogTitle" class="case-form-dialog" width="min(1100px, calc(100vw - 32px))" top="4vh" :close-on-click-modal="false" append-to-body>
+  <el-dialog :visible.sync="visible" :title="dialogTitle" class="case-form-dialog" width="min(1200px, calc(100vw - 48px))" top="4vh" :close-on-click-modal="false" append-to-body>
     <div v-if="errors.length" class="as-errors">
       <div class="as-errors-title">请修正以下问题后再保存：</div>
       <table><tr v-for="(e, i) in errors" :key="i"><td class="as-err-pos">{{ e.field }}</td><td>{{ e.msg }}</td></tr></table>
     </div>
-    <div class="as-grid">
+    <div :key="formKey" class="as-grid">
       <div class="fi"><label>售后单号</label><span class="inp v mono">{{ editing ? editing.case_no : reservationNumber || '…' }}</span><small v-if="!editing">保存时正式占用</small></div>
       <div v-if="!order && !editing" class="fi"><label>原订单<b>*</b></label>
         <paged-record-select v-model="form.sales_order_id" :request="listAftersalesOrderSources" :selected-rows.sync="orderRows" :label="orderLabel" :columns="orderCols" title="选择原订单" placeholder="请选择已发货订单" :clearable="false" />
@@ -13,28 +13,39 @@
       <div class="fi"><label>负责人<b>*</b></label>
         <paged-record-select v-model="form.owner_legacy_id" :request="listUsers" :selected-rows.sync="ownerRows" :label="ownerLabel" :columns="ownerCols" :params="{ scope: 'sales', status: 'normal' }" title="选择负责人" placeholder="请选择负责人" />
       </div>
-      <div class="fi"><label>问题类型<b>*</b></label><el-select v-model="form.issue_type" size="small"><el-option v-for="t in issueTypes" :key="t.value" :label="t.label" :value="t.value" /></el-select><small>质量故障 / 运输破损 / 错发漏发 / 安装问题 / 使用咨询 / 其他</small></div>
-      <div class="fi"><label>保修判断<b>*</b></label><el-select v-model="form.warranty_status" size="small"><el-option label="保内" value="in_warranty" /><el-option label="保外" value="out_of_warranty" /><el-option label="待检测" value="pending_inspection" /></el-select><small>仅记录，本期不收费</small></div>
-      <div v-if="editing" class="fi">
-        <label>责任方</label>
-        <el-select v-model="form.responsibility" size="small" clearable>
-          <el-option label="工厂质量" value="factory_quality" />
-          <el-option label="物流公司" value="carrier" />
-          <el-option label="客户原因" value="customer" />
-          <el-option label="错发漏发" value="wrong_shipment" />
-          <el-option label="无责任" value="none" />
+      <div class="fi">
+        <label>问题类型<b>*</b></label>
+        <el-select v-model="form.issue_type" size="small" filterable>
+          <el-option v-for="t in issueTypeOptions" :key="t.code" :label="t.label" :value="t.code" :disabled="!t.enabled" />
         </el-select>
       </div>
-      <div class="fi"><label>客户反馈时间<b>*</b></label><el-date-picker v-model="form.reported_at" size="small" type="datetime" value-format="yyyy-MM-dd HH:mm" style="width:100%" /></div>
+      <div class="fi">
+        <label>保修判断<b>*</b></label>
+        <el-select v-model="form.warranty_status" size="small">
+          <el-option v-for="t in warrantyStatusOptions" :key="t.code" :label="t.label" :value="t.code" :disabled="!t.enabled" />
+        </el-select>
+        <small>仅记录，本期不收费</small>
+      </div>
+      <div class="fi">
+        <label>责任方</label>
+        <el-select v-model="form.responsibility" size="small" clearable placeholder="选填">
+          <el-option v-for="t in responsibilityOptions" :key="t.code" :label="t.label" :value="t.code" :disabled="!t.enabled" />
+        </el-select>
+      </div>
+      <div class="fi">
+        <label>客户反馈时间<b>*</b></label>
+        <el-date-picker v-model="form.reported_at" size="small" type="datetime" format="yyyy-MM-dd HH:mm"
+          value-format="yyyy-MM-dd HH:mm" placeholder="选择反馈时间" :picker-options="reportedAtPickerOptions" style="width:100%" />
+      </div>
       <div class="fi full"><label>问题描述<b>*</b></label><el-input v-model="form.description" type="textarea" :rows="3" maxlength="2000" show-word-limit /></div>
-      <div class="fi full"><label>图片 / 视频</label>
-        <el-upload v-if="canSave" action="" :disabled="saving" :show-file-list="false" :http-request="uploadFile" accept="image/*,video/*" multiple>
-          <el-button size="mini" icon="el-icon-upload" :loading="uploading > 0">上传</el-button>
+      <div class="fi full"><label>问题附件</label>
+        <el-upload v-if="canSave" action="" :disabled="saving || !attachmentAccept" :show-file-list="false" :http-request="uploadFile" :before-upload="checkAftersalesFile" :accept="attachmentAccept" multiple>
+          <el-button size="mini" icon="el-icon-upload" :disabled="saving || !attachmentAccept" :loading="uploading > 0">上传</el-button>
+          <small slot="tip" class="attachment-hint" :title="attachmentAccept">{{ attachmentHint }}</small>
         </el-upload>
-        <div class="media-row" style="margin-top:6px">
+        <div v-if="attachments.length" class="media-row" style="margin-top:6px">
           <div v-for="a in attachments" :key="a.id" class="media-item">
             <aftersales-attachment-media :attachment="a" />
-            <div class="media-name" :title="a.original_name">{{ a.original_name }}</div>
             <i v-if="canSave" class="el-icon-close media-del" @click="removeAttachment(a)" />
           </div>
         </div>
@@ -66,17 +77,29 @@
     </div>
     <div v-else class="as-sec">
       <div class="as-sec-h">涉及商品<span class="r"><small>从本订单已发货商品中选择；有序列号的逐台勾选</small></span></div>
-      <el-table :data="eligibleRows" border size="mini" v-loading="loadingEligible">
+      <el-table class="eligible-table" :data="eligibleRows" border size="mini" v-loading="loadingEligible">
         <el-table-column width="40"><template slot-scope="{ row }"><el-checkbox :value="row.checked" :disabled="!row.checked && row.available_qty <= 0" @change="v => toggleLine(row, v)" /></template></el-table-column>
-        <el-table-column prop="line_no" label="行号" width="55" />
-        <el-table-column label="商品 / SKU" min-width="160"><template slot-scope="{ row }">{{ row.product_name || row.item_name }}<span v-if="row.sku_name" class="muted"> / {{ row.sku_name }}</span></template></el-table-column>
-        <el-table-column label="已发货" width="70" align="right"><template slot-scope="{ row }">{{ row.shipped_qty }}</template></el-table-column>
-        <el-table-column label="已补发" width="70" align="right"><template slot-scope="{ row }">{{ row.reshipped_qty }}</template></el-table-column>
-        <el-table-column label="退货占用" width="80" align="right"><template slot-scope="{ row }">{{ row.returned_qty }}</template></el-table-column>
-        <el-table-column label="售后中" width="70" align="right"><template slot-scope="{ row }">{{ row.in_aftersales_qty }}</template></el-table-column>
-        <el-table-column label="已完成售后" width="94" align="right"><template slot-scope="{ row }">{{ row.completed_aftersales_qty }}</template></el-table-column>
-        <el-table-column label="可售后" width="70" align="right"><template slot-scope="{ row }"><b>{{ row.available_qty }}</b></template></el-table-column>
-        <el-table-column label="序列号" min-width="190"><template slot-scope="{ row }">
+        <el-table-column label="行号 / 商品规格" min-width="152">
+          <template slot-scope="{ row }">
+            <b>{{ row.line_no }} · {{ row.product_name || row.item_name }}</b>
+            <div v-if="row.sku_name" class="muted">{{ row.sku_name }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="发货情况" min-width="98" align="right">
+          <template slot-scope="{ row }">
+            <div>已发货 {{ row.shipped_qty }}</div>
+            <div>已补发 {{ row.reshipped_qty }}</div>
+            <div>退货占用 {{ row.returned_qty }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="售后情况" min-width="110" align="right">
+          <template slot-scope="{ row }">
+            <div>售后中 {{ row.in_aftersales_qty }}</div>
+            <div>已完成售后 {{ row.completed_aftersales_qty }}</div>
+            <b>可售后 {{ row.available_qty }}</b>
+          </template>
+        </el-table-column>
+        <el-table-column label="序列号" min-width="182"><template slot-scope="{ row }">
           <template v-if="row.serial_tracked">
             <div v-for="s in row.serials" :key="s.inventory_serial_id" class="ser-row">
               <el-checkbox v-model="s.checked" :disabled="!row.checked || (!s.checked && (s.unavailable || s.in_case || s.completed_case))">{{ s.serial_no }}</el-checkbox>
@@ -88,10 +111,13 @@
           <span v-else class="muted">不管理序列号</span>
         </template></el-table-column>
         <el-table-column label="本次数量" width="90" align="right"><template slot-scope="{ row }">
-          <el-input-number v-if="!row.serial_tracked" v-model="row.qty" size="mini" :min="0" :max="Math.max(row.available_qty, row.originalQty)" :disabled="!row.checked" :controls="false" style="width:70px" />
+          <!-- Element UI 2 只在挂载时设置内部输入框的 aria-disabled，切换勾选时同步重建。 -->
+          <el-input-number v-if="!row.serial_tracked" :key="`${row.sales_order_line_id}-${row.checked}`"
+            v-model="row.qty" size="mini" :min="0" :max="Math.max(row.available_qty, row.originalQty)"
+            :disabled="!row.checked" :controls="false" style="width:100%" />
           <span v-else>{{ selectedSerials(row).length }}</span>
         </template></el-table-column>
-        <el-table-column label="备注" width="160"><template slot-scope="{ row }">
+        <el-table-column label="备注" min-width="128"><template slot-scope="{ row }">
           <template v-if="editing && row.serial_tracked">
             <div v-for="s in selectedSerials(row)" :key="s.inventory_serial_id" class="serial-note">
               <small v-if="row.serials.length > 1" class="mono">{{ s.serial_no }}</small>
@@ -119,34 +145,35 @@
 <script>
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import AftersalesAttachmentMedia from './AftersalesAttachmentMedia.vue'
+import aftersalesRulesMixin, { aftersalesUploads } from '@/components/sales/aftersalesRulesMixin'
 import { listUsers } from '@/api/erp/rbac'
 import { listAftersalesOrderSources, createAftersalesCase, updateAftersalesCase, getAftersalesEligible, uploadAftersalesAttachment, deleteAftersalesAttachment, problemAttachments } from '@/api/erp/aftersales'
 import { reserveForCreatePage, clearCreatePageReservation } from '@/utils/documentNumberReservation'
 import { erpDateTime } from '@/utils/dateTime'
 
-const ISSUE_TYPES = [
-  { value: 'quality', label: '质量故障' }, { value: 'transport_damage', label: '运输破损' },
-  { value: 'wrong_shipment', label: '错发漏发' }, { value: 'installation', label: '安装问题' },
-  { value: 'consultation', label: '使用咨询' }, { value: 'other', label: '其他' }
-]
-
 export default {
   name: 'AftersalesCaseForm',
+  mixins: [aftersalesRulesMixin, aftersalesUploads],
   components: { PagedRecordSelect, AftersalesAttachmentMedia },
   props: { order: { type: Object, default: null } },
   data() {
     return {
       visible: false, saving: false, loadingEligible: false, editing: null, uploading: 0,
+      formKey: 0, openSerial: 0,
+      reportedAtPickerOptions: { disabledDate: date => date.getTime() > Date.now() },
       reservation: null, reservationNumber: '', errors: [],
       attachments: [], draftToken: '',
       eligibleRows: [], orderRows: [], ownerRows: [], eligibleRequest: 0, originalItems: '',
       form: this.blankForm(),
-      issueTypes: ISSUE_TYPES, listAftersalesOrderSources, listUsers,
+      listAftersalesOrderSources, listUsers,
       orderCols: [{ prop: 'sales_order_no', label: '订单号' }, { prop: 'customer_name', label: '客户' }],
       ownerCols: [{ prop: 'username', label: '账号' }, { prop: 'nickname', label: '姓名' }]
     }
   },
   computed: {
+    issueTypeOptions() { return this.aftersalesOptions('issue_type', this.editing?.issue_type) },
+    warrantyStatusOptions() { return this.aftersalesOptions('warranty_status', this.editing?.warranty_status) },
+    responsibilityOptions() { return this.aftersalesOptions('responsibility', this.editing?.responsibility) },
     currentOrder() {
       return this.order || this.orderRows.find(row => String(row.id) === String(this.form.sales_order_id))
     },
@@ -178,10 +205,10 @@ export default {
     orderLabel(o) { return o ? `${o.sales_order_no} · ${o.customer_name || ''}` : '' },
     ownerLabel(u) { return u ? (u.nickname || u.username || u.name || String(u.id)) : '' },
     blankForm() {
-      return { sales_order_id: null, owner_legacy_id: null, issue_type: 'quality', warranty_status: 'in_warranty', reported_at: '', description: '', action_type: 'undecided' }
+      return { sales_order_id: null, owner_legacy_id: null, issue_type: '', warranty_status: 'pending_inspection', responsibility: null, reported_at: '', description: '', action_type: 'undecided' }
     },
     currentUser() {
-      try { return JSON.parse(localStorage.getItem('erp_user') || '{}') } catch (_) { return {} }
+      try { return JSON.parse(localStorage.getItem('erp_user') || '{}') } catch { return {} }
     },
     // 负责人候选来自业务员档案；当前登录人或原负责人可能不在档案里，先放进已选行，避免回显时报“已选记录不可用”。
     presetOwner(caseRow) {
@@ -211,36 +238,45 @@ export default {
       catch (e) { this.$message.error(e.response?.data?.message || '删除失败') }
     },
     async open(caseRow = null) {
-      if (!this.$can('aftersales.create') || (caseRow && !caseRow.can_edit)) return
+      if (this.visible || this.saving || !this.$can('aftersales.create') || (caseRow && !caseRow.can_edit)) return
+      // 连点新建或快速重新打开时，旧请求不能重置已开始填写的表单或带回旧的预占单号。
+      const serial = ++this.openSerial
+      if (!await this.refreshAftersalesRules() || serial !== this.openSerial || this.visible) return
+      this.formKey++
       this.eligibleRequest++
       this.loadingEligible = false
       this.eligibleRows = []
       this.originalItems = ''
       this.editing = caseRow
       this.uploading = 0
+      this.reservation = null
+      this.reservationNumber = ''
       this.form = caseRow
         ? {
           sales_order_id: caseRow.sales_order_id, owner_legacy_id: caseRow.owner_legacy_id,
           issue_type: caseRow.issue_type, warranty_status: caseRow.warranty_status, responsibility: caseRow.responsibility,
           reported_at: erpDateTime(caseRow.reported_at, 16), description: caseRow.description
         }
-        : this.blankForm()
+        : { ...this.blankForm(), issue_type: this.issueTypeOptions[0]?.code || '', reported_at: erpDateTime(new Date().toISOString(), 16) }
       this.errors = []; this.orderRows = []; this.ownerRows = []
       this.attachments = problemAttachments(caseRow?.attachments)
       this.draftToken = caseRow ? '' : `as-draft-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
       this.presetOwner(caseRow)
       this.visible = true
       const form = this.form
-      if (!caseRow) await this.reserve()
+      if (!caseRow) await this.reserve(serial)
       // 已处理商品可能已被退回，不再出现在可选列表里，直接以本单明细只读展示。
       if (this.visible && form === this.form && (caseRow || this.order) && !this.itemsLocked) this.loadEligible()
     },
-    async reserve() {
-      this.reservation = null; this.reservationNumber = ''
+    async reserve(serial) {
       try {
-        this.reservation = await reserveForCreatePage('aftersales_case', `/sales/aftersales/${this.order ? this.order.id : 'create'}`)
-        this.reservationNumber = this.reservation.number || this.reservation.document_no || ''
-      } catch (e) { this.$message.error(e.userMessage || '售后单号预生成失败') }
+        const reservation = await reserveForCreatePage('aftersales_case', `/sales/aftersales/${this.order ? this.order.id : 'create'}`)
+        if (serial !== this.openSerial || !this.visible) return
+        this.reservation = reservation
+        this.reservationNumber = reservation.number || reservation.document_no || ''
+      } catch (e) {
+        if (serial === this.openSerial && this.visible) this.$message.error(e.userMessage || '售后单号预生成失败')
+      }
     },
     async loadEligible() {
       const request = ++this.eligibleRequest
@@ -296,7 +332,12 @@ export default {
     selectedSerials(row) { return (row.serials || []).filter(s => s.checked) },
     toggleLine(row, v) {
       row.checked = v
-      if (!v) { (row.serials || []).forEach(s => { s.checked = false }); row.qty = 0 }
+      if (!v) {
+        row.serials.forEach(s => { s.checked = false })
+        row.qty = 0
+      } else if (!row.serial_tracked) {
+        row.qty = Math.min(row.originalQty || 1, row.available_qty)
+      }
     },
     buildItems() {
       const items = []
@@ -319,11 +360,15 @@ export default {
     },
     fieldLabel(f) {
       const first = String(f).split('.')[0]
-      return ({ items: '涉及商品', description: '问题描述', reported_at: '反馈时间', issue_type: '问题类型', sales_order_id: '原订单', owner_legacy_id: '负责人' })[first] || first
+      return ({ items: '涉及商品', description: '问题描述', reported_at: '反馈时间', issue_type: '问题类型', warranty_status: '保修判断', responsibility: '责任方', sales_order_id: '原订单', owner_legacy_id: '负责人' })[first] || first
     },
     async save(accept) {
       if (!this.canSave || (accept && !this.canAccept) || this.saving || this.loadingEligible || this.uploading) return
       this.errors = []
+      if (!this.form.reported_at || this.form.reported_at > erpDateTime(new Date().toISOString(), 16)) {
+        this.errors = [{ field: '客户反馈时间', msg: this.form.reported_at ? '客户反馈时间不得晚于当前时间。' : '请选择客户反馈时间。' }]
+        return
+      }
       if (!this.orderSelected) { this.errors = [{ field: '原订单', msg: '请选择原订单' }]; return }
       if (!this.form.owner_legacy_id && (!this.editing || this.editing.owner_legacy_id)) {
         this.errors = [{ field: '负责人', msg: '请选择负责人' }]
@@ -339,6 +384,7 @@ export default {
       if (this.editing) {
         if (this.form.responsibility !== this.editing.responsibility) payload.responsibility = this.form.responsibility || null
       } else {
+        if (this.form.responsibility) payload.responsibility = this.form.responsibility
         payload.sales_order_id = this.order ? this.order.id : this.form.sales_order_id
         payload.attachment_draft_token = this.draftToken
         if (accept) payload.accept = true
@@ -349,6 +395,12 @@ export default {
       }
       // 后端用 items 是否存在区分表头编辑与明细替换，未改商品时保留原行及其引用。
       if (!this.itemsLocked) {
+        const incomplete = this.selectedRows.find(row => row.serial_tracked ? !this.selectedSerials(row).length : !(row.qty > 0))
+        if (incomplete) {
+          const message = incomplete.serial_tracked ? '请勾选序列号' : '请填写大于 0 的本次数量'
+          this.errors = [{ field: '涉及商品', msg: `${incomplete.item_name || incomplete.product_name}：${message}` }]
+          return
+        }
         const items = this.buildItems()
         if (!items.length) { this.errors = [{ field: '涉及商品', msg: '请至少选择一件商品' }]; return }
         if (!this.editing || JSON.stringify(items) !== this.originalItems) payload.items = items
@@ -380,6 +432,9 @@ export default {
 .case-form-dialog ::v-deep .el-dialog {
   max-height: 85vh;
   min-width: 0;
+}
+.case-form-dialog ::v-deep .el-dialog__body {
+  padding-block: 12px;
 }
 .case-form-dialog ::v-deep .el-button--success,
 .case-form-dialog ::v-deep .el-checkbox__input.is-checked .el-checkbox__inner {
@@ -413,11 +468,27 @@ export default {
 .inp.v { background: #f7f8fa; }
 .mono { font-family: Consolas, monospace; }
 .muted { color: #9aa3b2; }
-.media-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.media-item { position: relative; width: 72px; }
-.media-thumb { width: 72px; height: 54px; object-fit: cover; border-radius: 4px; border: 1px solid #e4e7ed; cursor: pointer; display: flex; align-items: center; justify-content: center; background: #f5f7fa; color: #9aa3b2; font-size: 11px; flex-direction: column; gap: 2px; }
-.video-thumb i { font-size: 18px; }
-.media-name { font-size: 11px; color: #8a94a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.media-item {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+.fi .attachment-hint {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.case-form-dialog ::v-deep .el-upload {
+  margin-right: 10px;
+}
 .media-del { position: absolute; top: -6px; right: -6px; background: #ef4444; color: #fff; border-radius: 50%; width: 16px; height: 16px; font-size: 10px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .chips {
   display: grid;
@@ -439,6 +510,15 @@ export default {
 .chip span { font-size: 11px; color: #8a94a6; }
 .chip.on { border-color: #008b4b; background: rgba(0, 139, 75, .06); }
 .as-sec { border-top: 1px solid #edf0f4; padding-top: 10px; }
+.eligible-table ::v-deep .cell {
+  padding-inline: 6px;
+  line-height: 1.6;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.eligible-table ::v-deep .el-input-number .el-input__inner {
+  padding-inline: 5px;
+}
 .as-sec ::v-deep .el-table__body-wrapper { overflow-x: auto; }
 .as-sec-h { font-weight: 600; font-size: 14px; margin-bottom: 8px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; }
 .as-sec-h small { color: #9aa3b2; font-weight: 400; }

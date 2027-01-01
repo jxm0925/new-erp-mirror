@@ -21,7 +21,7 @@
         <p>{{ error }}</p>
         <el-button size="small" @click="loadPreview">重新加载</el-button>
       </div>
-      <template v-else-if="previewUrl">
+      <template v-else-if="previewUrl || !kind">
         <div v-if="kind === 'image'" class="preview-image">
           <img :key="requestSequence" ref="media" :src="previewUrl" :alt="fileName" referrerpolicy="no-referrer" @load="mediaReady" @error="mediaError">
         </div>
@@ -50,6 +50,8 @@
 </template>
 
 <script>
+import { createErpApi } from '@/api/erp/http'
+
 function fileUrl(value) {
   if (!value || !String(value).trim()) return null
   try {
@@ -71,6 +73,8 @@ function mime(value) {
 }
 
 function previewKind(type, names) {
+  // 文件识别服务会返回 image/vnd.dwg 等 CAD 类型，浏览器不能按普通图片显示。
+  if (names.some(name => /\.(dwg|dxf)$/i.test(name)) || /^image\/(?:vnd\.|x-)?(?:dwg|dxf)$/.test(type)) return ''
   if (type.startsWith('image/')) return 'image'
   if (type.startsWith('video/')) return 'video'
   if (type === 'application/pdf') return 'pdf'
@@ -158,7 +162,14 @@ export default {
   },
   methods: {
     open(options) {
-      this.options = options
+      // 仅对生产单据下发的站内附件路径带 ERP 令牌。外部或手填链接仍按普通 URL 处理。
+      const workshop = /^\/api(\/v1\/erp\/production\/sales-attachments\/\d+\/download\?[a-z0-9=&]+)$/.exec(options.src || '')
+      if (workshop && !options.loadBlob) {
+        const read = () => createErpApi({ timeout: 120000 }).get(workshop[1], { responseType: 'blob' })
+        this.options = { ...options, src: null, downloadUrl: null, loadBlob: read, downloadBlob: options.downloadUrl ? read : null }
+      } else {
+        this.options = options
+      }
       this.visible = true
       this.loadPreview()
     },
@@ -170,6 +181,8 @@ export default {
         this.error = '文件地址无效，请核对附件。'
         return
       }
+      // 受控附件可能很大，不支持在线预览时只在用户点击下载后取文件。
+      if (!this.kind) return
       if (!loadBlob && !(verifyPdf && this.kind === 'pdf')) {
         this.prepareMedia()
         return
@@ -215,13 +228,14 @@ export default {
       const allowed = typeof canDownload === 'function' ? canDownload() : canDownload
       if (allowed === false || this.file.can_download === false) return false
       // 仅有预览权限时不能自动把预览 Blob 当成下载授权。
-      return Boolean(downloadBlob || this.downloadUrl || (allowed && this.objectUrl))
+      return Boolean(downloadBlob || this.downloadUrl || (allowed && (this.objectUrl || (!this.kind && this.options.loadBlob))))
     },
     async download() {
       if (!this.visible || this.downloading || !this.canDownload()) return
       const sequence = this.requestSequence
-      const { downloadBlob } = this.options
       const url = this.downloadUrl
+      // 审批等入口显式授权后复用预览接口，未预拉时按需读取。
+      const downloadBlob = this.options.downloadBlob || (!this.kind && !url && this.options.loadBlob)
       const useLoaded = this.objectUrl && (!url || (!this.options.loadBlob && url.href === this.src?.href))
       const name = this.originalName || this.fileName
       this.downloading = true

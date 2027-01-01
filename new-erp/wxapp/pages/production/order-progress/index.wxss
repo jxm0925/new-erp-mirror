@@ -100,6 +100,18 @@
   padding-top: 8rpx;
   font-size: 23rpx;
 }
+.shipment-card .wo-mc-head {
+  flex-wrap: wrap;
+  margin-bottom: 16rpx;
+}
+.shipment-card .wo-mc-head .mt-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.progress-main > .funding-alert {
+  margin-top: 0;
+}
 .shipment-logistics,
 .shipment-location {
   display: flex;
@@ -136,4 +148,19 @@
   margin-left: auto;
   font-weight: 700;
   font-size: 24rpx;
+}
+
+.progress-stage {
+  margin-top: 18rpx;
+  color: #d81e06;
+  font-weight: 700;
+  font-size: 24rpx;
+  overflow-wrap: anywhere;
+}
+.progress-page .f-steps {
+  flex-wrap: wrap;
+}
+.progress-page .f-step {
+  flex: 1 1 125rpx;
+  overflow-wrap: anywhere;
 }

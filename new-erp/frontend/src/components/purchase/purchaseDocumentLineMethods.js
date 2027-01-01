@@ -55,6 +55,8 @@ export default {
   async changePlanUnit(line) { await this.refreshPlanning(line) },
   planningPreviewPayload(line, split = null, documentId = this.form.id) {
     const target = split || line
+    // 新增行只用 _rowKey 跟踪界面；没有持久化的上级时不能提交下级身份。
+    const lineId = documentId && Number(line.id) > 0 ? line.id : null
     return {
       item_id: line.item_id,
       purchase_unit_id: target.purchase_unit_id || line.purchase_unit_id,
@@ -62,8 +64,8 @@ export default {
       purchase_unit_price: split ? purchaseDecimal(split.purchase_unit_price) : 0,
       amount: split ? this.splitAmount(split) : undefined,
       document_type: this.type, document_id: documentId || null,
-      line_id: line.id || null, split_id: split?.id || null,
-      request_item_id: line.request_item_id || null
+      line_id: lineId, split_id: lineId && Number(split?.id) > 0 ? split.id : null,
+      request_item_id: this.type === 'plan' ? line.request_item_id || null : null
     }
   },
   applyPlanningPreview(line, target, snapshot) {
@@ -77,15 +79,16 @@ export default {
     const revision = Number(target._planningRevision || 0) + 1
     this.$set(target, '_planningRevision', revision)
     this.$set(target, '_planningError', '')
-    if (!line.item_id) return
+    if (!line.item_id) return this.$set(target, '_planningPending', false)
     const quantity = Number(target.purchase_quantity)
-    if (!(quantity > 0)) { this.$set(target, '_planningError', '采购数量必须大于0'); return }
+    if (!(quantity > 0)) {
+      this.$set(target, '_planningPending', false)
+      this.$set(target, '_planningError', '采购数量必须大于0')
+      return
+    }
 
     const factor = this.getLineConversionFactor(line, target)
     const optimisticPlannedBase = Number((quantity * factor).toFixed(8))
-
-    const hasKnownFactor = Boolean(target._planningPreview?.conversion_factor_snapshot) &&
-      Number(target.purchase_unit_id || line.purchase_unit_id) === Number(target._planningPreview?.purchase_unit_id)
 
     // 乐观即时更新快照中的折合库存与录入数量，保持进度条平稳过渡，绝不置空重统
     if (target._planningPreview) {
@@ -106,10 +109,8 @@ export default {
       })
     }
 
-    // 仅当单位发生改变或尚未建立换算快照时才置 pending；已有换算因子的数量微调即时乐观计算，避免“计算中”跳跃
-    if (!hasKnownFactor) {
-      this.$set(target, '_planningPending', true)
-    }
+    // 乐观值仅供即时显示。服务端回执前不能把尚未校验的数量用于批量分配或保存。
+    this.$set(target, '_planningPending', true)
     try {
       const { data } = await previewPurchaseConversion(this.planningPreviewPayload(line, split))
       if (this._isDestroyed || target._planningRevision !== revision || documentRevision !== this.documentRevision) return
@@ -172,9 +173,21 @@ export default {
     return item ? (item.spec_model || item.spec || item.model || '') : ''
   },
   remainingPurchaseQuantity(line) {
+    const remaining = this.remaining(line)
+    if (remaining <= 0.00000001) return 0
     const factor = Number(line._planningPreview?.conversion_factor_snapshot || 1)
     const step = this.purchaseStep(line)
-    return Math.max(step, Math.ceil(this.remaining(line) / factor / step - 0.00000001) * step)
+    return Number((Math.ceil(remaining / factor / step - 0.00000001) * step).toFixed(8))
+  },
+  splitStep(line) {
+    // 保存接口和库存数量最多四位小数。采购单位的一小格不一定能折成合法库存量。
+    const snap = this.planningSnapshot(line)
+    const purchaseDecimals = Math.min(4, Number(snap.purchase_decimal_places ?? 4))
+    const baseDecimals = Math.min(4, Number(snap.base_decimal_places ?? 4))
+    const step = Number((10 ** -purchaseDecimals).toFixed(4))
+    const amount = minimalValidPurchaseQuantity(snap.conversion_factor_snapshot, baseDecimals, purchaseDecimals, step) || step
+    const base = amount * Number(snap.conversion_factor_snapshot)
+    return base > 0 && Math.abs(base - Number(base.toFixed(baseDecimals))) <= 0.00000001 ? amount : 0
   },
   rememberItem(item) {
     if (!item || !item.id) return
@@ -208,7 +221,7 @@ export default {
       if (selected) this.$set(line, 'purchase_unit_id', selected.purchase_unit_id)
     }
   },
-  adjustDefaultQuantity(line) {
+  adjustDefaultQuantity(line, silent = false) {
     const field = ['request', 'plan'].includes(this.type) ? 'purchase_quantity' : 'qty'
     const conversion = this.selectedConversion(line)
     if (!conversion || Number(line[field]) !== 1) return
@@ -219,7 +232,8 @@ export default {
     this.$set(line, field, minimum)
     const purchaseName = purchase.unit_name || purchase.symbol || ''
     const baseName = base.unit_name || base.symbol || ''
-    this.$message.info(`${this.itemName(line.item_id)}：1 ${purchaseName} 折合 ${Number(conversion.factor)} ${baseName}，${baseName}须为整数，默认数量已调整为 ${minimum} ${purchaseName}`)
+    if (!silent) this.$message.info(`${this.itemName(line.item_id)}：1 ${purchaseName} 折合 ${Number(conversion.factor)} ${baseName}，${baseName}须为整数，默认数量已调整为 ${minimum} ${purchaseName}`)
+    return true
   },
   selectedConversion(line) { return (line._conversionOptions || []).find(row => Number(row.purchase_unit_id) === Number(line.purchase_unit_id)) },
   purchaseOptionLabel(conversion) {

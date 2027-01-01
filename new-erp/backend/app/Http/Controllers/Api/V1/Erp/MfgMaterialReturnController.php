@@ -25,8 +25,13 @@ class MfgMaterialReturnController extends Controller
         [$user, , $confirm, $inventoryAmounts] = $this->user($request, self::READ);
         $filters = $request->validate(['status' => 'nullable|in:pending,approved,rejected,cancelled,holding', 'keyword' => 'nullable|string|max:120',
             'work_order_id' => 'nullable|integer|min:1', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
-        return response()->json($returns->paginate($filters, $this->canManage($user) ? null : (int) ($user->legacy_id ?? $user->id ?? 0), $inventoryAmounts)
-            + ['can_approve' => $confirm, 'can_dispose' => $this->canDispose($user)]);
+        $page = $returns->paginate($filters, $this->canManage($user) ? null : (int) ($user->legacy_id ?? $user->id ?? 0), $inventoryAmounts);
+        $canDispose = $this->canDispose($user);
+        return response()->json($page + [
+            'can_approve' => $confirm, 'can_dispose' => $canDispose,
+            'supplier_return_fields' => $canDispose && collect($page['data'])->contains('held_qty', '>', 0)
+                ? $returns->supplierReturnFields() : [],
+        ]);
     }
 
     public function show(Request $request, int $id, MaterialReturnService $returns)
@@ -83,6 +88,7 @@ class MfgMaterialReturnController extends Controller
         [$user] = $this->user($request, self::DISPOSE);
         $data = $request->validate(['client_command_id' => 'required|string|max:120', 'expected_version' => 'required|integer|min:1',
             'lines' => 'required|array|min:1|max:200', 'lines.*.line_id' => 'required|integer|min:1',
+            'lines.*.issue_category' => 'sometimes|required|string|max:60', 'lines.*.responsible_party' => 'sometimes|required|string|max:40',
             'lines.*.action' => 'required|in:release,scrap,supplier_return', 'lines.*.qty' => 'nullable|numeric|min:0|max:1000000', 'remark' => 'nullable|string|max:500']);
         return response()->json(['message' => '不良退料已处置。', 'data' => $this->command('material_return.dispose', $id, $data, $user)]);
     }

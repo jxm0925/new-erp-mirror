@@ -53,7 +53,10 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json(['message' => $message, 'error_code' => 'forbidden', 'errors' => ['permission' => [$message]], 'details' => ['permission_codes' => $codes]], 403);
         });
         $exceptions->render(function (WorkOrderDomainException $exception, $request) {
-            if ($request->is('api/v1/erp/production/*', 'api/v1/erp/sales/*', 'api/v1/erp/warehouse/*', 'api/v1/erp/inventory/warehouse-*', 'api/v1/erp/inventory/scan/*')) {
+            // 直接调拨接口与仓库命令共用幂等账本。业务拒绝和重放必须保留同一状态码，避免被当成未知故障重试。
+            if ($request->is('api/v1/erp/production/*', 'api/v1/erp/shipment-packing/operations/*', 'api/v1/erp/sales/*', 'api/v1/erp/warehouse/*', 'api/v1/erp/inventory/warehouse-*', 'api/v1/erp/inventory/scan/*',
+                'api/v1/erp/inventory/transfers', 'api/v1/erp/inventory/transfers/*',
+                'api/v1/erp/inventory/material-physicals/*/transfer', 'api/v1/erp/inventory/material-physical-transfers/*')) {
                 return response()->json([
                     'message' => $exception->getMessage(),
                     'error_code' => $exception->errorCode,
@@ -63,7 +66,7 @@ return Application::configure(basePath: dirname(__DIR__))
             }
         });
         $exceptions->render(function (ValidationException $exception, $request) {
-            if ($request->is('api/v1/erp/production/*', 'api/v1/erp/sales/*', 'api/v1/erp/warehouse/*', 'api/v1/erp/inventory/warehouse-*', 'api/v1/erp/inventory/scan/*')) {
+            if ($request->is('api/v1/erp/production/*', 'api/v1/erp/shipment-packing/operations/*/actual-materials*', 'api/v1/erp/sales/*', 'api/v1/erp/warehouse/*', 'api/v1/erp/inventory/warehouse-*', 'api/v1/erp/inventory/scan/*')) {
                 return response()->json([
                     'message' => '请求参数校验失败。',
                     'error_code' => 'validation_error',

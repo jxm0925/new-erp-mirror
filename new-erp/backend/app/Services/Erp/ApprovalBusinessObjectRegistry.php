@@ -58,6 +58,10 @@ class ApprovalBusinessObjectRegistry
         return [
             'code' => $object->object_code, 'label' => $object->object_name, 'module' => $object->business_module,
             'source_type' => $object->source_type, 'table' => $object->source_table, 'id_field' => $object->primary_key,
+            'editable' => $object->source_type === 'database' && !empty($object->source_table),
+            'view_permission_code' => $object->view_permission_code,
+            'owner_column' => $object->owner_column, 'owner_column_type' => $object->owner_column_type,
+            'department_column' => $object->department_column,
             'route_pattern' => $object->route_pattern, 'display_fields' => $object->display_fields ?: [], 'search_fields' => $object->search_fields ?: [],
             'number_field' => $numberField, 'status_fields' => $statusFields, 'triggers' => $events,
             'field_update_targets' => collect(app(ApprovalActions\UpdateRegisteredFieldsAction::class)->targets($object))

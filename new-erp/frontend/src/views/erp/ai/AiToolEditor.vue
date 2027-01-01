@@ -11,7 +11,7 @@
       </div>
       <div v-else-if="fixedAccess" class="warn-box" role="status">
         <i class="el-icon-lock" aria-hidden="true"></i>
-        {{ attendance ? '钉钉考勤仅限网页工作台，按员工数据范围查询，禁止对外 MCP。' : '个人工具随 AI 工作台自动生效，仅可读取本人数据。' }}
+        {{ attendance ? '考勤工具仅供系统内部使用，按实际考勤权限和数据范围开放，禁止对外 MCP。' : '个人工具随 AI 工作台自动生效，仅可读取本人数据。' }}
       </div>
       <div v-if="!builtin && !remote" class="form-item">
         <label>工具类型</label>
@@ -442,7 +442,7 @@ export default {
       code: row.code || '', source: row.source_type || 'erp_view',
       form: {
         name: row.name || '', description: row.description || '', enabled: row.enabled !== false,
-        allow_external_mcp: row.security_level !== 'L3' && row.code !== 'erp.dingtalk.attendance' && !!row.allow_external_mcp
+        allow_external_mcp: row.security_level !== 'L3' && !row.external_mcp_locked && !!row.allow_external_mcp
       },
       toolTypes, searchMethods, securityLevel: row.security_level || 'L2',
       dify: makeDifyConfig(row.source_type === 'dify_kb' ? config : undefined),
@@ -463,7 +463,7 @@ export default {
   computed: {
     builtin() { return this.source === 'builtin' },
     l3Builtin() { return this.builtin && this.row?.security_level === 'L3' },
-    attendance() { return this.builtin && this.code === 'erp.dingtalk.attendance' },
+    attendance() { return this.builtin && !this.l3Builtin && !!this.row?.external_mcp_locked },
     fixedAccess() { return this.l3Builtin || this.attendance || (this.builtin && this.code.startsWith('erp.personal.')) },
     remote() { return this.source === 'mcp_remote' },
     isView() { return this.source === 'erp_view' },

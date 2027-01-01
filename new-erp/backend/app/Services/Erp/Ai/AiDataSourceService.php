@@ -20,9 +20,13 @@ final class AiDataSourceService
     private const CODE = '/\A[a-z][a-z0-9_-]{0,63}\z/';
 
     private const BLOCKED_TABLES = [
+        'erp_employee_hr_profiles', 'erp_attendance_annual_leave_logs',
+        'erp_attendance_annual_leave_plans', 'erp_attendance_annual_leave_plan_items',
         'users', 'erp_users', 'personal_access_tokens', 'password_reset_tokens', 'sessions', 'cache', 'cache_locks',
         'jobs', 'job_batches', 'failed_jobs', 'migrations', 'erp_legacy_admin_users', 'erp_third_party_services',
         'erp_dingtalk_user_bindings', 'erp_ai_personal_docs',
+        'erp_attendance_duty_rules', 'erp_attendance_duty_schedules', 'erp_attendance_comp_leave_logs',
+        'erp_attendance_daily_records', 'erp_attendance_approval_records',
         'erp_operation_logs', 'erp_department_users', 'erp_crm_assign_grants', 'erp_crm_customer_identities',
         'erp_approval_action_executions', 'erp_crm_cockpit_scopes', 'erp_crm_lead_delegations',
         'erp_sales_order_share_users', 'erp_crm_customer_collaborators',

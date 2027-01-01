@@ -55,7 +55,6 @@ export function validateDraft(draft, form) {
   }
   if (channel === 'petty' && !payload.payee_name) return '请填写领用人或微信账号'
   if (!validAmount(draftTotal(draft))) return '请输入大于零的付款金额，整数最多 16 位，小数最多 2 位'
-  if (!form.payment_entity.trim() || !form.expense_category.trim()) return '请选择或填写付款主体和费用类别'
   if (!form.title) return '请填写付款事项说明'
   if (form.is_urgent && !form.urgent_deadline) return '加急时请填写链接失效或最晚付款时间'
 }

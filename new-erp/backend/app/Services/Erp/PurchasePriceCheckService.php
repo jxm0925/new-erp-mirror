@@ -18,8 +18,9 @@ class PurchasePriceCheckService
     }
 
     /** @param array<int, array{item_id:int, base_unit_price:float|string, line_key?:mixed}> $lines */
-    public function check(?int $supplierId, array $lines, ?int $excludeOrderId = null): array
+    public function check(?int $supplierId, array $lines, ?int $excludeOrderId = null, ?string $currency = null): array
     {
+        $currency ??= app(FinanceExchangeRateService::class)->baseCurrency()->currency_code;
         $threshold = $this->threshold();
         $items = Item::query()->whereIn('id', collect($lines)->pluck('item_id')->filter()->unique()->all())->get(['id', 'item_code', 'item_name'])->keyBy('id');
         $rows = [];
@@ -28,6 +29,7 @@ class PurchasePriceCheckService
             $current = (float) ($line['base_unit_price'] ?? 0);
             if (!$itemId || $current <= 0) continue;
             $history = PurchasePriceHistory::query()->with('supplier:id,supplier_name')->where('item_id', $itemId)->where('base_unit_price', '>', 0)
+                ->where('currency', $currency)
                 ->when($excludeOrderId, fn ($query) => $query->where(fn ($other) => $other->whereNull('order_id')->orWhere('order_id', '<>', $excludeOrderId)))
                 ->latest('effective_date')->latest('id');
             $same = $supplierId ? (clone $history)->where('supplier_id', $supplierId)->first() : null;
@@ -39,6 +41,7 @@ class PurchasePriceCheckService
                 'item_code' => $item?->item_code,
                 'item_name' => $item?->item_name,
                 'current_base_price' => $line['base_unit_price'],
+                'currency' => $currency,
             ];
             if (!$reference) {
                 $rows[] = [...$row, 'level' => 'new', 'diff_percent' => null];
@@ -71,6 +74,6 @@ class PurchasePriceCheckService
                 : ((float) $line->conversion_factor_snapshot > 0 ? (float) $line->unit_price / (float) $line->conversion_factor_snapshot : $line->unit_price),
         ])->all();
 
-        return $this->check((int) $order->supplier_id, $lines, (int) $order->id);
+        return $this->check((int) $order->supplier_id, $lines, (int) $order->id, $order->currency);
     }
 }

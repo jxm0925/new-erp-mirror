@@ -55,6 +55,8 @@ class PurchaseReceiptApplicationService
                 'order_id' => $order->id,
                 'supplier_id' => $order->supplier_id,
                 'receipt_date' => now()->toDateString(),
+                ...app(PurchaseCurrencyService::class)->receiptFields($order, null, now()->toDateString()),
+                'tax_mode_snapshot' => $order->tax_mode,
                 'receipt_status' => 'draft',
                 'confirm_status' => 'draft',
                 'stock_post_status' => 'pending',
@@ -86,6 +88,7 @@ class PurchaseReceiptApplicationService
                 $amountFacts = app(PurchaseFinancialFactService::class)->orderReceiptFacts($receipt, $line, $quantity);
                 PurchaseReceiptItem::create([
                     'receipt_id' => $receipt->id,
+                    'currency_snapshot' => $receipt->currency_snapshot,
                     'order_item_id' => $line->id,
                     'item_id' => $line->item_id,
                     'management_scope_snapshot' => $scope,
@@ -110,7 +113,8 @@ class PurchaseReceiptApplicationService
                 'operator' => $operatorName ?: '系统任务',
             ]);
 
-            return $receipt->fresh(['items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'order', 'supplier']);
+            return $receipt->fresh(['items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.baseUnit.standardUnit',
+                'items.orderItem', 'items.receipt:id,settlement_mode', 'order', 'supplier']);
         }, 5);
     }
 
@@ -128,7 +132,8 @@ class PurchaseReceiptApplicationService
         $query = PurchaseOrderItem::query()->where('order_id', $order->id)->where('remaining_qty', '>', 0)
             ->whereHas('item', fn ($item) => $item->where('management_scope', $scope));
         $categories = ItemCategory::query()->whereIn('id', Item::query()->select('category_id')
-            ->whereIn('id', (clone $query)->select('item_id')))->orderBy('sort_order')->get(['id', 'category_name as name']);
+            ->whereIn('id', (clone $query)->select('item_id')))->orderBy('sort_order')
+            ->get(['id', 'category_name as name', 'is_default_packing_material_category']);
         if (!empty($filters['category_id'])) {
             $query->whereHas('item', fn ($item) => $item->where('category_id', $filters['category_id']));
         }
@@ -139,7 +144,7 @@ class PurchaseReceiptApplicationService
                     ->orWhere('item_name', 'like', "%{$keyword}%")->orWhere('spec', 'like', "%{$keyword}%")
                     ->orWhere('model', 'like', "%{$keyword}%")));
         }
-        $page = $query->with('item.unit')->orderBy('id')->paginate($perPage);
+        $page = $query->with(['item.unit.standardUnit', 'purchaseUnit.standardUnit', 'baseUnit.standardUnit'])->orderBy('id')->paginate($perPage);
         // 价格仅供回显。正式保存仍在订单锁内按剩余成交金额、税额及运费重新分摊。
         $page->through(fn (PurchaseOrderItem $line) => [
             ...$line->only(['id', 'order_id', 'item_id', 'spec_model', 'remaining_qty', 'purchase_unit_id',
@@ -147,6 +152,7 @@ class PurchaseReceiptApplicationService
                 'allow_actual_conversion_snapshot', 'unit_price', 'tax_rate', 'tax_amount_snapshot',
                 'freight_allocated_amount', 'expected_arrival_date']),
             'item' => $line->item,
+            'purchase_unit' => $line->purchaseUnit, 'base_unit' => $line->baseUnit,
             'receipt_qty' => (float) $line->purchase_qty > 0 ? $line->purchase_qty : $line->order_qty,
             'receipt_cost' => Money::sub((string) $line->amount, (string) $line->discount_allocated_amount),
         ]);
@@ -340,13 +346,14 @@ class PurchaseReceiptApplicationService
     {
         $totals = PurchaseReceiptItem::query()
             ->where('receipt_id', $receiptId)
-            ->selectRaw('COALESCE(SUM(receipt_qty),0) qty, COALESCE(SUM(qualified_qty),0) q, COALESCE(SUM(unqualified_qty),0) uq, COALESCE(SUM(COALESCE(amount_incl_tax, receipt_cost)),0) amount')
+            ->selectRaw('COALESCE(SUM(receipt_qty),0) qty, COALESCE(SUM(qualified_qty),0) q, COALESCE(SUM(unqualified_qty),0) uq, COALESCE(SUM(COALESCE(amount_incl_tax, receipt_cost)),0) amount, COALESCE(SUM(freight_allocated_amount),0) freight')
             ->first();
         PurchaseReceipt::whereKey($receiptId)->update([
             'total_receipt_qty' => $totals->qty,
             'total_qualified_qty' => $totals->q,
             'total_unqualified_qty' => $totals->uq,
             'total_amount' => $totals->amount,
+            'freight_amount_snapshot' => $totals->freight,
         ]);
     }
 }

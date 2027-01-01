@@ -8,8 +8,6 @@ export const saveBom = data => data.id ? api.put(`/v1/erp/bom/boms/${data.id}`, 
 export const deleteBom = id => api.delete(`/v1/erp/bom/boms/${id}`)
 export const restoreBom = id => api.post(`/v1/erp/bom/boms/${id}/restore`)
 export const submitBom = (id, data = {}) => api.post(`/v1/erp/bom/boms/${id}/submit`, data)
-export const approveBom = id => api.post(`/v1/erp/bom/boms/${id}/approve`)
-export const rejectBom = (id, data = {}) => api.post(`/v1/erp/bom/boms/${id}/reject`, data)
 export const activateBom = id => api.post(`/v1/erp/bom/boms/${id}/activate`)
 export const deactivateBom = id => api.post(`/v1/erp/bom/boms/${id}/deactivate`)
 export const setDefaultBom = id => api.post(`/v1/erp/bom/boms/${id}/set-default`)

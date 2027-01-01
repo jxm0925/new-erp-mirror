@@ -907,3 +907,23 @@ page {
 .shipment-station-grid .module-stat {
   min-width: 0;
 }
+
+.shipment-station-grid .module-stat-lbl {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  color: #475569;
+}
+.recent-shipment .recent-desc,
+.recent-shipment .recent-btn,
+.recent-shipment .recent-tag,
+.recent-shipment .recent-code {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.recent-shipment .recent-btn {
+  max-width: 35%;
+  color: #d81e06;
+  border-color: #d81e06;
+}

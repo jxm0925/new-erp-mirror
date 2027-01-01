@@ -15,7 +15,7 @@
               {{ tech.status === 'pending' ? '待工艺确认' : '已下发车间' }}
             </el-tag>
             <el-tag size="small" type="info" effect="plain">定制工单</el-tag>
-            <el-tag v-if="wo.is_urgent || wo.priority === 4" size="small" :type="wo.priority === 4 ? 'info' : 'danger'" effect="dark" class="urgent-tag">{{ wo.priority_label || '加急' }}</el-tag>
+            <el-tag v-if="showProductionPriority(wo)" size="small" :type="priorityTagType(wo.priority || 2)" effect="dark" class="urgent-tag">{{ priorityText(wo) }}</el-tag>
           </div>
           <div class="sub-row">
             <span>工单编号：<b class="mono-code">{{ wo.work_order_no || '-' }}</b></span>
@@ -219,48 +219,47 @@
                   <tr>
                     <th style="width: 56px;">顺序</th>
                     <th>工序</th>
-                    <th style="width: 70px;">执行域</th>
+                    <th style="width: 92px;">所属阶段</th>
                     <th>基础值（BOM）</th>
                     <th style="width: 120px;">本单准备(小时)</th>
                     <th style="width: 120px;">本单单件(小时)</th>
                     <th v-if="stdView" style="width: 196px;">提成方式</th>
-                    <th v-if="stdView" style="width: 92px;">比例(%)</th>
+                    <th v-if="stdView" style="width: 164px;">计酬方式与单价 / 比例</th>
                     <th v-if="stdView" style="width: 130px;">生效</th>
                     <th style="width: 96px;">本单覆盖</th>
                   </tr>
                 </thead>
-                <tbody>
-                  <tr v-for="r in stdRows" :key="r.routing_operation_id" :class="{ 'row-custom': rowChanged(r) || (r.customized && !r._reverted) }">
+                <tbody v-for="group in routingStages" :key="group.index">
+                  <tr v-for="(r, index) in group.operations" :key="r.routing_operation_id" :class="{ 'row-custom': rowChanged(r) || (r.customized && !r._reverted) }">
                     <td class="text-secondary">{{ r.sequence }}</td>
-                    <td class="font-medium text-main">{{ r.operation_name }}</td>
-                    <td>
-                      <el-tag size="mini" :type="r.execution_context === 'shipment' ? 'info' : 'success'" effect="plain">
-                        {{ r.execution_context === 'shipment' ? '发货' : '生产' }}
-                      </el-tag>
+                    <td class="font-medium text-main">
+                      {{ r.operation_name }}
+                      <small v-if="r.execution_context === 'shipment'" class="capability-note">{{ capabilitySummary(r) }}</small>
                     </td>
-                    <td class="text-secondary small">
+                    <td v-if="index === 0" class="stage-name" :rowspan="group.operations.length">{{ group.name }}</td>
+                    <td class="text-secondary small" data-label="基础值（BOM）">
                       <div>{{ stdBaseHours(r) }}</div>
                       <div v-if="stdView">{{ stdBasePerf(r) }}</div>
                     </td>
-                    <td><el-input v-model="r.setup_hours" size="mini" :disabled="!stdEditable" placeholder="未设" /></td>
-                    <td><el-input v-model="r.unit_hours" size="mini" :disabled="!stdEditable" placeholder="未设" /></td>
-                    <td v-if="stdView">
-                      <el-radio-group v-model="r.performance_mode" size="mini" class="perf-mode-group" :disabled="!stdEditable || !stdEdit">
+                    <td data-label="本单准备(小时)"><el-input v-model="r.setup_hours" size="mini" :disabled="!stdEditable" placeholder="未设" /></td>
+                    <td data-label="本单单件(小时)"><el-input v-model="r.unit_hours" size="mini" :disabled="!stdEditable" placeholder="未设" /></td>
+                    <td v-if="stdView" class="mode-cell" data-label="提成方式">
+                      <el-radio-group v-model="r.performance_mode" size="mini" class="perf-mode-group" :disabled="!stdEditable || !stdEdit || r.price_locked">
                         <el-radio-button label="bom">沿用BOM</el-radio-button>
                         <el-radio-button label="inherit">沿用模板</el-radio-button>
-                        <el-radio-button label="override">指定比例</el-radio-button>
+                        <el-radio-button label="override">自定义</el-radio-button>
                         <el-radio-button label="zero">不计</el-radio-button>
                       </el-radio-group>
                     </td>
-                    <td v-if="stdView">
-                      <el-input v-if="r.performance_mode === 'override'" v-model="r.performance_percent" size="mini" :disabled="!stdEditable || !stdEdit" placeholder="如 2.5" />
+                    <td v-if="stdView" data-label="计酬方式与单价 / 比例">
+                      <bom-pricing-input v-if="r.performance_mode === 'override'" :row="r" :disabled="!stdEditable || !stdEdit" />
                       <span v-else class="text-muted">{{ r.performance_mode === 'zero' ? '0' : '—' }}</span>
                     </td>
-                    <td v-if="stdView"><span class="std-pill" :class="stdPillClass(r)">{{ stdResolvedText(r) }}</span></td>
-                    <td>
+                    <td v-if="stdView" data-label="生效"><span class="std-pill" :class="stdPillClass(r)">{{ stdResolvedText(r) }}</span></td>
+                    <td data-label="本单覆盖">
                       <template v-if="r.customized && !r._reverted">
                         <el-tag size="mini" type="success" effect="plain">本单</el-tag>
-                        <span v-if="stdEditable" class="theme-link small" @click="revertStd(r)">恢复BOM</span>
+                        <span v-if="stdEditable && !r.price_locked" class="theme-link small" @click="revertStd(r)">恢复BOM</span>
                       </template>
                       <span v-else-if="r._reverted" class="text-muted small">将恢复BOM</span>
                       <span v-else class="text-muted">—</span>
@@ -289,12 +288,15 @@
               </el-select>
               <el-button size="small" type="success" class="btn-theme-create" :loading="savingRouting" :disabled="!selectedRoutingId || saving || releasing" @click="saveRouting">保存工艺路线</el-button>
             </div>
-            <p v-if="editable && isSalesOrder" class="routing-tip">销售订单须同时包含车间生产与发货工序，完工后才能安排试水、打包或装车。</p>
+            <p v-if="editable && isSalesOrder" class="routing-tip">销售定制工单须选用同时包含车间生产和发货工序的路线。</p>
             <p v-if="routingDirty" class="routing-tip text-warning">路线选择尚未保存，请先保存工艺路线，再确认定制 BOM。</p>
             <p v-if="editable && !d.routing_options.length" class="routing-tip text-warning">暂无含车间生产工序的生效路线，请先在工艺路线管理中维护并生效。</p>
             <div v-if="d.routing" class="routing-box">
               <span class="font-medium text-main">{{ d.routing.routing_name }} V{{ d.routing.version }}</span>
-              <span class="routing-path">{{ d.routing.path }}</span>
+              <span v-for="group in routingStages" :key="group.index" class="routing-path">
+                <b class="stage-name">{{ group.name }}</b> · {{ group.operations.map(op => op.operation_name).join(' › ') }}
+              </span>
+              <span v-if="!routingStages.length" class="routing-path">{{ d.routing.path }}</span>
             </div>
             <div v-else class="notice-alert">
               <i class="el-icon-warning text-warning" />
@@ -424,7 +426,7 @@
               <td><el-input-number v-model="r.fixed_qty" size="mini" :min="0" :precision="4" :controls="false" class="num-input" /></td>
               <td>
                 <el-select v-model="r.target_routing_operation_id" size="mini" clearable placeholder="不指定">
-                  <el-option v-for="op in d.operations" :key="op.routing_operation_id" :label="op.operation_name" :value="op.routing_operation_id" />
+                  <el-option v-for="op in d.operations" :key="op.routing_operation_id" :label="[op.stage_name, op.operation_name].filter(Boolean).join(' · ')" :value="op.routing_operation_id" />
                 </el-select>
               </td>
               <td><el-input v-model="r.remark" size="mini" maxlength="200" placeholder="备注" /></td>
@@ -449,6 +451,9 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
+import { capabilitySummary } from '@/utils/shipmentCapabilities'
+import { operationStageGroups } from '@/utils/operationStages'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
@@ -463,14 +468,17 @@ import TechnicalDrawingRegisterDialog from '@/components/technical-drawings/Tech
 import TechnicalDrawingThumbnail from '@/components/technical-drawings/TechnicalDrawingThumbnail.vue'
 import { getProductionTech, selectTechRouting, saveProductionTechBom, uploadProductionDrawing, deleteProductionDrawing, releaseProductionTech, searchProductionOptions } from '../../../api/erp/production'
 import { qty, shortDate, bomLabel, errorText, isCancel } from './mfg-helpers'
+import BomPricingInput from '@/components/bom/BomPricingInput.vue'
+import { pricingIssue } from '@/components/bom/conditionRules'
+import { pricingInputs, pricingPayload, pricingText, basePricingText } from '@/utils/performance-pricing'
 
 const CHANGE = { changed: '变更', added: '新增', removed: '停用', same: '沿用' }
 let uid = 0
 
 export default {
   name: 'ProductionTechDetail',
-  components: { EntityDetailDialogHost, FilePreviewDialog, BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingThumbnail },
-  mixins: [unitOptionsMixin, cachedPageRoute, createTabRefreshMixin(function () {
+  components: { BomPricingInput, EntityDetailDialogHost, FilePreviewDialog, BomItemPicker, TechnicalDrawingSourcePanel, TechnicalDrawingRegisterDialog, TechnicalDrawingThumbnail },
+  mixins: [salesRulesMixin, unitOptionsMixin, cachedPageRoute, createTabRefreshMixin(function () {
     if (!this.loading && !this.stdEdit && !this.hasTechDraft) this.load({ preserveView: true })
   })],
   data: () => ({
@@ -502,6 +510,7 @@ export default {
     editable() { return !!(this.d && this.d.can_manage && this.tech.status === 'pending' && this.wo.status === 'planned') },
     std() { return (this.d && this.d.operation_standards) || {} },
     stdNodes() { return this.std.nodes || [] },
+    routingStages() { return operationStageGroups(this.stdRows) },
     stdView() { return !!(this.std.permissions && this.std.permissions.view) },
     stdEdit() { return !!(this.std.permissions && this.std.permissions.edit) },
     hasTechDraft() {
@@ -544,13 +553,14 @@ export default {
   beforeDestroy() { this.itemPickerSequence += 1 },
   created() { this.load() },
   methods: {
+    capabilitySummary,
     qty,
     shortDate,
     bomLabel,
     goBack() {
       if (this.fromWorkOrder) return this.$router.push(`/production/work-orders/${this.pageRoute.params.id}`)
-      const { mode, status, keyword, page } = this.pageRoute.query
-      this.$router.push({ path: '/production/tech', query: { mode: mode === 'drawings' ? 'drawings' : 'workorders', status, keyword, page } })
+      const { mode, status, keyword, page, per_page } = this.pageRoute.query
+      this.$router.push({ path: '/production/tech', query: { mode: mode === 'drawings' ? 'drawings' : 'workorders', status, keyword, page, per_page } })
     },
     openDrawing(event, drawing) {
       event.preventDefault()
@@ -632,10 +642,11 @@ export default {
         ...n,
         _reverted: false,
         _saved_mode: n.performance_customized ? (n.performance_mode || 'inherit') : 'bom',
+        _saved_pricing: pricingInputs(n),
         setup_hours: this.minutesToHoursText(n.setup_minutes),
         unit_hours: this.minutesToHoursText(n.unit_minutes),
         performance_mode: n.performance_customized ? (n.performance_mode || 'inherit') : 'bom',
-        performance_percent: n.performance_rate === null || n.performance_rate === undefined ? '' : String(Number((Number(n.performance_rate) * 100).toFixed(4)))
+        ...pricingInputs(n)
       }))
     },
     revertStd(r) {
@@ -644,7 +655,7 @@ export default {
       r.unit_hours = this.minutesToHoursText(r.base_unit_minutes)
       if (this.stdEdit) {
         r.performance_mode = 'bom'
-        r.performance_percent = ''
+        Object.assign(r, pricingInputs({}))
       }
     },
     minutesToHoursText(v) { return v === null || v === undefined ? '' : String(Number((Number(v) / 60).toFixed(4))) },
@@ -656,12 +667,12 @@ export default {
       if (original !== null && original !== undefined && Number(s) === Number(this.minutesToHoursText(original))) return Number(original)
       return Number((Number(s) * 60).toFixed(4))
     },
-    percentText(v) { return v === null || v === undefined ? null : Number((Number(v) * 100).toFixed(4)) },
     stdPerformanceChanged(r) {
       if (!this.stdEdit) return false
-      const savedMode = r._reverted ? 'bom' : r._saved_mode
-      return r.performance_mode !== savedMode || (r.performance_mode === 'override'
-        && Number(r.performance_percent) !== this.percentText(r._reverted ? null : r.performance_rate))
+      if (r.performance_mode !== (r._reverted ? 'bom' : r._saved_mode)) return true
+      if (r.performance_mode !== 'override') return false
+      const key = r.pricing_mode === 'fixed_piece_rate' ? 'fixed_unit_price' : 'performance_percent'
+      return r.pricing_mode !== r._saved_pricing.pricing_mode || r[key] !== r._saved_pricing[key]
     },
     rowChanged(r) {
       if (this.normMinutes(r.setup_hours, r.base_setup_minutes) !== this.minuteValue(r.base_setup_minutes)) return true
@@ -676,25 +687,21 @@ export default {
     stdBasePerf(r) {
       const source = r.base_performance_source
       if (source === 'zero') return '明确不计'
-      const rate = r.base_performance_rate
-      if (rate === null || rate === undefined) return '未配置'
-      const pct = this.percentText(rate) + '%'
+      const pct = basePricingText(r)
       const label = { bom: '本BOM', category: '分类模板', default: '默认模板' }[source]
       return label ? `${pct} · ${label}` : pct
     },
     stdResolvedText(r) {
       if (r.performance_mode === 'bom' && this.tech.status === 'pending') return this.stdBasePerf(r)
       if (r.performance_mode === 'override') {
-        const p = String(r.performance_percent ?? '').trim()
-        return p === '' ? '保存后显示' : `${p}% · 本单`
+        return pricingIssue(r) || pricingText(pricingPayload(r)) + ' · 本单'
       }
       if (r.performance_mode === 'zero') return '明确不计（本单）'
       if (!['inherit', 'bom'].includes(r._saved_mode)) return '保存后显示'
       const res = r.resolved || {}
-      const pct = this.percentText(res.rate)
-      if (pct === null) return res.source === 'zero' ? '明确不计' : '未配置'
+      const price = pricingText(res)
       const label = { bom: '本BOM', category: '分类模板', default: '默认模板' }[res.source]
-      return label ? `${pct}% · ${label}` : `${pct}%`
+      return label ? `${price} · ${label}` : price
     },
     stdPillClass(r) {
       if (r.performance_mode === 'override' || r.performance_mode === 'zero') return 'ok'
@@ -711,10 +718,8 @@ export default {
           const v = String(r[key] ?? '').trim()
           if (v !== '' && (!/^\d+(\.\d+)?$/.test(v) || Number(v) * 60 > 999999)) return this.$message.error(`「${r.operation_name}」的${label}须为不小于 0 的小时数，留空表示未设`)
         }
-        if (this.stdEdit && r.performance_mode === 'override') {
-          const v = String(r.performance_percent ?? '').trim()
-          if (!/^\d+(\.\d{1,4})?$/.test(v) || !(Number(v) > 0) || Number(v) > 100) return this.$message.error(`「${r.operation_name}」的提成比例须大于 0 且不超过 100`)
-        }
+        const issue = this.stdEdit && pricingIssue(r)
+        if (issue) return this.$message.error(`「${r.operation_name}」的${issue}`)
       }
       const standards = dirty.map(r => {
         const rec = { routing_operation_id: r.routing_operation_id }
@@ -726,8 +731,7 @@ export default {
           }
         }
         if (this.stdEdit && r.performance_mode !== 'bom' && ((r.performance_customized && !r._reverted) || this.stdPerformanceChanged(r))) {
-          rec.performance_mode = r.performance_mode
-          rec.performance_rate = r.performance_mode === 'override' ? Number((Number(r.performance_percent) / 100).toFixed(6)) : null
+          Object.assign(rec, pricingPayload(r))
         }
         return rec
       })
@@ -1388,6 +1392,7 @@ export default {
 }
 
 .table-shell {
+  container-type: inline-size;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -1676,6 +1681,58 @@ export default {
 }
 .std-table .row-custom td {
   background: #f0fdf4;
+}
+.stage-name {
+  color: #008b4b;
+  overflow-wrap: anywhere;
+}
+.capability-note {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.45;
+  color: #64748b;
+}
+@container (max-width: 1340px) {
+  .std-table,
+  .std-table tbody {
+    display: block;
+  }
+  .std-table thead {
+    display: none;
+  }
+  .std-table tr {
+    display: grid;
+    grid-template-columns: 40px repeat(2, minmax(0, 1fr)) minmax(0, 1.45fr) repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .std-table td {
+    min-width: 0;
+    padding: 7px 5px;
+    overflow-wrap: anywhere;
+    border-bottom: 0;
+  }
+  .std-table td[data-label]::before {
+    display: block;
+    color: #64748b;
+    margin-bottom: 4px;
+    content: attr(data-label);
+  }
+  .std-table .stage-name {
+    grid-column: 3;
+  }
+  .std-table .text-secondary.small {
+    grid-column: 4;
+  }
+  .std-table .mode-cell {
+    grid-column: 1 / 4;
+  }
+  .std-table .perf-mode-group {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .std-table .perf-mode-group ::v-deep .el-radio-button__inner {
+    padding: 6px;
+  }
 }
 .std-pill {
   display: inline-block;

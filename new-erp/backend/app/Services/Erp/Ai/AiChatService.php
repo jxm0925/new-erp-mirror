@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Erp\Ai;
 
 use App\Models\Erp\{AiAgent, AiInvocationLog, AiMessage, AiSession};
+use App\Services\Erp\Attendance\{AttendanceAccessService, AttendanceAiReviewService};
 use App\Services\Erp\AuthContextService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -83,6 +84,8 @@ final class AiChatService
         private readonly AiChatAttachmentAdminService $attachmentAdmin,
         private readonly AiContextCompressionService $compression,
         private readonly AiPersonalMemoryService $memories,
+        private readonly AttendanceAiReviewService $attendanceReviews,
+        private readonly AttendanceAccessService $attendanceAccess,
     ) {}
 
     private function canAnalyzeCost(object $actor, array $permCodes): bool
@@ -104,6 +107,10 @@ final class AiChatService
 
     private function assertAgentLevel(string $level, array $agent, object $actor, array $permCodes): void
     {
+        if ($agent['code'] === AiAgentService::ATTENDANCE_ASSISTANT) {
+            abort_unless($agent['security_level'] === 'L2', 403);
+            $this->attendanceAccess->authorize($actor, 'attendance.view');
+        }
         $cost = $agent['security_level'] === 'L3';
         abort_unless(($level === 'L3') === $cost, 422, self::LEVEL_MISMATCH);
         if ($cost) {
@@ -224,6 +231,7 @@ final class AiChatService
         $sessionData['context_compression'] = $this->compression->status($session, $messages, $archive, $parentId, $systemTokens, $contextWindow);
         $canViewAmounts = $this->tools->canViewAmounts($actor, $permCodes);
         $intentAgents = [];
+        $attendanceGrants = null;
         if (!empty($selection['session_agent'])) $intentAgents[$selection['session_agent']['code']] = $selection['session_agent'];
         foreach ($messages['data'] as $index => $message) {
             if (($message['role'] ?? null) === 'assistant') {
@@ -237,6 +245,10 @@ final class AiChatService
                 $messages['data'][$index]['attachments_json'] = $this->storage->previews($message['attachments_json'], (int) $actor->legacy_id);
             }
             if (is_array($message['structured_card_json'] ?? null)) {
+                $stored = $message['structured_card_json'];
+                if (($stored['type'] ?? null) === AttendanceAiReviewService::TYPE || isset($stored['attendance_card'])) {
+                    $attendanceGrants ??= $this->attendanceReviews->grants($actor);
+                }
                 // 会话可换智能体且密级只升不降，按该条消息的来源复核，不能把旧 L1 建议当作 L2 原地执行。
                 $code = (string) ($message['agent_code'] ?? '');
                 if (!empty($message['structured_card_json']['intent_suggestions']) && $session->security_level !== 'L3'
@@ -244,7 +256,8 @@ final class AiChatService
                     $intentAgents[$code] ??= $this->agents->findForWorkspace($code, $actor, $permCodes) ?? [];
                 }
                 $messages['data'][$index]['structured_card_json'] = $this->visibleCard(
-                    $message['structured_card_json'], $session, $actor, $permCodes, $canViewAmounts, $intentAgents[$code] ?? []
+                    $stored, $session, $actor, $permCodes, $canViewAmounts, $intentAgents[$code] ?? [],
+                    attendanceGrants: $attendanceGrants,
                 );
             }
         }
@@ -281,9 +294,25 @@ final class AiChatService
     /** 历史与续写的 SSE 共享同一份权限投影，摘要和曾有权查看的金额不能从旧卡片回流。 */
     private function visibleCard(
         array $card, AiSession $session, object $actor, array $permCodes, bool $canViewAmounts, array $agentContext, bool $newReply = false,
+        ?array $attendanceGrants = null,
     ): ?array {
         unset($card['_context_summary'], $card['_context_metrics'], $card['_lead_queries']);
         if (($card['type'] ?? null) === 'context_meta') return null;
+        $primaryAttendance = ($card['type'] ?? null) === AttendanceAiReviewService::TYPE;
+        if ($primaryAttendance || isset($card['attendance_card'])) {
+            $attendance = $primaryAttendance ? $card : $card['attendance_card'];
+            $visible = $session->security_level !== 'L3' ? $this->attendanceReviews->project($attendance, $actor, $attendanceGrants) : [];
+            if (empty($visible['rule_draft']) && empty($visible['schedule_draft'])
+                && empty($visible['memory_suggestions']) && empty($visible['action_drafts'])) {
+                if ($primaryAttendance) {
+                    $card = array_intersect_key($card, array_flip(['intent_suggestions', 'secondary_paged_tables', 'continuation_meta']));
+                    if (!$card) return null;
+                    $card['type'] = isset($card['secondary_paged_tables']) || isset($card['continuation_meta'])
+                        ? 'continuation_notice' : 'intent_suggestions';
+                } else unset($card['attendance_card']);
+            } elseif ($primaryAttendance) $card = $visible;
+            else $card['attendance_card'] = $visible;
+        }
         $suggestions = $card['intent_suggestions'] ?? null;
         unset($card['intent_suggestions']);
         if ($session->security_level !== 'L3' && is_array($suggestions)) {
@@ -296,7 +325,8 @@ final class AiChatService
         // 新回复刚按模型原始输入校验过，不能再用去掉非法字段后的结果覆盖本次错误和可选项。
         if ($newReply && in_array($card['type'] ?? null, AiPrefillCardService::LEAD_TYPES, true)) return $card;
         if ($session->security_level !== 'L3' && in_array($card['type'] ?? null, AiPrefillCardService::TYPES, true)) {
-            return $this->prefills->refresh($card, $session, $actor, $permCodes);
+            return $this->prefills->refresh($card, $session, $actor, $permCodes)
+                + array_intersect_key($card, ['attendance_card' => true]);
         }
         return $card;
     }
@@ -336,7 +366,7 @@ final class AiChatService
     private function savedTable(?array $message, int $index): array
     {
         $card = $message['structured_card_json'] ?? null;
-        if (in_array($card['type'] ?? null, [...AiPrefillCardService::TYPES, 'proposal_doc'], true)) {
+        if (in_array($card['type'] ?? null, [...AiPrefillCardService::TYPES, 'proposal_doc', AttendanceAiReviewService::TYPE], true)) {
             $card = $card['secondary_paged_tables'] ?? null;
         }
         $table = $card['tables'][$index] ?? null;
@@ -505,6 +535,15 @@ final class AiChatService
         // 运行时补充协议，已发布的系统版本不需要重新初始化。创建智能体仍只输出原草稿。
         if (!$cost && $agent['code'] !== 'agent_builder') {
             if ($agent['security_level'] === 'L2') {
+                if (array_intersect(AiToolRegistry::ATTENDANCE_TOOLS, $agent['tool_codes'] ?? [])) {
+                    $prompt .= "\n考勤工具仅供内部使用。打卡需结合排班、审批与核验结论，不能把考勤信息传给其他工具。"
+                        .'仅按本轮授权查询或起草。所有修改都由用户在审核卡片中确认，工具预检通过不代表已经执行。';
+                    if ($agent['code'] === AiAgentService::ATTENDANCE_ASSISTANT) {
+                        $prompt .= "\n".$this->attendanceReviews->promptSegment($this->attendanceReviews->grants($actor));
+                    } elseif ($agent['code'] === 'general') {
+                        $prompt .= '通用助手只查考勤。需要起草时可使用考勤与排班助手。';
+                    }
+                }
                 $prefillCodes = $this->auth->isSuperAdmin($actor)
                     ? [...$permCodes, 'sales_order.create', 'crm.opportunity.follow', 'crm.opportunity.view',
                         'crm.lead.view', 'crm.lead.create', 'crm.lead.edit', 'crm.lead.assign'] : $permCodes;
@@ -539,6 +578,9 @@ final class AiChatService
     /** 只在发送给模型的副本中追加索引，保持 Registry 对外协议和业务追踪不变。 */
     private function displayPayload(array &$candidates, array $tool, array $args, string $payload, bool $canViewAmounts): string
     {
+        // 新查询采用自己的分页上限。不能把预检工具、明细或月历注册为可从表格接口重放的调用。
+        if (in_array($tool['code'], AiToolRegistry::ATTENDANCE_TOOLS, true)
+            && !in_array($tool['code'], [AiToolRegistry::ATTENDANCE, AiToolRegistry::ATTENDANCE_RULES], true)) return $payload;
         if (!in_array($tool['source_type'], AiPagedTableService::SOURCES, true)
             || in_array($tool['code'], [...AiToolRegistry::PERSONAL_TOOLS, AiToolRegistry::CRM_LEAD_OPTIONS, ...AiToolRegistry::CRM_LEAD_ACTION_TOOLS], true)) {
             return $payload;
@@ -589,22 +631,26 @@ final class AiChatService
         return $selected;
     }
 
-    private function extractVision(array $images, string $text, array $target, object $actor, string $level, callable $onEvent): array
-    {
+    private function extractVision(
+        array $images, string $text, array $target, object $actor, string $level, callable $onEvent, string $agentCode,
+    ): array {
         // 预检之后可能已完成自动压缩或上一批识图，发送每批图片前按真实消耗复核。
         $this->modelPolicy->assertCanInvokeModel($actor, $target['service_code'], $target['model_name'], 'pc_chat', isVisionRelay: true);
         $vision = $this->gateway->extractImageContext($images, $text, [
             'service_code' => $target['service_code'], 'model_name' => $target['model_name'], 'on_ping' => fn () => $onEvent('ping', []),
+            'domain_instructions' => $agentCode === AiAgentService::ATTENDANCE_ASSISTANT
+                ? \App\Services\Erp\Attendance\AttendanceAiVisionService::domainInstructions() : null,
         ]);
         if ($vision['model_name'] !== '') $this->gateway->logAuxiliaryCall($actor, $vision, 'ai.vision.extract', $level);
         return $vision;
     }
 
-    private function recognizeImages(array $images, string $userText, array $target, object $actor, string $level, callable $onEvent): array
-    {
+    private function recognizeImages(
+        array $images, string $userText, array $target, object $actor, string $level, callable $onEvent, string $agentCode,
+    ): array {
         $start = ['tool' => 'ai.vision.extract', 'name' => '图片识别 · '.$target['provider_name'].' '.$target['model_name']];
         $onEvent('tool_start', $start);
-        $vision = $this->extractVision($images, $userText, $target, $actor, $level, $onEvent);
+        $vision = $this->extractVision($images, $userText, $target, $actor, $level, $onEvent, $agentCode);
         // 轨迹只记计数和耗时，识别原文和图片均不进入 SSE 工具事件或调用日志。
         $trace = $start + ['ok' => $vision['ok'], 'latency_ms' => $vision['latency_ms'], 'ms' => $vision['latency_ms'],
             'summary' => $vision['ok'] ? '已识别 '.count($images).' 张图片。' : '图片识别失败，已停止本轮回答。'];
@@ -637,7 +683,7 @@ final class AiChatService
 
     private function archiveExecution(
         array $tool, array $args, array $manifests, object $actor, array $selected, string $level,
-        callable $onEvent, array &$usage, int $pendingTokens,
+        callable $onEvent, array &$usage, int $pendingTokens, string $agentCode,
     ): array {
         $started = microtime(true);
         $ok = $denied = false;
@@ -660,7 +706,7 @@ final class AiChatService
                 abort_unless(is_string($question) && mb_strlen($question) <= 500, 422, '识图问题请控制在 500 字以内。');
                 $images = $this->archives->getImages($id, $index, $actor);
                 $target = $this->visionTarget($actor, $selected, 1, archive: true, pendingTokens: $pendingTokens);
-                $vision = $this->extractVision($images, $question, $target, $actor, $level, $onEvent);
+                $vision = $this->extractVision($images, $question, $target, $actor, $level, $onEvent, $agentCode);
                 foreach (array_keys($usage) as $field) $usage[$field] = min(1000000000, $usage[$field] + (int) $vision[$field]);
                 abort_unless($vision['ok'], 422, $vision['error_message'] ?: '本次识图失败。');
                 $payload = $file + ['text' => $vision['text']];
@@ -906,6 +952,7 @@ final class AiChatService
         $reasoning = '';
         $traces = [];
         $candidates = $selectedViews = [];
+        $attendanceCard = $attendanceContext = [];
         $chatUsage = $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0];
         $lastRoundPromptTokens = $lastRoundCompletionTokens = $systemTokens = 0;
         $round = 0;
@@ -968,6 +1015,13 @@ final class AiChatService
             $parent = $original ?? $this->persistQuestion($id, $actor, $permCodes, $agent, $data, $archive, $attachment, $defaultPrompt, $branch);
             yield;
             $this->assertAgentLevel($session->security_level, $agent, $actor, $permCodes);
+            // 续调只接当前分支的上一条审核稿，不能用会话中另一分支或其他员工的草案作底稿。
+            if (!empty($parent['parent_id']) && array_intersect(AiToolRegistry::ATTENDANCE_CARD_TOOLS, array_keys($catalog))) {
+                $previous = $this->message($id, (int) $parent['parent_id'], $archive);
+                if (($previous['agent_code'] ?? null) === $agent['code']) {
+                    $attendanceContext = $this->attendanceReviews->previous($previous, $actor);
+                }
+            }
             $messages = [['role' => 'system', 'content' => $this->systemPrompt($agent, $summary, $actor, $permCodes, !$target)]];
             $systemTokens = $this->compression->estimateTokens($messages[0]['content']) + count($modelTools) * 120;
             $onEvent('meta', ['trace_id' => $trace, 'session_id' => $id, 'user_message_id' => $parent['id'],
@@ -1005,7 +1059,7 @@ final class AiChatService
                 } else {
                     foreach ($batches as $batch) {
                         if (connection_aborted()) { $status = 'stopped'; break; }
-                        [$vision, $visionTrace] = $this->recognizeImages($batch, $parent['content'], $visionTarget, $actor, $level, $onEvent);
+                        [$vision, $visionTrace] = $this->recognizeImages($batch, $parent['content'], $visionTarget, $actor, $level, $onEvent, $agent['code']);
                         $traces[] = $visionTrace;
                         foreach (array_keys($usage) as $field) $usage[$field] = min(1000000000, $usage[$field] + (int) $vision[$field]);
                         if (!$vision['ok']) {
@@ -1141,8 +1195,26 @@ final class AiChatService
                         $execution = ['payload_for_llm' => '{"error":"tool_not_allowed_or_invalid_arguments"}',
                             'trace_summary' => ['tool' => $allowed ? $code : 'unknown', 'name' => $tool['name'], 'summary' => '工具未授权或参数不合法', 'ms' => 0, 'ok' => false, 'denied' => !$allowed]];
                     } elseif ($isArchive) {
-                        $execution = $this->archiveExecution($tool, $args, $manifests, $actor, $selected, $level, $onEvent, $usage, array_sum($chatUsage));
-                    } else $execution = $this->tools->execute($code, $args, $actor, $permCodes, $agent['security_level']);
+                        $execution = $this->archiveExecution($tool, $args, $manifests, $actor, $selected, $level, $onEvent, $usage, array_sum($chatUsage), $agent['code']);
+                    } else {
+                        $execution = $this->tools->execute($code, $args, $actor, $permCodes, $agent['security_level'],
+                            attendanceContext: $attendanceCard + $attendanceContext);
+                    }
+                    // 只接收内置工具成功时的旁路数据。正文、工具参数和外部工具返回的同名字段都不能生成可执行卡。
+                    if ($allowed && in_array($code, AiToolRegistry::ATTENDANCE_CARD_TOOLS, true)) {
+                        if ($execution['trace_summary']['ok'] && isset($execution['_attendance_card'])) {
+                            $attendanceCard = $this->attendanceReviews->merge($attendanceCard, $execution['_attendance_card']);
+                        } elseif ($code === 'erp.attendance.draft_rule') {
+                            unset($attendanceCard['rule_draft']);
+                        } elseif ($code === 'erp.attendance.draft_schedule') {
+                            unset($attendanceCard['schedule_draft']);
+                        }
+                    } elseif ($code === AiToolRegistry::ATTENDANCE_RULES && $execution['trace_summary']['ok'] && !empty($args['inspect'])) {
+                        $facts = json_decode($execution['payload_for_llm'], true);
+                        if (isset($facts['department_legacy_id'], $facts['expected_version'])) {
+                            $attendanceContext['rule_versions'][$facts['department_legacy_id']] = $facts['expected_version'];
+                        }
+                    }
                     // 已进入线索录入分步选项时，继续追问缺项即可，不能再弹一次录入建议。
                     if ($code === AiToolRegistry::CRM_LEAD_OPTIONS && ($args['scope'] ?? 'entry_form') === 'entry_form') {
                         $leadEntry = true;
@@ -1200,6 +1272,19 @@ final class AiChatService
             $replaceContent = $plain !== $content || $plainReasoning !== $reasoning || in_array(null, $pendingText, true);
             $content = $plain;
             $reasoning = $plainReasoning;
+            $hasAttendance = !empty($attendanceCard['rule_draft']) || !empty($attendanceCard['schedule_draft'])
+                || !empty($attendanceCard['action_drafts']) || !empty($attendanceCard['memory_suggestions']);
+            if ($hasAttendance && $status === 'completed' && !$target) {
+                if (trim($content) === '') {
+                    $content = '已生成待审核卡片，请核对后再确认。';
+                    $replaceContent = true;
+                }
+                if (isset($attendanceCard['rule_draft']) && !$attendanceCard['rule_draft']['effective_confirmed']
+                    && !preg_match('/哪天|哪一[日天]|何时|什么时候|请.{0,10}生效日/u', $content)) {
+                    $content .= "\n\n这份规则从哪一天生效？";
+                    $replaceContent = true;
+                }
+            }
             if ($status === 'completed' && trim($content) === '') {
                 $status = 'failed';
                 $errorCode = 'empty_response';
@@ -1234,6 +1319,10 @@ final class AiChatService
                     if ($selectedViews) {
                         $calls = $this->firstPages($selectedViews, $actor, $permCodes, $agent['security_level']);
                         $tables = $this->pagedTables->buildCard($calls, $this->tools->canViewAmounts($actor, $permCodes));
+                    }
+                    if ($hasAttendance && !$target && $agent['security_level'] === 'L2' && $session->security_level !== 'L3') {
+                        if (!$card) $card = $attendanceCard;
+                        else $card['attendance_card'] = $attendanceCard;
                     }
                     if (!$card) $card = $tables;
                     elseif ($tables) $card['secondary_paged_tables'] = $tables;

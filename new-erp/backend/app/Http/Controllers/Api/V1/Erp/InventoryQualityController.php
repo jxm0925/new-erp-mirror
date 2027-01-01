@@ -7,10 +7,12 @@ use App\Http\Controllers\Concerns\AuthorizesErpPermissions;
 use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\InventoryQualityEvent;
 use App\Models\Erp\InventoryTransactionItem;
-use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryQualityApplicationService;
 use App\Services\Erp\PurchaseExchangeApplicationService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class InventoryQualityController extends Controller
 {
@@ -88,28 +90,29 @@ class InventoryQualityController extends Controller
 
     public function store(Request $request, InventoryQualityApplicationService $service)
     {
-        $this->erpAuthorize($request, 'inventory.quality.handle');
-        $payload = $request->validate([
-            'inventory_balance_id' => 'required|exists:erp_inventory_balances,id',
-            'serial_no' => 'nullable|string|max:120',
-            'issue_qty' => 'required|numeric|min:0.00000001',
-            'issue_category' => 'required|in:function_failure,appearance_damage,performance_abnormal,missing_parts,other',
-            'issue_description' => 'required|string|max:1000',
-            'handling_method' => 'required|in:return_supplier,exchange',
-            'responsible_party' => 'required|in:supplier,warehouse,logistics,internal,undetermined',
-            'attachments' => 'nullable|array',
-            'attachments.*.name' => 'required_with:attachments|string|max:255',
-            'attachments.*.url' => 'required_with:attachments|string|max:1000',
-            'remark' => 'nullable|string|max:1000',
-        ]);
-        $user = app(AuthContextService::class)->currentUser($request);
-        abort_unless($user, 401, '未登录或登录已过期。');
+        $user = $this->erpAuthorize($request, 'inventory.quality.handle');
+        // 字典的共享锁必须一直持有到质量事件落库，防止校验通过后并发删码。
+        $event = DB::transaction(function () use ($request, $user, $service) {
+            $settings = app(SystemSettingService::class);
+            $payload = $request->validate([
+                'inventory_balance_id' => 'required|exists:erp_inventory_balances,id',
+                'serial_no' => 'nullable|string|max:120',
+                'issue_qty' => 'required|numeric|min:0.00000001',
+                'issue_category' => ['required', 'string', 'max:60', Rule::in(array_column($settings->qualityIssueCategories(true), 'code'))],
+                'issue_description' => 'required|string|max:1000',
+                'handling_method' => 'required|in:return_supplier,exchange',
+                'responsible_party' => ['required', 'string', 'max:40', Rule::in(array_column($settings->qualityResponsibleParties(true), 'code'))],
+                'attachments' => 'nullable|array',
+                'attachments.*.name' => 'required_with:attachments|string|max:255',
+                'attachments.*.url' => 'required_with:attachments|string|max:1000',
+                'remark' => 'nullable|string|max:1000',
+            ], [
+                'issue_category.in' => '请选择已启用的质检问题分类。',
+                'responsible_party.in' => '请选择已启用的质检责任方。',
+            ]);
 
-        $event = $service->create(
-            $payload,
-            $user?->legacy_id,
-            $user?->nickname ?: $user?->username,
-        );
+            return $service->create($payload, $user->legacy_id, $user->nickname ?: $user->username);
+        }, 5);
 
         return response()->json([
             'message' => '库存质量事件已创建，问题库存已冻结并生成对应处理单。',

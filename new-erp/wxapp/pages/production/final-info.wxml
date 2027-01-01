@@ -1,3 +1,9 @@
+<template name="shipment-funding-tag">
+  <text wx:if="{{funding}}" class="funding-tag {{funding.blocked ? 'blocked' : 'released'}}">{{funding.label}}</text>
+</template>
+<template name="shipment-funding-alert">
+  <view wx:if="{{funding.blocked}}" class="funding-alert"><text class="f-bold">{{funding.label}}：</text>{{funding.message}}</view>
+</template>
 <template name="final-flags">
   <view wx:if="{{flags.length}}" class="f-flags"><text wx:for="{{flags}}" wx:key="text" class="f-tag {{item.tone}}">{{item.text}}</text></view>
 </template>

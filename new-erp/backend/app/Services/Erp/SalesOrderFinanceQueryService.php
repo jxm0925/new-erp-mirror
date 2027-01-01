@@ -59,7 +59,7 @@ class SalesOrderFinanceQueryService
     public function categories()
     {
         return ItemCategory::where('category_type', 'item')->where('management_scope', 'factory')
-            ->orderBy('sort_order')->orderBy('id')->get(['id', 'parent_id', 'category_name']);
+            ->orderBy('sort_order')->orderBy('id')->get(ItemCategory::TREE_COLUMNS);
     }
 
     private function factoryPurchaseDocument(Builder $query): void

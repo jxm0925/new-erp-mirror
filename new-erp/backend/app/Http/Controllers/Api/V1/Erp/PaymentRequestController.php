@@ -23,13 +23,13 @@ final class PaymentRequestController extends Controller
 
     public function meta(Request $request): array
     {
-        $actor = $this->access->authorize($request);
+        $actor = $this->access->authorizeRead($request);
         return ['data' => $this->queries->meta($request->query(), $actor, $this->perPage($request))];
     }
 
     public function index(Request $request): array
     {
-        $actor = $this->access->authorize($request);
+        $actor = $this->access->authorizeRead($request);
         $params = $request->query();
         if (in_array($params['mine_only'] ?? null, ['true', 'false'], true)) {
             $params['mine_only'] = $request->boolean('mine_only');
@@ -46,7 +46,7 @@ final class PaymentRequestController extends Controller
 
     public function show(Request $request, int $id): array
     {
-        return ['data' => $this->queries->detail($id, $this->access->authorize($request))];
+        return ['data' => $this->queries->detail($id, $this->access->authorizeRead($request))];
     }
 
     public function pay(Request $request, int $id): array

@@ -2,14 +2,14 @@
   <div id="app" class="erp-layout" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <router-view v-if="$route.path === '/login' || isPublicDisplay" />
     <template v-else>
-      <aside class="erp-sidebar" @click.capture="markMenuNavigation">
+      <aside ref="sidebar" class="erp-sidebar" @click.capture="markMenuNavigation">
         <div class="erp-brand">
           <svg class="brand-logo-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
             <polygon points="12,1 22,7 12,13 2,7" fill="#12d39a" />
             <polygon points="2,7 12,13 12,23 2,17" fill="#00a978" />
             <polygon points="22,7 12,13 12,23 22,17" fill="#008b67" />
           </svg>
-          <span>ERP系统</span>
+          <span :title="$brand.system_name" class="brand-name">{{ $brand.system_name }}</span>
         </div>
 
         <router-link class="console-link" :aria-label="homeTitle" :class="{ active: $route.path.startsWith('/console') }" :to="tagDestination('/console')">
@@ -40,20 +40,34 @@
               <template v-for="item in visibleItems(section.items)">
                 <div v-if="item.children" :key="item.name" class="menu-subgroup">
                   <span>{{ item.name }}</span>
-                  <router-link
-                    v-for="child in visibleItems(item.children)"
-                    :key="child.to"
-                    :to="tagDestination(child.to)"
-                    :class="{ 'router-link-active': isItemActive(child) }"
-                  >
-                    <i :class="child.icon || 'el-icon-menu'" class="sub-menu-icon" />
-                    <span class="sub-menu-text">{{ child.name }}</span>
-                  </router-link>
+                  <template v-for="child in visibleItems(item.children)">
+                    <a v-if="child.isExternal" :key="child.to" :href="child.to" target="_blank" rel="noopener noreferrer" :title="child.name">
+                      <i :class="child.icon || 'el-icon-menu'" class="sub-menu-icon" />
+                      <span class="sub-menu-text">{{ child.name }}</span>
+                      <i class="el-icon-link" aria-label="新标签页打开" />
+                    </a>
+                    <router-link
+                      v-else
+                      :key="child.to"
+                      :to="tagDestination(child.to)"
+                      active-class="menu-route-includes"
+                      :class="{ 'router-link-active': isItemActive(child) }"
+                    >
+                      <i :class="child.icon || 'el-icon-menu'" class="sub-menu-icon" />
+                      <span class="sub-menu-text">{{ child.name }}</span>
+                    </router-link>
+                  </template>
                 </div>
+                <a v-else-if="item.isExternal" :key="item.to" :href="item.to" target="_blank" rel="noopener noreferrer" :title="item.name">
+                  <i :class="item.icon || 'el-icon-menu'" class="sub-menu-icon" />
+                  <span class="sub-menu-text">{{ item.name }}</span>
+                  <i class="el-icon-link" aria-label="新标签页打开" />
+                </a>
                 <router-link
                   v-else
                   :key="item.to"
                   :to="tagDestination(item.to)"
+                  active-class="menu-route-includes"
                   :class="{ 'router-link-active': isItemActive(item) }"
                 >
                   <i :class="item.icon || 'el-icon-menu'" class="sub-menu-icon" />
@@ -64,11 +78,6 @@
           </el-collapse-transition>
         </section>
 
-        <button class="collapse" type="button" :aria-label="sidebarCollapsed ? '展开菜单' : '收起菜单'" @click="sidebarCollapsed = !sidebarCollapsed">
-          <i :class="sidebarCollapsed ? 'el-icon-s-unfold' : 'el-icon-s-fold'" />
-          <span>{{ sidebarCollapsed ? '展开菜单' : '收起菜单' }}</span>
-          <i v-if="!sidebarCollapsed" class="el-icon-d-arrow-left collapse-tail" />
-        </button>
       </aside>
 
       <main class="erp-shell">
@@ -116,12 +125,20 @@
               :is-session-current="isCurrentSession"
               @navigate="navigateToTag"
             />
-            <span class="avatar">{{ userInitial }}</span>
-            <div class="user-meta-block">
-              <strong class="user-name">{{ currentUser.nickname || currentUser.username || '用户' }}</strong>
-              <small class="user-scope">{{ dataScopeText }}</small>
-            </div>
-            <el-button type="text" class="btn-logout" @click="logout"><i class="el-icon-switch-button" /> 退出</el-button>
+            <el-dropdown trigger="click" @command="handleAccountCommand">
+              <button type="button" class="account-trigger" :disabled="loggingOut">
+                <span class="avatar">{{ userInitial }}</span>
+                <span class="user-meta-block">
+                  <strong class="user-name">{{ currentUser.nickname || currentUser.username || '用户' }}</strong>
+                  <small class="user-scope">{{ dataScopeText }}</small>
+                </span>
+                <i class="el-icon-arrow-down" />
+              </button>
+              <el-dropdown-menu slot="dropdown">
+                <el-dropdown-item command="password" icon="el-icon-lock">修改密码</el-dropdown-item>
+                <el-dropdown-item command="logout" divided icon="el-icon-switch-button">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </el-dropdown>
           </div>
         </header>
 
@@ -166,15 +183,22 @@
           </tab-keep-alive>
         </section>
       </main>
+      <change-password-dialog
+        v-if="passwordVisible"
+        @close="passwordVisible = false"
+        @changed="logout(true)"
+      />
     </template>
   </div>
 </template>
 
 <script>
+import { loadBrand } from './utils/brandConfig'
 import GlobalSearchBar from './components/common/GlobalSearchBar.vue'
+import ChangePasswordDialog from './components/common/ChangePasswordDialog.vue'
 import NotificationCenter from './components/common/NotificationCenter.vue'
 import TabKeepAlive from './components/common/TabKeepAlive'
-import { buildMenuSections } from './utils/menuNav'
+import { buildMenuSections, matchingMenuItem } from './utils/menuNav'
 import { canAccessRoute } from './utils/routeAccess'
 import { logout as apiLogout, me as getCurrentSession } from './api/erp/auth'
 
@@ -191,9 +215,9 @@ function isTabRoute(route) {
 }
 
 export default {
-  components: { GlobalSearchBar, NotificationCenter, TabKeepAlive },
+  components: { GlobalSearchBar, NotificationCenter, TabKeepAlive, ChangePasswordDialog },
   provide() {
-    return { currentMenuTitle: () => this.getMenuNameForPath(this.$route.path) }
+    return { currentMenuTitle: () => this.getMenuNameForPath(this.$route.fullPath) }
   },
   data: () => ({
     // 左侧导航完全来自后台菜单管理（登录/刷新会话时下发，已按当前账号权限过滤）。
@@ -207,6 +231,7 @@ export default {
     notificationSession: null,
     notificationGeneration: 0,
     loggingOut: false,
+    passwordVisible: false,
     visitedViews: [],
     shellDestination: null,
     cacheSessionKey: storedSession().key,
@@ -224,6 +249,24 @@ export default {
     isPublicDisplay() { return this.$route.meta.public === true && this.$route.meta.fullscreen === true },
     menuSections() {
       return buildMenuSections(this.menus, this.$router, { profile: this.profile, permissions: this.permissions })
+    },
+    menuItems() {
+      return this.menuSections.flatMap(section => section.items.flatMap(item => item.children || [item]))
+    },
+    menuPathsWithQuery() {
+      return new Set(this.menuItems.filter(item => !item.isExternal && Object.keys(item.query).length).map(item => item.path))
+    },
+    activeMenuItem() {
+      const route = this.$route
+      const exact = matchingMenuItem(this.menuItems, route)
+      if (exact) return exact
+      const parent = route.meta.parentPath
+      if (parent && parent !== route.path) {
+        const match = matchingMenuItem(this.menuItems, { path: parent, query: route.query })
+        if (match) return match
+      }
+      return this.menuItems.filter(item => !item.isExternal && !Object.keys(item.query).length && route.path.startsWith(item.path + '/'))
+        .sort((a, b) => b.path.length - a.path.length)[0]
     },
     userInitial() {
       return (this.currentUser.nickname || this.currentUser.username || '用').slice(0, 1)
@@ -267,31 +310,37 @@ export default {
     }
   },
   created() {
+    loadBrand()
+    window.addEventListener('focus', loadBrand)
     this.refreshSession()
     window.addEventListener('erp:menus-updated', this.refreshSession)
     window.addEventListener('erp:session-cleared', this.syncStoredSession)
     window.addEventListener('storage', this.syncStoredSession)
   },
   beforeDestroy() {
+    window.removeEventListener('focus', loadBrand)
     window.removeEventListener('erp:menus-updated', this.refreshSession)
     window.removeEventListener('erp:session-cleared', this.syncStoredSession)
     window.removeEventListener('storage', this.syncStoredSession)
     this.resetNotifications()
   },
   watch: {
+    '$brand.system_name'() {
+      document.title = this.titleForRoute(this.$route) + ' - ' + this.$brand.system_name
+    },
     '$route': {
       immediate: true,
       handler(to, from) {
         if (!from) this.loadVisitedViews()
         this.isRouterAlive = true
         if (to.meta.public === true && to.meta.fullscreen === true) {
-          document.title = `${this.titleForRoute(to)} - 简谈ERP`
+          document.title = `${this.titleForRoute(to)} - ${this.$brand.system_name}`
           this.resetNotifications()
           return
         }
         this.closeFinishedFormTag(to, from)
         // 浏览器标签页标题跟随当前页面，便于多开标签时区分。
-        document.title = `${this.titleForRoute(to)} - 简谈ERP`
+        document.title = `${this.titleForRoute(to)} - ${this.$brand.system_name}`
         // 原地登录不会重新创建根组件。路由切换时统一接收已落盘的用户和权限。
         this.syncStoredSession()
         if (from && from.path === '/display/assembly' && to.path !== '/login') {
@@ -301,6 +350,7 @@ export default {
           this.addVisitedView(to)
           this.openedMenus = this.activeSection ? [this.activeSection.key] : []
           this.moveToCurrentTag()
+          this.revealActiveMenu()
         }
       }
     },
@@ -335,13 +385,14 @@ export default {
       return `${this.sessionCacheEpoch}:${base}#r${this.tagRefreshSeq[path] || 0}`
     },
     resetSessionCache(key) {
+      this.passwordVisible = false
       this.cacheSessionKey = key
       this.shellDestination = null
       this.sessionCacheEpoch++
       this.tagRefreshSeq = {}
       this.scrollPositions.clear()
       this.visitedViews = [this.createTag(this.$router.resolve('/console').route)]
-      try { sessionStorage.removeItem('erp_visited_views') } catch {}
+      try { sessionStorage.removeItem('erp_visited_views') } catch { /* 浏览器存储不可用时仍可使用当前标签。 */ }
     },
     leavePreviousSession() {
       if (!isTabRoute(this.$route)) return
@@ -422,9 +473,8 @@ export default {
       }
     },
     isItemActive(item) {
-      if (!item || !item.path) return false
-      const { path, meta } = this.$route
-      return path === item.path || meta.parentPath === item.path || path.startsWith(item.path + '/')
+      // RouterLink 默认只比较 query 键是否存在，不能区分同一键的不同值。
+      return !!item && item === this.activeMenuItem
     },
     createTag(route) {
       return {
@@ -448,7 +498,7 @@ export default {
       try {
         const views = this.visitedViews.map(({ path, fullPath, title, affix }) => ({ path, fullPath, title, affix }))
         sessionStorage.setItem('erp_visited_views', JSON.stringify(views))
-      } catch {}
+      } catch { /* 浏览器存储不可用时仍可使用当前标签。 */ }
     },
     loadVisitedViews() {
       const tags = new Map()
@@ -463,8 +513,20 @@ export default {
             tags.set(route.path, this.createTag(route))
           })
         }
-      } catch {}
+      } catch { /* 浏览器存储不可用时仍可使用当前标签。 */ }
       this.visitedViews = Array.from(tags.values())
+    },
+    revealActiveMenu() {
+      // 深链可以直接打开底部模块。只滚动侧栏，避免把正文和标签栏一起拉走。
+      this.$nextTick(() => {
+        const sidebar = this.$refs.sidebar
+        const link = sidebar?.querySelector('.menu-section.open .router-link-active')
+        if (!link || this.sidebarCollapsed) return
+        const bounds = sidebar.getBoundingClientRect()
+        const target = link.getBoundingClientRect()
+        if (target.bottom > bounds.bottom) sidebar.scrollTop += target.bottom - bounds.bottom + 16
+        else if (target.top < bounds.top) sidebar.scrollTop += target.top - bounds.top - 16
+      })
     },
     moveToCurrentTag() {
       this.$nextTick(() => {
@@ -490,7 +552,8 @@ export default {
       return this.$route.path === tag.path
     },
     tagDestination(path) {
-      // 纯路径的菜单和面包屑回到原标签。入口显式带参数时仍按新业务目标导航。
+      // 有独立参数入口时，点击同页的基础菜单必须能退出该入口，不能恢复上一个参数标签。
+      if (this.menuPathsWithQuery.has(path)) return path
       return this.visitedViews.find(view => view.path === path)?.fullPath || path
     },
     handleTagClick(tag) { this.navigateToTag(tag.fullPath) },
@@ -506,7 +569,7 @@ export default {
     },
     markMenuNavigation(event) {
       const link = event.target.closest('a')
-      if (!link || !link.hash || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      if (!link || link.target === '_blank' || !link.hash || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
       // 沿用 router-link 的地址与组合键行为，只有成功的当前窗口导航才标记为切标签。
       event.preventDefault()
       this.navigateToTag(link.hash.slice(1))
@@ -564,10 +627,9 @@ export default {
       tag.viewKey = this.computeRouteViewKey(this.$route)
     },
     computePageTitle(route) { return this.titleForRoute(route) },
-    getMenuNameForPath(path) {
-      const items = this.menuSections.flatMap(section => section.items.flatMap(item => item.children || [item]))
-      const item = items.find(entry => entry.path === path && entry.direct) || items.find(entry => entry.path === path)
-      return item ? item.name : null
+    getMenuNameForPath(fullPath) {
+      const route = fullPath === this.$route.fullPath ? this.$route : this.$router.resolve(fullPath).route
+      return matchingMenuItem(this.menuItems, route)?.name || null
     },
     openMenuSection(section) {
       const close = !this.sidebarCollapsed && this.isMenuOpen(section.key)
@@ -580,37 +642,39 @@ export default {
     visibleItems(items) {
       return items.filter(item => item.children ? this.visibleItems(item.children).length : !!item.path)
     },
-    async logout() {
+    handleAccountCommand(command) {
+      if (command === 'password') this.passwordVisible = true
+      if (command === 'logout') this.logout()
+    },
+    async logout(sessionRevoked = false) {
       if (this.loggingOut) return
       this.loggingOut = true
       this.resetNotifications()
       const token = localStorage.getItem('erp_token')
       try {
-        if (token) await apiLogout()
+        if (token && !sessionRevoked) await apiLogout()
       } catch {
         // Clear the local session even if the server is unavailable.
-      } finally {
-        this.loggingOut = false
-        // 退出接口返回前可能已在另一标签页重新登录，不能清除新会话。
-        const currentToken = localStorage.getItem('erp_token')
-        if (currentToken && currentToken !== token) {
-          this.syncStoredSession()
-          this.leavePreviousSession()
-          return
-        }
+      }
+      this.loggingOut = false
+      // 退出接口返回前可能已在另一标签页重新登录，不能清除新会话。
+      const currentToken = localStorage.getItem('erp_token')
+      if (currentToken && currentToken !== token) {
+        this.syncStoredSession()
+      } else {
         localStorage.removeItem('erp_token')
         localStorage.removeItem('erp_user')
         localStorage.removeItem('erp_me')
         localStorage.removeItem('erp_permissions')
         localStorage.removeItem('erp_menus')
         this.resetSessionCache(null)
-        this.leavePreviousSession()
       }
+      this.leavePreviousSession()
     },
     titleForRoute(route) {
       if (!route) return this.$router.resolve('/console').route.meta.title
       const meta = route.meta || this.$router.resolve(route.path).route.meta
-      return (meta.menuTitle !== false && this.getMenuNameForPath(route.path)) || meta.title || '业务管理'
+      return (meta.menuTitle !== false && this.getMenuNameForPath(route.fullPath || route.path)) || meta.title || '业务管理'
     }
   }
 }
@@ -629,6 +693,34 @@ export default {
 </style>
 
 <style scoped>
+.master-menu,
+.menu-subgroup {
+  grid-template-columns: minmax(0, 1fr);
+}
+.menu-subgroup > span {
+  overflow-wrap: anywhere;
+}
+.master-menu a > .el-icon-link:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.account-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  padding: 4px;
+  text-align: left;
+  color: #475569;
+  cursor: pointer;
+}
+.account-trigger:hover,
+.account-trigger:focus-visible {
+  color: #008b4b;
+  background: #f0fdf4;
+  border-radius: 6px;
+}
 .topbar-search,
 .user-meta-block {
   min-width: 0;
@@ -663,5 +755,14 @@ export default {
   .user-meta-block {
     max-width: 54px;
   }
+}
+</style>
+
+<style scoped>
+.erp-brand .brand-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

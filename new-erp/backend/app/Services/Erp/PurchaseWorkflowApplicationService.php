@@ -147,6 +147,7 @@ class PurchaseWorkflowApplicationService
             app(PurchaseManagementScopeService::class)->assertDocumentScope($order);
 
             app(PurchaseRequestSalesAllocationService::class)->assertDocumentSources($order->items, $initiator);
+            $this->finance->refreshOrder($order);
 
             $order = $this->updateOrder($order, ['purchase_status' => 'submitted', 'audit_status' => 'pending'], 'submit', '采购订单已提交', $operator);
             if ($initiator) {

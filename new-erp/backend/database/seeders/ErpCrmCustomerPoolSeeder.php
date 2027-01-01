@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Services\Erp\Crm\CrmDepartmentScope;
 use Database\Seeders\Support\RunsSafeSeed;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -13,6 +14,7 @@ class ErpCrmCustomerPoolSeeder extends Seeder
     private function seed(): void
     {
         $salesC = ErpCrmStageTemplateSeeder::departmentScope('内贸销售C端');
+        $defaults = ['NEW_FAST_4H' => 'lead', 'PUSH_48H' => 'opportunity', 'DELIVERY_TRACK' => 'customer'];
         $rows = [
             ['OTHERS', '其他', 'lead', ['lead', 'opportunity', 'customer'], []],
             ['NEW_FAST_4H', '新线索4小时快转池', 'lead', ['lead'], ['新线索快转池']],
@@ -29,14 +31,31 @@ class ErpCrmCustomerPoolSeeder extends Seeder
             ['AFTERSALES_UPSELL', '售后转机会池', 'customer', ['customer', 'opportunity'], ['售后转机会']],
         ];
         foreach ($rows as $index => [$code, $name, $group, $scopes, $aliases]) {
-            // 人工改名、停用、调整范围均保留；只补未存在的正式基础档案。
-            if (DB::table('erp_crm_customer_pools')->where('pool_code', $code)->orWhere('pool_name', $name)->lockForUpdate()->exists()) {
+            $existing = DB::table('erp_crm_customer_pools')->where('pool_code', $code)->orWhere('pool_name', $name)
+                ->lockForUpdate()->first();
+            $scope = $defaults[$code] ?? null;
+            $departments = $code === 'OTHERS' ? null : $salesC;
+            // NULL 表示尚未初始化，[] 表示人工撤销。仅补同部门仍无默认池的范围，不能挤掉已配置的新默认。
+            if ($existing && (!$scope || $existing->pool_code !== $code || $existing->default_scopes !== null
+                || $existing->status !== 'enabled' || !in_array($scope, json_decode($existing->applicable_scopes, true, flags: JSON_THROW_ON_ERROR), true))) {
+                continue;
+            }
+            $ids = CrmDepartmentScope::ids($existing ? $existing->department_legacy_ids : $departments);
+            $hasDefault = $scope && DB::table('erp_crm_customer_pools')->where('status', 'enabled')
+                ->whereJsonContains('default_scopes', $scope)->lockForUpdate()->pluck('department_legacy_ids')
+                ->contains(fn ($value) => CrmDepartmentScope::ids($value) === $ids);
+            $defaultScopes = $scope && !$hasDefault ? json_encode([$scope], JSON_THROW_ON_ERROR) : null;
+            if ($existing) {
+                if ($defaultScopes !== null) {
+                    DB::table('erp_crm_customer_pools')->where('id', $existing->id)->update(['default_scopes' => $defaultScopes]);
+                }
                 continue;
             }
             DB::table('erp_crm_customer_pools')->insert([
                 'pool_code' => $code, 'pool_name' => $name, 'group_code' => $group,
                 'applicable_scopes' => json_encode($scopes, JSON_THROW_ON_ERROR),
-                'department_legacy_ids' => $code === 'OTHERS' ? null : $salesC,
+                'default_scopes' => $defaultScopes,
+                'department_legacy_ids' => $departments,
                 'legacy_aliases' => json_encode($aliases, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
                 'sort_order' => $index * 10, 'status' => 'enabled', 'created_at' => now(), 'updated_at' => now(),
             ]);

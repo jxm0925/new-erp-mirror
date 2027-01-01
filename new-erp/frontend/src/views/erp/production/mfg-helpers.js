@@ -10,6 +10,18 @@ export const STATUS_TABS = [
   { value: 'closed', label: '已关闭' }, { value: 'cancelled', label: '已取消' }
 ]
 
+// 预览前或旧接口未返回选项时使用。订单转备货由系统生成，只能用于查询。
+export const CREATABLE_STOCK_REASONS = [
+  { value: 'alert', label: '库存预警' },
+  { value: 'regular', label: '常规备货' },
+  { value: 'sample', label: '样品打样' },
+  { value: 'other', label: '其他' }
+]
+export const STOCK_REASONS = [
+  ...CREATABLE_STOCK_REASONS,
+  { value: 'order_released', label: '订单取消/短交转备货' }
+]
+
 export function qty(value) {
   const n = Number(value || 0)
   return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(4)))
@@ -39,7 +51,7 @@ export function isCancel(e) {
   return e === 'cancel' || e === 'close'
 }
 
-export async function searchProductionUsers(keyword) {
-  const { data } = await listUsers({ scope: 'production', status: 'normal', keyword: keyword || undefined, page: 1, per_page: 20 })
+export const searchProductionUsers = async keyword => {
+  const { data } = await listUsers({ scope: 'production', status: 'normal', keyword: keyword || undefined, page: 1, per_page: 10 })
   return (data.data || data || []).map(u => ({ id: u.legacy_id || u.user_id, name: u.nickname || u.display_name || u.username }))
 }

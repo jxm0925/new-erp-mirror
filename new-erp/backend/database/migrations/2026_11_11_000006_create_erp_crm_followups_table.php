@@ -37,6 +37,8 @@ CREATE TABLE `erp_crm_followups` (
   `followup_schedule_mode` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'scheduled',
   `combat_snapshot` json DEFAULT NULL,
   PRIMARY KEY (`id`),
+  KEY `erp_crm_followups_contacted_at_index` (`contacted_at`),
+  KEY `erp_crm_followups_next_contact_at_index` (`next_contact_at`),
   UNIQUE KEY `erp_crm_followups_legacy_unique` (`legacy_id`),
   KEY `erp_crm_followups_subject_index` (`subject_type`,`subject_id`,`contacted_at`),
   KEY `erp_crm_followups_customer_index` (`customer_id`,`contacted_at`),

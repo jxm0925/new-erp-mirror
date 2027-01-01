@@ -13,15 +13,19 @@ use App\Models\Erp\MfgWorkOrderUnit;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderAttachment;
 use App\Models\Erp\SalesOrderChange;
+use App\Models\Erp\ShipmentPackingOperation;
 use App\Services\Erp\ErpUserProjectionService;
 use App\Services\Erp\Notification\ScreenNoticePayload;
 use App\Services\Erp\Sales\SalesOrderProgressQueryService;
+use App\Services\Erp\SalesOrderAttachmentService;
+use App\Services\Erp\ShipmentOperationCapabilities;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 
 /**
  * 公共生产看板查询服务（免登录）：
@@ -53,9 +57,13 @@ final class AssemblyDisplayQueryService
     {
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
         $pageNo = max(1, (int) ($filters['page'] ?? 1));
+        $displayStages = $this->displayStages();
+        $stages = $this->selectedStages($displayStages, $filters);
+        $production = $stages->where('execution_context', 'production');
+        $shipment = $stages->where('execution_context', 'shipment');
 
         // 1. 先按筛选条件找出匹配的工单，并向上解析其所属销售订单或顶层主工单，按“订单组”去重分页
-        $groupedSub = $this->filtered($filters)
+        $groupedSub = $this->filtered($filters, $production)
             ->leftJoin('erp_mfg_work_order_links as wl1', 'wl1.child_work_order_id', '=', 'erp_mfg_work_orders.id')
             ->leftJoin('erp_mfg_work_orders as p1', function ($join) {
                 $join->on('p1.id', '=', DB::raw('COALESCE(wl1.parent_work_order_id, erp_mfg_work_orders.rework_of_work_order_id)'));
@@ -82,29 +90,44 @@ final class AssemblyDisplayQueryService
             ")
             ->groupBy('group_key');
 
+        // 直发、共箱与库存来源不一定有关联工单。按发货单所属订单并入同一分页，不能靠工单反查，
+        // 也不能按包裹内容逐行连接后计数，否则一项合箱作业会重复显示。
+        $jobs = $this->shipmentJobs($filters, $shipment);
+        if ($shipment->isNotEmpty()) {
+            $shippingGroups = (clone $jobs)->selectRaw("
+                CONCAT('so:', so.id) AS group_key, so.id AS resolved_sales_order_id, NULL AS resolved_root_wo_id,
+                MIN(job.status IN ('COMPLETED', 'CANCELLED')) AS all_finished_flag,
+                COALESCE(so.priority, 3) AS group_priority, MAX(job.id) AS latest_wo_id
+            ")->groupBy('so.id', 'so.priority');
+            $groupedSub = DB::query()->fromSub($groupedSub->toBase()->unionAll($shippingGroups->toBase()), 'sources')
+                ->selectRaw('group_key, MAX(resolved_sales_order_id) AS resolved_sales_order_id,
+                    MAX(resolved_root_wo_id) AS resolved_root_wo_id, MIN(all_finished_flag) AS all_finished_flag,
+                    MIN(group_priority) AS group_priority, MAX(latest_wo_id) AS latest_wo_id')
+                ->groupBy('group_key');
+        }
+
         /** @var LengthAwarePaginator $groupPage */
         $groupPage = DB::query()
             ->fromSub($groupedSub, 'order_groups')
             ->orderBy('all_finished_flag')
             ->orderBy('group_priority')
             ->orderByDesc('latest_wo_id')
+            ->orderBy('group_key')
             ->paginate($perPage, ['*'], 'page', $pageNo);
 
         $groupRows = collect($groupPage->items());
-        $rows = $this->buildOrderGroupRows($groupRows);
-        $groupPage->setCollection(collect($rows));
+        $groupPage->setCollection($this->groupRows($groupRows, $production, $shipment, $jobs));
 
         // 免登录端仅统计生产数量。告警数按同一组检索条件下的工单计算，不能用本页订单组数代替。
-        $type = $filters['type'] ?? 'all';
-        $today = $this->base($type)->whereDate('erp_mfg_work_orders.created_at', now()->toDateString());
+        $today = $this->base($production, $filters['type'] ?? 'all')->whereDate('erp_mfg_work_orders.created_at', now()->toDateString());
         $stats = [
             'today_orders' => $today->count(),
-            'blocked' => $this->filtered(['status' => 'blocked'] + $filters)->count(),
-            'paused' => $this->filtered(['status' => 'paused'] + $filters)->count(),
+            'blocked' => $this->filtered(['status' => 'blocked'] + $filters, $production)->count(),
+            'paused' => $this->filtered(['status' => 'paused'] + $filters, $production)->count(),
         ];
 
         // 3. 当天交期且仍有待接单工序的紧急催办工单
-        $urgent = $this->filtered(['type' => 'all', 'status' => 'wait'])
+        $urgent = $this->filtered(['type' => $filters['type'] ?? 'all', 'status' => 'wait'], $production)
             ->where(function ($q) {
                 $q->whereDate('erp_mfg_work_orders.required_date', '<=', now()->toDateString())
                     ->orWhereHas('salesOrder', fn ($so) => $so->whereDate('required_delivery_date', '<=', now()->toDateString()));
@@ -114,6 +137,8 @@ final class AssemblyDisplayQueryService
             ->get(['erp_mfg_work_orders.id', 'erp_mfg_work_orders.work_order_no', 'erp_mfg_work_orders.sales_order_no', 'erp_mfg_work_orders.product_name', 'erp_mfg_work_orders.item_name', 'erp_mfg_work_orders.created_at', 'erp_mfg_work_orders.released_at']);
 
         return [
+            'display_stages' => $displayStages->values()->all(),
+            'empty_message' => $displayStages->isEmpty() ? '尚未配置大屏展示阶段，请在生产阶段档案中开启大屏展示。' : null,
             'list' => $groupPage->toArray(),
             'stats' => $stats,
             'urgent_orders' => $urgent->map(fn ($wo) => [
@@ -129,9 +154,10 @@ final class AssemblyDisplayQueryService
 
     public function detail(int $id): array
     {
-        $wo = $this->base('all')
-            ->with(['salesOrder.lines.attachments', 'operations', 'units', 'materials', 'tech:work_order_id,status', 'item:id,item_type,spec,model,material_grade'])
-            ->findOrFail($id);
+        $stages = $this->displayStages();
+        $production = $stages->where('execution_context', 'production');
+        $shipment = $stages->where('execution_context', 'shipment');
+        $wo = $this->base($production)->findOrFail($id);
 
         [$salesOrderId, $rootWoId] = $this->resolveGroupIdentity($wo);
         $groupDescriptor = (object) [
@@ -140,12 +166,9 @@ final class AssemblyDisplayQueryService
             'resolved_root_wo_id' => $rootWoId,
         ];
 
-        $built = $this->buildOrderGroupRows(collect([$groupDescriptor]), $wo->id);
-        $groupRow = $built[0] ?? null;
-        if (! $groupRow) {
-            $salespeople = app(ErpUserProjectionService::class)->many([$wo->salesOrder?->sales_user_legacy_id]);
-            return $this->legacyRow($wo, $salespeople, $this->shippingStages([$id])[$id] ?? null, $this->drawings([$id])[$id] ?? []);
-        }
+        $groupRow = $this->groupRows(collect([$groupDescriptor]), $production, $shipment, $this->shipmentJobs([], $shipment))->first();
+        abort_unless($groupRow, 404);
+        $groupRow['display_stages'] = $stages->values()->all();
 
         // 若前端点击的是具体的某个子工单或主工单，将顶层字段对齐到所点工单，同时携带整单与全部下挂工单树
         $selectedWo = collect($groupRow['work_orders'] ?? [])->firstWhere('id', $wo->id)
@@ -156,6 +179,8 @@ final class AssemblyDisplayQueryService
             $groupRow['selected_work_order'] = $selectedWo;
             $groupRow['work_order_no'] = $selectedWo['work_order_no'];
             $groupRow['status_label'] = $selectedWo['status_label'];
+            $groupRow['status_code'] = $selectedWo['status_code'];
+            $groupRow['tone'] = $selectedWo['tone'];
             $groupRow['device_name'] = $selectedWo['product_name'];
             $groupRow['quantity'] = $selectedWo['planned_qty'];
             $groupRow['unit'] = $selectedWo['unit_name'];
@@ -167,7 +192,7 @@ final class AssemblyDisplayQueryService
 
     public function history(int $id): array
     {
-        $wo = $this->base('all')->with('salesOrder.lines.attachments')->findOrFail($id);
+        $wo = $this->base($this->displayStages()->where('execution_context', 'production'))->with('salesOrder.lines.attachments')->findOrFail($id);
         [$salesOrderId] = $this->resolveGroupIdentity($wo);
         $salesOrder = $wo->salesOrder ?: ($salesOrderId ? SalesOrder::query()->with('lines.attachments')->find($salesOrderId) : null);
         if (! $salesOrder) {
@@ -183,13 +208,14 @@ final class AssemblyDisplayQueryService
 
         // 原数据取首次正式变更之前的事实；无变更时展示当前内容，不虚构修改记录。
         $original = $changes->first()?->before_snapshot ?? $salesOrder->toArray();
+        $lineFiles = $this->salesOrderAttachments([$salesOrder->id])[$salesOrder->id]['lines'] ?? [];
         $versions = [[
             'id' => 'original',
             'label' => '原数据',
             'is_original' => true,
             'actor_name' => $original['created_by'] ?? $wo->created_by_name,
             'occurred_at' => ($salesOrder->created_at ?? $wo->created_at)?->toIso8601String(),
-            'snapshot' => $this->snapshot($original),
+            'snapshot' => $this->snapshot($original, $lineFiles),
         ]];
         foreach ($changes as $index => $change) {
             $versions[] = [
@@ -198,7 +224,7 @@ final class AssemblyDisplayQueryService
                 'is_original' => false,
                 'actor_name' => $change->operator,
                 'occurred_at' => $change->applied_at?->toIso8601String(),
-                'snapshot' => $this->snapshot((array) $change->after_snapshot),
+                'snapshot' => $this->snapshot((array) $change->after_snapshot, $lineFiles),
             ];
         }
 
@@ -208,19 +234,20 @@ final class AssemblyDisplayQueryService
     public function change(int $id): array
     {
         $change = SalesOrderChange::query()->where('change_status', 'applied')->whereNotNull('applied_at')->findOrFail($id);
-        $wo = $this->base('all')
+        $wo = $this->base($this->displayStages()->where('execution_context', 'production'))
             ->where('sales_order_id', $change->sales_order_id)
             ->orderByRaw("CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END")
             ->orderByDesc('id')
             ->firstOrFail();
 
+        $lineFiles = $this->salesOrderAttachments([$change->sales_order_id])[$change->sales_order_id]['lines'] ?? [];
         return [
             'id' => $change->id,
             'work_order_no' => $wo->work_order_no,
             'sales_order_id' => (int) $change->sales_order_id,
             'sales_order_no' => $wo->sales_order_no,
-            'before' => $this->snapshot((array) $change->before_snapshot),
-            'after' => $this->snapshot((array) $change->after_snapshot),
+            'before' => $this->snapshot((array) $change->before_snapshot, $lineFiles),
+            'after' => $this->snapshot((array) $change->after_snapshot, $lineFiles),
             'actor_name' => $change->operator,
             'occurred_at' => $change->applied_at?->toIso8601String(),
         ];
@@ -229,7 +256,7 @@ final class AssemblyDisplayQueryService
     /**
      * 为当前页的订单组构建完整的“订单主信息 + 醒目销售备注 + 图纸缩略图 + 下挂主/子工单树”。
      */
-    private function buildOrderGroupRows(Collection $groupRows, ?int $focusWoId = null): array
+    private function buildOrderGroupRows(Collection $groupRows, Collection $production): array
     {
         if ($groupRows->isEmpty()) {
             return [];
@@ -256,8 +283,10 @@ final class AssemblyDisplayQueryService
             return [];
         }
 
+        // 先解析整棵工单树，以便子工单继承原销售行，再裁剪未勾选阶段，避免同订单其它工单绕过展示范围。
         $workOrders = MfgWorkOrder::query()
-            ->with(['salesOrder.lines.attachments', 'operations', 'units', 'materials', 'tech:work_order_id,status', 'item:id,item_type,spec,model,material_grade'])
+            ->with(['salesOrder.lines', 'operations' => $this->visibleOperations($production), 'units', 'materials',
+                'tech:work_order_id,status', 'item:id,item_type,spec,model,material_grade'])
             ->whereIn('id', $allWoIds)
             ->orderBy('id')
             ->get()
@@ -286,7 +315,7 @@ final class AssemblyDisplayQueryService
             }
         }
 
-        // 批量预取工序接单人与实时计时人员、物料规格、发货试水阶段、技术图纸、销售员与订单修改记录
+        // 批量预取工序接单人与实时计时人员、物料规格、技术图纸、销售员与订单修改记录
         $operationIds = $workOrders->flatMap(fn ($wo) => $wo->operations->pluck('id'))->unique()->values()->all();
         $ownersByOp = $operationIds
             ? MfgTaskParticipant::query()
@@ -310,11 +339,10 @@ final class AssemblyDisplayQueryService
             ? Item::query()->whereIn('id', $compItemIds)->get(['id', 'spec', 'model', 'material_grade'])->keyBy('id')
             : collect();
 
-        $shippingStages = $this->shippingStages($allWoIds);
         $woDrawings = $this->drawings($allWoIds);
 
         $salesOrders = $salesOrderIds
-            ? SalesOrder::query()->with('lines.attachments')->whereIn('id', $salesOrderIds)->get()->keyBy('id')
+            ? SalesOrder::query()->with('lines')->whereIn('id', $salesOrderIds)->get()->keyBy('id')
             : collect();
         $orderAttachments = $salesOrderIds ? $this->salesOrderAttachments($salesOrderIds) : [];
         $orderChanges = $salesOrderIds
@@ -339,6 +367,7 @@ final class AssemblyDisplayQueryService
         // 将每张工单归入对应的 group_key
         $wosByGroup = [];
         foreach ($workOrders as $wo) {
+            if ($wo->operations->isEmpty()) continue;
             [$soId, $rootId] = $this->resolveGroupIdentityWithMap($wo, $workOrders, $parentByChild);
             $gKey = $soId ? 'so:'.$soId : 'wo:'.$rootId;
             $wosByGroup[$gKey][$wo->id] = $wo;
@@ -372,7 +401,6 @@ final class AssemblyDisplayQueryService
             $baseRow = $this->legacyRow(
                 $primaryWo,
                 $salespeople,
-                $shippingStages[$primaryWo->id] ?? null,
                 $woDrawings[$primaryWo->id] ?? [],
                 $order,
                 $orderAttachments[$order?->id ?? 0] ?? []
@@ -393,7 +421,7 @@ final class AssemblyDisplayQueryService
                 $ownersByOp,
                 $timingByOp,
                 $compItems,
-                $shippingStages,
+                $production,
                 $woDrawings,
                 $order,
                 $configsByLine,
@@ -419,7 +447,7 @@ final class AssemblyDisplayQueryService
                     $ownersByOp,
                     $timingByOp,
                     $compItems,
-                    $shippingStages[$wo->id] ?? null,
+                    $production,
                     $woDrawings[$wo->id] ?? [],
                     $order,
                     $orderAttachments[$order?->id ?? 0] ?? []
@@ -431,7 +459,8 @@ final class AssemblyDisplayQueryService
             };
 
             foreach ($roots as $rootWo) {
-                $walk($rootWo, 0, null);
+                $parent = $workOrders->get($parentByChild[$rootWo->id] ?? null);
+                $walk($rootWo, 0, $parent, $parent?->sales_order_line_id);
             }
             // 兜底：若仍有未遍历到的工单也一并附加上
             foreach ($groupWos as $leftoverWo) {
@@ -451,10 +480,7 @@ final class AssemblyDisplayQueryService
                     ]));
                 }
                 foreach ($order->lines as $line) {
-                    $lineFiles = array_merge(
-                        $this->attachments($line->toArray()),
-                        $orderAttachments[$order->id]['lines'][$line->id] ?? []
-                    );
+                    $lineFiles = $orderAttachments[$order->id]['lines'][$line->id] ?? [];
                     foreach ($lineFiles as $lf) {
                         $matchedWo = $roots->firstWhere('sales_order_line_id', $line->id) ?? $primaryWo;
                         $allOrderDrawings->push(array_merge($lf, [
@@ -526,6 +552,8 @@ final class AssemblyDisplayQueryService
             $result[] = array_merge($baseRow, [
                 'order_group_key' => $gKey,
                 'source_type' => $order ? 'sales_order' : 'stock',
+                'status_code' => $orderedWoNodes[0]['status_code'],
+                'tone' => $orderedWoNodes[0]['tone'],
                 'source_label' => $order ? '销售订单' : '库存备货',
                 'display_order_no' => $order?->sales_order_no ?: ($primaryWo->sales_order_no ?: $primaryWo->work_order_no),
                 'required_delivery_date' => $dueDate,
@@ -546,7 +574,7 @@ final class AssemblyDisplayQueryService
                 'sub_work_order_count' => $subWoCount,
                 'work_orders' => $orderedWoNodes,
                 'order_drawings' => $uniqueDrawings,
-                'selected_work_order_id' => $focusWoId ?: ($orderedWoNodes[0]['id'] ?? $primaryWo->id),
+                'selected_work_order_id' => $orderedWoNodes[0]['id'],
             ]);
         }
 
@@ -564,7 +592,7 @@ final class AssemblyDisplayQueryService
         array $ownersByOp,
         Collection $timingByOp,
         Collection $compItems,
-        ?string $shippingStage,
+        Collection $production,
         array $directDrawings,
         ?SalesOrder $order,
         array $orderAttMap
@@ -572,7 +600,7 @@ final class AssemblyDisplayQueryService
         $isSub = $depth > 0 || $parentWo !== null || $wo->source_type === 'work_order' || (bool) $wo->rework_of_work_order_id;
         $roleLabel = $wo->rework_of_work_order_id
             ? '返工工单'
-            : ($isSub ? '子工单 · 半成品' : ($wo->source_type === 'stock' ? '备货主工单' : '主工单 · 总装'));
+            : ($isSub ? '子工单 · 半成品' : ($wo->source_type === 'stock' ? '备货主工单' : '主工单'));
 
         $specInfo = WorkOrderQueryService::itemSpecInfo($wo->relationLoaded('item') ? $wo->item : null, $wo);
         $plannedQty = (float) $wo->planned_qty;
@@ -638,11 +666,19 @@ final class AssemblyDisplayQueryService
             ->groupBy('current_operation_id')
             ->map->count();
 
+        $alert = $this->alertFields($wo);
+        $tone = $alert['block_type'] ?: match (true) {
+            in_array($wo->status, ['completed', 'closed'], true) => 'completed',
+            $wo->status === 'cancelled' => 'cancelled',
+            $wo->rework_of_work_order_id || $wo->units->contains('status', 'rework') => 'rework',
+            $wo->status === 'in_progress' => 'in_progress',
+            default => 'pending',
+        };
+        $stageOrder = $production->keys()->flip();
         $operations = $wo->operations
-            ->where('execution_context', 'production')
-            ->sortBy('sequence')
+            ->sortBy(fn ($op) => $stageOrder[$op->production_stage_id])
             ->values()
-            ->map(function ($op) use ($wo, $plannedQty, $ownersByOp, $timingByOp, $unitsByOp) {
+            ->map(function ($op) use ($wo, $plannedQty, $ownersByOp, $timingByOp, $unitsByOp, $production, $tone) {
                 $comp = (float) $op->completed_qty;
                 $hereQty = (int) ($unitsByOp[$op->id] ?? 0);
                 $timingSessions = $timingByOp->get($op->id, collect());
@@ -668,9 +704,23 @@ final class AssemblyDisplayQueryService
                     };
                 }
 
+                $stage = $production->get($op->production_stage_id);
+                $opTone = match (true) {
+                    $isDone => 'completed',
+                    in_array($tone, ['blocked', 'paused', 'cancelled'], true) => $tone,
+                    $tone === 'rework' && $hereQty > 0 => 'rework',
+                    $state !== 'wait' => 'in_progress',
+                    default => 'pending',
+                };
                 return [
                     'id' => $op->id,
-                    'name' => $op->operation_name,
+                    'name' => ScreenNoticePayload::safeText($op->operation_name),
+                    'execution_context' => 'production',
+                    'stage_id' => $stage['id'],
+                    'stage_code' => $stage['code'],
+                    'stage_name' => ScreenNoticePayload::safeText($op->stage_name) ?: $stage['name'],
+                    'status_code' => $opTone,
+                    'tone' => $opTone,
                     'completed' => $this->qty($comp),
                     'planned' => $this->qty($plannedQty),
                     'here_qty' => $hereQty,
@@ -679,18 +729,6 @@ final class AssemblyDisplayQueryService
                 ];
             })
             ->all();
-
-        if ($shippingStage) {
-            $operations[] = [
-                'id' => 'ship-'.$wo->id,
-                'name' => '试水/发货',
-                'completed' => '-',
-                'planned' => '-',
-                'here_qty' => 0,
-                'state' => 'claimed',
-                'worker' => $shippingStage,
-            ];
-        }
 
         // 4. 按台/按件设备序列号列表 (SN)
         $opNamesById = $wo->operations->pluck('operation_name', 'id');
@@ -721,6 +759,7 @@ final class AssemblyDisplayQueryService
                     'serial_no' => $u->serial_no ?: ('#'.$u->unit_no),
                     'current_op' => $curOp ?: ($u->status === 'stored' ? '已入库' : '—'),
                     'status' => $u->status,
+                    'status_code' => $u->status,
                     'status_label' => $uStatus,
                     'worker' => implode('、', $wNames),
                 ];
@@ -732,10 +771,7 @@ final class AssemblyDisplayQueryService
         if ($order && $wo->sales_order_line_id) {
             $line = $order->lines->firstWhere('id', $wo->sales_order_line_id);
             if ($line) {
-                $lineDrawings = array_merge(
-                    $this->attachments($line->toArray()),
-                    $orderAttMap['lines'][$line->id] ?? []
-                );
+                $lineDrawings = $orderAttMap['lines'][$line->id] ?? [];
             }
         }
         $mergedDrawings = collect(array_merge($directDrawings, $lineDrawings))->unique('url')->values()->all();
@@ -762,7 +798,9 @@ final class AssemblyDisplayQueryService
             'unit_name' => $unitName,
             'status' => $wo->status,
             'status_label' => $this->displayStatus($wo),
-            ...$this->alertFields($wo),
+            'status_code' => $tone,
+            'tone' => $tone,
+            ...$alert,
             'is_urgent' => (bool) $wo->is_urgent,
             'priority' => (int) ($wo->priority ?: 3),
             'required_date' => $wo->required_date?->toDateString() ?: $wo->planned_finish_date?->toDateString(),
@@ -805,31 +843,45 @@ final class AssemblyDisplayQueryService
         return WorkOrderQueryService::STATUS_LABELS[$wo->status] ?? $wo->status;
     }
 
-    private function base(string $type): Builder
+    private function displayStages(): Collection
     {
-        $query = MfgWorkOrder::query();
-        if ($type === 'assemble') {
-            $query->whereHas('operations', fn ($q) => $q
-                ->whereIn('production_stage_id', DB::table('erp_production_stages')->where('code', 'ASSEMBLY')->select('id'))
-                ->orWhere('operation_name', 'like', '%总装%'));
-        } elseif ($type === 'testing') {
-            $query->where(function ($q) {
-                $q->whereIn('erp_mfg_work_orders.id', $this->shippingStates()->select('work_order_id'))
-                    ->orWhereHas('operations', fn ($op) => $op->where('operation_name', 'like', '%试水%')->orWhere('operation_name', 'like', '%打包%'));
+        return DB::table('erp_production_stages')->where('show_on_assembly_display', true)
+            ->orderBy('sort')->orderBy('id')->get(['id', 'code', 'name', 'execution_context', 'sort'])
+            ->mapWithKeys(function ($stage) {
+                $name = ScreenNoticePayload::safeText($stage->name) ?: '阶段 '.$stage->id;
+                return [$stage->id => [
+                    'id' => (int) $stage->id, 'stage_id' => (int) $stage->id,
+                    'code' => $stage->code, 'stage_code' => $stage->code, 'name' => $name, 'stage_name' => $name,
+                    'execution_context' => $stage->execution_context, 'sort' => (int) $stage->sort,
+                ]];
             });
-        } elseif ($type === 'produce') {
-            $query->whereHas('operations', fn ($q) => $q->where('execution_context', 'production'));
-        } elseif ($type === 'stock') {
-            $query->where('erp_mfg_work_orders.source_type', 'stock');
-        }
-
-        return $query;
     }
 
-    private function filtered(array $filters): Builder
+    private function selectedStages(Collection $stages, array $filters): Collection
     {
-        $type = $filters['type'] ?? 'all';
-        $query = $this->base($type);
+        if ($id = (int) ($filters['stage_id'] ?? 0)) $stages = $stages->only([$id]);
+        // 旧链接保留业务环节筛选，任何入口均不能扩大档案勾选范围。
+        return match ($filters['type'] ?? 'all') {
+            'produce', 'stock' => $stages->where('execution_context', 'production'),
+            'testing' => $stages->where('execution_context', 'shipment'),
+            default => $stages,
+        };
+    }
+
+    private function visibleOperations(Collection $production): \Closure
+    {
+        return fn ($query) => $query->where('execution_context', 'production')->whereIn('production_stage_id', $production->keys());
+    }
+
+    private function base(Collection $production, string $type = 'all'): Builder
+    {
+        return MfgWorkOrder::query()->whereHas('operations', $this->visibleOperations($production))
+            ->when($type === 'stock', fn ($q) => $q->where('erp_mfg_work_orders.source_type', 'stock'));
+    }
+
+    private function filtered(array $filters, Collection $production): Builder
+    {
+        $query = $this->base($production, $filters['type'] ?? 'all');
         $claimed = fn ($q) => $q->selectRaw('1')->from('erp_mfg_task_participants as display_owner')
             ->whereColumn('display_owner.work_order_id', 'erp_mfg_work_orders.id')
             ->where('display_owner.role', 'owner')
@@ -845,18 +897,6 @@ final class AssemblyDisplayQueryService
                 ->where('erp_mfg_work_orders.block_reason', 'regexp', '[^[:space:]]');
         } elseif ($status === 'paused') {
             $query->where('erp_mfg_work_orders.status', 'paused');
-        } elseif ($type === 'testing') {
-            $jobs = $this->shippingStates()->select('work_order_id');
-            if ($status === 'wait') {
-                $jobs->where('unclaimed_count', '>', 0)->where('active_count', '=', 0);
-            } elseif ($status === 'accept') {
-                $jobs->where('active_count', '>', 0);
-            } elseif ($status === 'complete') {
-                $jobs->where('unfinished_count', '=', 0)->where('completed_count', '>', 0);
-            } else {
-                $jobs->where('non_cancelled_count', '=', 0);
-            }
-            $query->whereIn('erp_mfg_work_orders.id', $jobs);
         } elseif ($status === 'wait') {
             $query->whereIn('erp_mfg_work_orders.status', self::STATES['wait'])->whereNotExists($claimed);
         } elseif ($status === 'accept') {
@@ -1041,6 +1081,154 @@ final class AssemblyDisplayQueryService
         return [null, $rootId];
     }
 
+    private function shipmentJobs(array $filters, Collection $shipment): Builder
+    {
+        $query = ShipmentPackingOperation::query()->from('erp_shipment_packing_operations as job')
+            ->join('erp_sales_shipments as ship', 'ship.id', '=', 'job.shipment_id')
+            ->join('erp_sales_shipment_packages as pkg', 'pkg.id', '=', 'job.package_id')
+            ->join('erp_sales_orders as so', 'so.id', '=', 'ship.sales_order_id')
+            ->whereIn('job.production_stage_id', $shipment->keys());
+        $status = $filters['status'] ?? 'all';
+        $cancelled = fn ($q) => $q->where('job.status', 'CANCELLED')->orWhere('ship.shipment_status', 'cancelled')
+            ->orWhere('pkg.package_status', 'cancelled');
+        if ($status === 'cancel') {
+            $query->where($cancelled);
+        } else {
+            $query->whereNot($cancelled);
+            match ($status) {
+                'wait' => $query->whereIn('job.status', ['WAITING', 'READY'])->whereNull('job.owner_legacy_id'),
+                'accept' => $query->where(fn ($q) => $q->whereIn('job.status', ['IN_PROGRESS', 'WAIT_QUALITY'])
+                    ->orWhere(fn ($claimed) => $claimed->whereIn('job.status', ['WAITING', 'READY'])->whereNotNull('job.owner_legacy_id'))),
+                'complete' => $query->where('job.status', 'COMPLETED'),
+                'blocked', 'paused' => $query->whereRaw('0 = 1'),
+                default => null,
+            };
+        }
+        // 校验作业实际引用的内容和行。共箱时按作业 ID 去重，不能按包裹把未关联商品一并展示。
+        $query->whereExists(function ($content) use ($filters, $status) {
+            $content->selectRaw('1')->from('erp_shipment_packing_contents as c')
+                ->join('erp_sales_shipment_lines as l', 'l.id', '=', 'c.shipment_line_id')
+                ->whereColumn('c.package_id', 'job.package_id')->whereColumn('c.shipment_id', 'job.shipment_id')
+                ->whereRaw('JSON_CONTAINS(job.packing_content_ids, JSON_ARRAY(c.id))');
+            if ($status !== 'cancel') $content->whereNotIn('l.line_status', ['cancelled', 'replaced']);
+            if (! empty($filters['product_name'])) {
+                $like = '%'.$filters['product_name'].'%';
+                $content->join('erp_sales_order_lines as ol', 'ol.id', '=', 'l.sales_order_line_id')
+                    ->where(fn ($q) => $q->where('ol.product_name', 'like', $like)->orWhere('ol.item_name', 'like', $like)
+                        ->orWhere('ol.sku_name', 'like', $like));
+            }
+        });
+        foreach (['create_from', 'create_to'] as $key) {
+            if (! empty($filters[$key])) $query->whereDate('job.created_at', $key === 'create_from' ? '>=' : '<=', $filters[$key]);
+        }
+        if (! empty($filters['order_no'])) {
+            $like = '%'.$filters['order_no'].'%';
+            $query->where(fn ($q) => $q->where('so.sales_order_no', 'like', $like)->orWhere('ship.shipment_no', 'like', $like)
+                ->orWhere('pkg.package_no', 'like', $like));
+        }
+        if (! empty($filters['customer'])) {
+            $like = '%'.$filters['customer'].'%';
+            $query->where(fn ($q) => $q->where('so.customer_name_snapshot', 'like', $like)->orWhere('so.customer_name', 'like', $like)
+                ->orWhere('so.contact_phone_snapshot', 'like', $like)->orWhere('so.contact_phone', 'like', $like)
+                ->orWhere('so.customer_phone', 'like', $like));
+        }
+        $types = [
+            'urgent' => fn ($q) => $q->where('so.is_urgent', true)->orWhere('so.quickly', true),
+            'delayed' => fn ($q) => $q->where('so.is_delay', true)->orWhere('so.delay', true),
+            'customized' => fn ($q) => $q->where('so.is_customized', true)->orWhere('so.is_special_customized', true),
+        ];
+        $type = $filters['order_type'] ?? 'all';
+        if (isset($types[$type])) $query->where($types[$type]);
+        if ($type === 'ordinary') {
+            foreach ($types as $condition) $query->whereNot($condition);
+        }
+
+        return $query;
+    }
+
+    private function groupRows(Collection $groups, Collection $production, Collection $shipment, Builder $jobs): Collection
+    {
+        $rows = collect($this->buildOrderGroupRows($groups->whereNotNull('resolved_root_wo_id'), $production))
+            ->keyBy('order_group_key');
+        $salesIds = $groups->pluck('resolved_sales_order_id')->filter();
+        if ($salesIds->isEmpty() || $shipment->isEmpty()) return $rows->values();
+
+        $stageOrder = $shipment->keys()->flip();
+        $operations = $jobs->whereIn('so.id', $salesIds)
+            ->orderBy('ship.id')->orderBy('pkg.id')->orderBy('job.sequence')->orderBy('job.id')
+            ->get(['job.id', 'job.shipment_id', 'job.package_id', 'job.sequence', 'job.operation_name_snapshot',
+                'job.production_stage_id', 'job.stage_name_snapshot', 'job.stage_code_snapshot', 'job.packing_content_ids',
+                'job.capabilities_snapshot', 'job.shipment_operation_type_snapshot', 'job.quality_mode_snapshot',
+                'job.planned_base_qty', 'job.completed_base_qty', 'job.status', 'job.owner_legacy_id', 'job.quality_result',
+                'ship.shipment_no', 'ship.shipment_status', 'pkg.package_no', 'pkg.package_status', 'so.id as sales_order_id',
+                'so.sales_order_no', 'so.created_at as order_created_at', 'so.order_remark', 'so.logistics_requirement',
+                'so.is_urgent', 'so.quickly', 'so.is_customized', 'so.is_special_customized', 'so.is_delay', 'so.delay'])
+            ->sortBy(fn ($job) => $stageOrder[$job->production_stage_id]);
+        if ($operations->isEmpty()) return $rows->values();
+
+        $contents = DB::table('erp_shipment_packing_contents as c')
+            ->join('erp_sales_shipment_lines as l', 'l.id', '=', 'c.shipment_line_id')
+            ->leftJoin('erp_sales_order_lines as ol', 'ol.id', '=', 'l.sales_order_line_id')
+            ->whereIn('c.id', $operations->flatMap(fn ($op) => $op->packing_content_ids ?? [])->unique())
+            ->get(['c.id', 'c.package_id', 'l.line_status', 'ol.product_name', 'ol.item_name', 'ol.sku_name'])->keyBy('id');
+        // 唯一来源和 SN 可追溯原工单。不能凭同一销售单或同一物料把所有工单挂到发货作业上。
+        $links = $this->shippingLinks()->whereIn('display_job.id', $operations->pluck('id'))
+            ->whereNotIn('display_line.line_status', ['cancelled', 'replaced'])
+            ->get(['display_job.id', 'display_wo.work_order_no'])->groupBy('id');
+
+        foreach ($operations->groupBy('sales_order_id') as $orderId => $orderJobs) {
+            $key = 'so:'.$orderId;
+            $order = $orderJobs->first();
+            $row = $rows->get($key);
+            if (! $row) {
+                // 无生产工单的发货单只公开作业所需字段，不伪造工单编号或提供错误的工单详情入口。
+                $tags = [];
+                if ($order->is_urgent || $order->quickly) $tags[] = ['code' => 'urgent', 'label' => '加急'];
+                if ($order->is_delay || $order->delay) $tags[] = ['code' => 'delayed', 'label' => '延迟'];
+                if ($order->is_customized || $order->is_special_customized) $tags[] = ['code' => 'customized', 'label' => '定制'];
+                $row = [
+                    'order_group_key' => $key, 'source_type' => 'sales_order', 'source_label' => '销售订单',
+                    'sales_order_id' => $orderId, 'sales_order_no' => $order->sales_order_no, 'display_order_no' => $order->sales_order_no,
+                    'tags' => $tags ?: [['code' => 'ordinary', 'label' => '普通']],
+                    'order_remark' => ScreenNoticePayload::safeText($order->order_remark),
+                    'logistics_requirement' => ScreenNoticePayload::safeText($order->logistics_requirement),
+                    'created_at' => $order->order_created_at, 'work_orders' => [], 'main_work_order_count' => 0, 'sub_work_order_count' => 0,
+                ];
+            }
+            $row['shipment_operations'] = $orderJobs->map(function ($job) use ($shipment, $contents, $links) {
+                $stage = $shipment[$job->production_stage_id];
+                $lines = $contents->only($job->packing_content_ids ?? [])->where('package_id', $job->package_id)
+                    ->whereNotIn('line_status', ['cancelled', 'replaced']);
+                [$tone, $label] = match (true) {
+                    $job->status === 'CANCELLED' || $job->shipment_status === 'cancelled' || $job->package_status === 'cancelled' => ['cancelled', '已取消'],
+                    $job->status === 'COMPLETED' => ['completed', '已完成'],
+                    $job->quality_result === 'failed' || $lines->contains('line_status', 'repair') => ['rework', '返修中'],
+                    $job->status === 'WAIT_QUALITY' => ['in_progress', '待质检'],
+                    $job->status === 'IN_PROGRESS' => ['in_progress', '进行中'],
+                    $job->owner_legacy_id !== null => ['in_progress', '已接单'],
+                    $job->status === 'READY' => ['pending', '待接单'],
+                    default => ['pending', '待前序交接'],
+                };
+                return [
+                    'id' => (int) $job->id, 'shipment_id' => (int) $job->shipment_id, 'shipment_no' => $job->shipment_no,
+                    'package_id' => (int) $job->package_id, 'package_no' => $job->package_no, 'sequence' => (int) $job->sequence,
+                    'execution_context' => 'shipment', 'stage_id' => $stage['id'], 'stage_code' => $job->stage_code_snapshot ?: $stage['code'],
+                    'stage_name' => ScreenNoticePayload::safeText($job->stage_name_snapshot) ?: $stage['name'],
+                    'operation_name' => ScreenNoticePayload::safeText($job->operation_name_snapshot),
+                    'capabilities' => ShipmentOperationCapabilities::fromPackingOperation($job),
+                    'status' => $job->status, 'status_code' => $tone, 'tone' => $tone, 'status_label' => $label,
+                    'planned' => $this->qty((float) $job->planned_base_qty), 'completed' => $this->qty((float) $job->completed_base_qty),
+                    'product_name' => $lines->map(fn ($line) => ScreenNoticePayload::safeText($line->sku_name ?: $line->product_name ?: $line->item_name))
+                        ->filter()->unique()->implode('、'),
+                    'work_order_nos' => $links->get($job->id, collect())->pluck('work_order_no')->unique()->values()->all(),
+                ];
+            })->values()->all();
+            $rows->put($key, $row);
+        }
+
+        return $groups->map(fn ($group) => $rows->get($group->group_key))->filter()->values();
+    }
+
     private function shippingLinks()
     {
         return DB::table('erp_mfg_work_orders as display_wo')
@@ -1059,36 +1247,6 @@ final class AssemblyDisplayQueryService
                     ->on('display_job.shipment_id', '=', 'display_content.shipment_id')
                     ->whereRaw('JSON_CONTAINS(display_job.packing_content_ids, JSON_ARRAY(display_content.id))');
             })->join('erp_sales_shipment_lines as display_line', 'display_line.id', '=', 'display_content.shipment_line_id');
-    }
-
-    private function shippingStates()
-    {
-        $links = $this->shippingLinks()->select('display_wo.id as work_order_id', 'display_job.id', 'display_job.owner_legacy_id')
-            ->selectRaw("CASE WHEN display_line.line_status IN ('cancelled', 'replaced') THEN 'CANCELLED' ELSE display_job.status END as status")
-            ->distinct();
-        $states = DB::query()->fromSub($links, 'display_jobs')->groupBy('work_order_id')->select('work_order_id')
-            ->selectRaw("SUM(status IN ('READY', 'WAITING') AND owner_legacy_id IS NULL) as unclaimed_count,
-                SUM(status IN ('IN_PROGRESS', 'WAIT_QUALITY') OR (status NOT IN ('COMPLETED', 'CANCELLED') AND owner_legacy_id IS NOT NULL)) as active_count,
-                SUM(status NOT IN ('COMPLETED', 'CANCELLED')) as unfinished_count,
-                SUM(status = 'COMPLETED') as completed_count, SUM(status != 'CANCELLED') as non_cancelled_count");
-
-        return DB::query()->fromSub($states, 'display_shipping_state');
-    }
-
-    private function shippingStages(array $ids): array
-    {
-        if (! $ids) {
-            return [];
-        }
-
-        return $this->shippingLinks()->whereIn('display_wo.id', $ids)->whereNotIn('display_line.line_status', ['cancelled', 'replaced'])
-            ->where(fn ($q) => $q->whereIn('display_job.status', ['READY', 'IN_PROGRESS', 'WAIT_QUALITY'])
-                ->orWhere(fn ($q) => $q->where('display_job.status', 'WAITING')->whereNotNull('display_job.owner_legacy_id')))
-            ->orderBy('display_job.sequence')
-            ->get(['display_wo.id as work_order_id', 'display_job.operation_name_snapshot', 'display_line.line_status'])
-            ->groupBy('work_order_id')
-            ->map(fn ($jobs) => $jobs->map(fn ($job) => $job->operation_name_snapshot.($job->line_status === 'repair' ? '（返修中）' : ''))->unique()->implode('、'))
-            ->all();
     }
 
     private function drawings(array $ids): array
@@ -1127,32 +1285,49 @@ final class AssemblyDisplayQueryService
             ->all();
     }
 
-    /**
-     * 读取销售订单级与订单行级的有效生产/设计附件（排除合同和财务凭证）。
-     */
+    /** 签发与取件使用相同范围。即使签名仍有效，撤下图纸、取消订单或撤销车间工单都应立即生效。 */
+    private function publicAttachments(): Builder
+    {
+        $orders = MfgWorkOrder::query()->selectRaw('1')->where('status', '!=', 'cancelled')
+            ->where(fn ($q) => $q->whereColumn('erp_mfg_work_orders.sales_order_id', 'erp_sales_orders.id')
+                ->orWhere(fn ($byNo) => $byNo->whereNull('erp_mfg_work_orders.sales_order_id')
+                    ->where('erp_mfg_work_orders.sales_order_no', '!=', '')
+                    ->whereColumn('erp_mfg_work_orders.sales_order_no', 'erp_sales_orders.sales_order_no')));
+        return SalesOrderAttachment::query()->where('status', 'active')->whereNull('deleted_at')
+            ->whereIn('attachment_type', self::PUBLIC_ATTACHMENT_TYPES)
+            ->whereHas('order', fn ($q) => $q->whereIn('order_status', ['confirmed', 'closed'])
+                ->whereExists($orders->toBase()))
+            ->where(fn ($q) => $q->where(fn ($order) => $order->where('attachment_scope', 'order')->whereNull('sales_order_line_id'))
+                ->orWhere(fn ($line) => $line->where('attachment_scope', 'line')->whereHas('line', fn ($l) => $l
+                    ->whereColumn('erp_sales_order_lines.sales_order_id', 'erp_sales_order_attachments.sales_order_id')
+                    ->where('line_status', '!=', 'removed'))));
+    }
+
+    private function isPublicAttachment(SalesOrderAttachment $attachment): bool
+    {
+        // 数据库排序规则不区分大小写，PHP 再按原码精确匹配。订单级“其他”只允许图片。
+        return in_array($attachment->attachment_type, self::PUBLIC_ATTACHMENT_TYPES, true)
+            && ($attachment->attachment_scope !== 'order' || $attachment->attachment_type !== 'other'
+                || str_starts_with((string) $attachment->mime_type, 'image/'));
+    }
+
+    public function attachment(int $id): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        $attachment = $this->publicAttachments()->findOrFail($id);
+        abort_unless($this->isPublicAttachment($attachment), 404);
+        return SalesOrderAttachmentService::response($attachment, true);
+    }
+
     private function salesOrderAttachments(array $salesOrderIds): array
     {
-        if (! $salesOrderIds) {
-            return [];
-        }
-        $rows = SalesOrderAttachment::query()
-            ->whereIn('sales_order_id', $salesOrderIds)
-            ->where('status', 'active')
-            ->whereNull('deleted_at')
-            ->whereIn('attachment_type', self::PUBLIC_ATTACHMENT_TYPES)
-            ->orderBy('id')
-            ->get();
-
+        if (!$salesOrderIds) return [];
+        $rows = $this->publicAttachments()->whereIn('sales_order_id', $salesOrderIds)->orderBy('id')->get();
         $map = [];
+        $expires = now()->addHours(12);
         foreach ($rows as $att) {
-            if ($att->attachment_scope === 'order' && $att->attachment_type === 'other'
-                && ! str_starts_with((string) $att->mime_type, 'image/')) {
-                continue;
-            }
-            $url = $this->normalizeFileUrl($att->url, $att->storage_path, $att->storage_disk);
-            if (! $url) {
-                continue;
-            }
+            if (!$this->isPublicAttachment($att)) continue;
+            // 同源相对签名不依赖代理改写前的 Host，不能回退为存储桶或 public 目录直链。
+            $url = URL::temporarySignedRoute('erp.display.assembly.attachment', $expires, ['id' => $att->id], absolute: false);
             $item = [
                 'id' => 'so-att-'.$att->id,
                 'name' => $att->original_name ?: basename((string) parse_url($url, PHP_URL_PATH)),
@@ -1175,7 +1350,6 @@ final class AssemblyDisplayQueryService
     private function legacyRow(
         MfgWorkOrder $wo,
         array $salespeople,
-        ?string $shippingStage = null,
         array $drawings = [],
         ?SalesOrder $resolvedOrder = null,
         array $orderAttMap = []
@@ -1198,10 +1372,9 @@ final class AssemblyDisplayQueryService
         }
 
         $here = $wo->units->whereIn('status', ['waiting', 'in_progress', 'rework'])->pluck('current_operation_id')->filter()->unique();
-        $stages = $wo->operations->whereIn('id', $here)->map(fn ($op) => $op->stage_name ?: $op->operation_name)->unique()->values()->all();
-        if (! $stages) {
-            $stages = [$this->displayStatus($wo)];
-        }
+        $current = $wo->operations->whereIn('id', $here);
+        $stages = ($current->isEmpty() ? $wo->operations : $current)
+            ->map(fn ($op) => ScreenNoticePayload::safeText($op->stage_name ?: $op->operation_name))->filter()->unique()->values()->all();
 
         $snapshot = $this->snapshot($data);
         $products = $snapshot['products'];
@@ -1262,13 +1435,13 @@ final class AssemblyDisplayQueryService
             'electric_label' => $options['electric'] ?? ScreenNoticePayload::safeText($line?->electric ?: $order?->electric),
             'platform_name' => $order?->sales_channel_name_snapshot ?: $order?->platform,
             'address' => $snapshot['address'],
-            'stage_name' => $shippingStage ?: implode('、', $stages),
+            'stage_name' => implode('、', $stages),
             'created_at' => ($order?->created_at ?? $wo->created_at)?->toIso8601String(),
             'products' => $products,
         ] + $config;
     }
 
-    private function snapshot(array $data): array
+    private function snapshot(array $data, array $lineFiles = []): array
     {
         return [
             'customer_name' => ($data['customer_name_snapshot'] ?? null) ?: ($data['customer_name'] ?? null),
@@ -1277,7 +1450,7 @@ final class AssemblyDisplayQueryService
             'order_note' => ScreenNoticePayload::safeText((string) (($data['order_remark'] ?? null) ?: ($data['remark'] ?? ''))),
             'products' => collect($data['lines'] ?? [])
                 ->reject(fn ($line) => ($line['line_status'] ?? null) === 'removed')
-                ->map(fn ($line) => $this->product($line))->values()->all(),
+                ->map(fn ($line) => $this->product($line, $lineFiles[$line['id'] ?? 0] ?? []))->values()->all(),
         ];
     }
 
@@ -1310,7 +1483,7 @@ final class AssemblyDisplayQueryService
         return ['bom_option_items' => $items, 'bom_options_text' => $summary, 'config_summary' => $summary];
     }
 
-    private function product(array $line): array
+    private function product(array $line, array $lineFiles): array
     {
         $config = $this->publicConfig($line['configuration_snapshot'] ?? null, $line['electric'] ?? null, $line['need_pump'] ?? null);
         $parts = array_column($config['bom_option_items'], 'text') ?: [
@@ -1329,36 +1502,26 @@ final class AssemblyDisplayQueryService
             'quantity' => $line['order_qty'] ?? null,
             'unit' => $line['unit_name_snapshot'] ?? null,
             'remark' => ScreenNoticePayload::safeText($remark),
-            'attachments' => $this->attachments($line),
+            'attachments' => $this->snapshotAttachments($line, $lineFiles),
         ] + $config;
     }
 
-    private function attachments(array $line): array
+    private function snapshotAttachments(array $line, array $lineFiles): array
     {
+        if (!$lineFiles) return [];
+        // 历史快照可能保留公有地址或合同引用，只认仍属于本行、当前可公开的附件 ID。
         $files = array_merge(
             (array) ($line['attachments'] ?? []),
             (array) data_get($line, 'technical_attachment_snapshot.files', []),
-            is_array(data_get($line, 'drawing_snapshot.files')) ? data_get($line, 'drawing_snapshot.files') : []
+            (array) data_get($line, 'drawing_snapshot.files', [])
         );
-
-        return collect($files)
-            ->filter(fn ($file) => is_array($file) && ! in_array($file['status'] ?? 'active', ['deleted', 'replaced'], true))
-            ->map(function ($file) {
-                $url = $this->normalizeFileUrl($file['url'] ?? null, $file['storage_path'] ?? null, $file['storage_disk'] ?? 'public');
-                if (! $url) {
-                    return null;
-                }
-                return [
-                    'id' => $file['attachment_id'] ?? $file['id'] ?? null,
-                    'name' => $file['file_name'] ?? $file['original_name'] ?? $file['name'] ?? basename((string) parse_url($url, PHP_URL_PATH)),
-                    'url' => $url,
-                    'mime_type' => $file['mime_type'] ?? null,
-                ];
-            })
-            ->filter()
-            ->unique('url')
-            ->values()
-            ->all();
+        $ids = [];
+        foreach ($files as $file) {
+            if (!is_array($file) || ($file['status'] ?? 'active') !== 'active') continue;
+            $id = $file['attachment_id'] ?? $file['id'] ?? null;
+            if (is_numeric($id)) $ids['so-att-'.$id] = true;
+        }
+        return array_values(array_filter($lineFiles, fn ($file) => isset($ids[$file['id']])));
     }
 
     private function normalizeFileUrl(?string $url, ?string $storagePath, ?string $disk): ?string

@@ -25,16 +25,19 @@
               {{ paying ? statusLabel(row.status) : channel }}
             </span>
           </div>
-          <div class="hero-amount">{{ money(row.amount) }}</div>
+          <div class="hero-amount">{{ money(row.amount, row.currency) }}</div>
+          <div v-if="row.currency !== row.base_currency && row.base_amount != null" class="pr-hint">
+            申请时折合 {{ money(row.base_amount, row.base_currency) }}
+          </div>
           <div v-if="Number(row.refunded_amount)" class="hero-refund">
-            已登记退回 {{ money(row.refunded_amount) }} · 净实付 {{ money(subtractMoney(row.paid_amount, row.refunded_amount)) }}
+            已登记退回 {{ money(row.refunded_amount, row.currency) }} · 净实付 {{ money(subtractMoney(row.paid_amount, row.refunded_amount), row.currency) }}
           </div>
         </div>
 
         <div v-if="paying && row.duplicate_warnings.length" class="pr-cash-alert">
           <strong><i class="el-icon-warning-outline" /> 近 7 天相似付款，请核对后再支付</strong>
           <div v-for="item in row.duplicate_warnings" :key="item.id" class="similar">
-            <b>{{ item.request_no }} · {{ money(item.amount) }}</b>
+            <b>{{ item.request_no }} · {{ money(item.amount, item.currency) }}</b>
             <div>{{ item.applicant_name }} · {{ item.created_at }} · {{ statusLabel(item.status) }}</div>
           </div>
         </div>
@@ -54,10 +57,20 @@
           <dt>费用类别</dt><dd>{{ row.expense_category }}</dd>
           <dt>业务归属</dt><dd>{{ row.related_label || '—' }}</dd>
           <template v-if="row.paid_at">
-            <dt>实际支付</dt><dd><b>{{ money(row.paid_amount) }}</b></dd>
-            <dt>出款账户</dt><dd>{{ row.pay_account_name || '—' }}</dd>
+            <dt>实际支付</dt>
+            <dd>
+              <b>{{ money(row.paid_amount, row.currency) }}</b>
+              <div v-if="row.currency !== row.base_currency && row.base_paid_amount != null" class="pr-hint">
+                折合 {{ money(row.base_paid_amount, row.base_currency) }}
+              </div>
+            </dd>
+            <template v-if="meta.permissions && meta.permissions.view && row.pay_account_name">
+              <dt>出款账户</dt><dd>{{ row.pay_account_name }}</dd>
+            </template>
             <dt>付款时间</dt><dd>{{ row.paid_at }}</dd>
-            <template v-if="row.paid_by_name"><dt>付款人</dt><dd>{{ row.paid_by_name }}</dd></template>
+            <template v-if="meta.permissions && meta.permissions.view && row.paid_by_name">
+              <dt>付款人</dt><dd>{{ row.paid_by_name }}</dd>
+            </template>
           </template>
           <dt>发票归属</dt>
           <dd>
@@ -152,6 +165,7 @@ button.pr-pill {
   gap: 4px;
 }
 .hero-amount {
+  overflow-wrap: anywhere;
   font-size: 28px;
   font-weight: 800;
   color: #008b4b;

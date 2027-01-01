@@ -489,7 +489,7 @@ class PurchaseReturnApplicationService
                     throw ValidationException::withMessages(['ap_offset' => '应付抵扣结果与本退货冻结金额不一致，本次操作未保存。']);
                 }
             }
-            $content = '退货抵扣应付 '.$facts['amount'].' 元；'.$facts['audit_reason'];
+            $content = '退货抵扣应付 '.$return->currency_snapshot.' '.$facts['amount'].'，'.$facts['audit_reason'];
             $this->log($return, 'apply_ap_offset', 'completed', 'completed', $operatorId, $operatorName, $content);
             FinanceOperationLog::create(['document_type' => 'purchase_return', 'document_id' => $id, 'action' => 'apply_ap_offset',
                 'from_status' => FinanceConstants::PURCHASE_EFFECT_PENDING, 'to_status' => FinanceConstants::PURCHASE_EFFECT_AP_OFFSET,
@@ -524,18 +524,19 @@ class PurchaseReturnApplicationService
     {
         if ($return->settlement_effect_type !== FinanceConstants::PURCHASE_EFFECT_PENDING || $return->return_scope !== 'posted_inventory'
             || $return->return_status !== 'completed' || $return->audit_status !== 'approved' || $return->stock_post_status !== 'posted'
-            || $return->finance_fact_status !== 'frozen' || $return->currency_snapshot !== 'CNY' || $receipt->currency_snapshot !== 'CNY'
+            || $return->finance_fact_status !== 'frozen' || !$return->currency_snapshot || $return->currency_snapshot !== $receipt->currency_snapshot
             || $receipt->confirm_status !== 'confirmed' || $receipt->settlement_mode !== 'normal'
             || (int) $return->supplier_id !== (int) $receipt->supplier_id || (int) $return->source_order_id !== (int) $receipt->order_id
             || ! DB::table('erp_inventory_transactions')->where('source_type', 'purchase_return')->where('source_id', $return->id)
                 ->where('transaction_type', 'purchase_return_outbound')->where('posting_status', 'posted')->lockForUpdate()->first(['id'])) {
-            throw ValidationException::withMessages(['ap_offset' => '仅金额已冻结、已审核并完成实际出库的人民币待处理退货可以整笔抵扣原到货应付。']);
+            throw ValidationException::withMessages(['ap_offset' => '仅金额已冻结、已审核并完成实际出库的同币种待处理退货可以整笔抵扣原到货应付。']);
         }
         $receiptLines = $receipt->items->keyBy('id'); $lineAmounts = []; $total = '0.0000';
         foreach ($return->items as $line) {
             $sourceLine = $receiptLines->get($line->source_receipt_item_id);
             if (! $sourceLine || (int) $sourceLine->item_id !== (int) $line->item_id || $sourceLine->finance_fact_status !== 'frozen' || $sourceLine->settlement_amount === null
-                || $line->finance_fact_status !== 'frozen' || $line->currency_snapshot !== 'CNY' || $line->settlement_amount === null
+                || $line->finance_fact_status !== 'frozen' || $line->currency_snapshot !== $receipt->currency_snapshot
+                || $sourceLine->currency_snapshot !== $receipt->currency_snapshot || $line->settlement_amount === null
                 || bccomp((string) $line->posted_base_qty, '0', 8) <= 0
                 || bccomp((string) $line->posted_base_qty, (string) $line->approved_base_qty, 8) !== 0
                 || bccomp((string) $line->posted_base_qty, (string) $line->requested_base_qty, 8) !== 0
@@ -556,7 +557,7 @@ class PurchaseReturnApplicationService
         foreach ($lineAmounts as $lineId => $amount) {
             $source = $sources->get($lineId);
             if (! $source || (int) $source->supplier_id !== (int) $receipt->supplier_id
-                || (int) $source->purchase_order_id !== (int) $receipt->order_id || $source->currency !== 'CNY'
+                || (int) $source->purchase_order_id !== (int) $receipt->order_id || $source->currency !== $receipt->currency_snapshot
                 || Money::compare((string) $source->ap_offset_amount, '0') < 0
                 || Money::compare(Money::settle((string) $source->eligible_amount), Money::settle((string) $receiptLines->get($lineId)->settlement_amount)) !== 0
                 || Money::compare($amount, Money::sub((string) $source->eligible_amount, (string) $source->ap_offset_amount)) > 0) {
@@ -927,7 +928,7 @@ class PurchaseReturnApplicationService
             ?: $source->actual_base_qty
             ?: $source->standard_base_qty);
         $cost = (float) $source->final_stockable_base_qty > 0
-            ? (float) $source->inventory_cost_amount : (float) $source->effectiveAmount();
+            ? (float) $source->inventory_cost_amount : (float) $this->finance->inventoryBasis($source);
 
         return $baseQuantity > 0 ? round($cost / $baseQuantity, 8) : 0;
     }

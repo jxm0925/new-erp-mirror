@@ -38,6 +38,13 @@ export function productionVersionLabel(version) {
   return value ? `V${value.replace(/^v/i, '')}` : ''
 }
 
+// 标准明细按位置保留，新增按物料去重。移除后可重选，替换后只占用替入物料。
+export function retainedBomIds(row) {
+  const removed = new Set(row.bom_draft?.removals)
+  return new Set((row.bom_detail?.items || []).filter(item => !removed.has(item.position_key))
+    .map(item => Number(row.bom_draft?.replacements?.[item.position_key]?.id || item.component_item_id)))
+}
+
 export function bomAdjustmentProblem(row) {
   const draft = row.bom_draft
   const replacements = Object.keys(draft?.replacements || {})
@@ -51,18 +58,17 @@ export function bomAdjustmentProblem(row) {
   if ((row.bom_detail.items?.length || 0) - removals.size + additions.length < 1) return '本单 BOM 至少保留 1 项物料，请撤销移除或添加物料'
   if (removals.size > 100) return '每行本单 BOM 最多移除 100 项物料'
   if (additions.length > 100) return '每行本单 BOM 最多新增 100 项物料'
-  const seen = new Set()
+  const seen = retainedBomIds(row)
   for (const addition of additions) {
-    const { item, operation_id } = addition
+    const { item } = addition
     const qty = Number(addition.qty)
     if (!item?.id) return '请重新选择本单新增物料'
     const precision = bomAdditionPrecision(item)
     if (!(qty > 0)) return `${item.item_name}的单位用量须大于 0`
     if (qty > 9999999999.9999) return '本单新增物料的单位用量不能超过 9999999999.9999'
     if (Number(qty.toFixed(precision)) !== qty) return `${item.item_name}的单位用量最多允许 ${precision} 位小数`
-    const pair = `${item.id}:${operation_id || 0}`
-    if (seen.has(pair)) return '同一工序的新增物料重复，请合并用量'
-    seen.add(pair)
+    if (seen.has(Number(item.id))) return `「${item.item_name}」已在本单 BOM 中，请移除重复新增项`
+    seen.add(Number(item.id))
   }
   if (!draft.reason?.trim()) return '请填写本单 BOM 的调整原因'
   return ''

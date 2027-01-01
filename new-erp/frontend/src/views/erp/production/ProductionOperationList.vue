@@ -212,6 +212,7 @@ import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listProductionOperations, getProductionOperation, createProductionOperation, updateProductionOperation, enableProductionOperation, disableProductionOperation, deleteProductionOperation, getOperationReferences, getOperationWorkers, saveOperationWorkers } from '../../../api/erp/production'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
+import { parseSystemArray } from '@/utils/systemManagement'
 import { listUsers } from '../../../api/erp/rbac'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 
@@ -368,10 +369,16 @@ export default {
       else this.saveWorkers(rows)
     },
     workerLabel(row) { return row.name || '用户 #' + row.id },
+    departmentText(value) {
+      const text = typeof value === 'string' ? value.trim() : ''
+      if (!Array.isArray(value) && !(text.startsWith('[') && text.endsWith(']'))) return text || '—'
+      const names = parseSystemArray(value).filter(name => typeof name === 'string').map(name => name.trim())
+      return names.filter(Boolean).join('、') || '—'
+    },
     async fetchWorkers(params) {
       const response = await listUsers({ ...params, scope: 'production', capability: 'execute', status: 'normal' })
       return { data: { ...response.data, data: (response.data.data || []).map(user => ({
-        id: Number(user.user_id), name: user.display_name || '用户 #' + user.user_id, department_name: user.department_name
+        id: Number(user.user_id), name: user.display_name || '用户 #' + user.user_id, department_name: this.departmentText(user.department_name)
       })) } }
     },
     async saveWorkers(rows) {
@@ -508,7 +515,7 @@ export default {
           this.closeCreate()
           this.$message.success(wasCreate ? '工序已新增' : '工序已保存')
           await this.load(false)
-          if (saved) await this.selectRow(saved)
+          if (saved && this.selected && Number(this.selected.id) === Number(saved.id)) await this.selectRow(saved)
         } catch (error) { this.$message.error((workersPending ? '工序档案已保存，准入人员未保存，请重试：' : '') + (error.userMessage || '工序保存失败')) } finally { this.createSaving = false }
       })
     },

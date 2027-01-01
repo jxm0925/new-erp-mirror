@@ -105,7 +105,7 @@
           <dt>客户名称</dt><dd>{{ row.customer_name_snapshot || row.order && row.order.customer_name || '-' }}</dd>
           <dt>联系人</dt><dd>{{ row.order && row.order.contact_name || '-' }}</dd>
           <dt>联系电话</dt><dd>{{ row.customer_phone_snapshot || row.order && row.order.customer_phone || '-' }}</dd>
-          <dt>销售人员</dt><dd>{{ row.order && row.order.sales_user_name || '-' }}</dd>
+          <dt>销售人员</dt><dd>{{ row.sales_user_name || (row.order && row.order.sales_user_name) || '-' }}</dd>
           <dt>原订单日期</dt><dd>{{ dateOnly(row.order && row.order.order_date) }}</dd>
         </dl>
       </div>
@@ -128,16 +128,16 @@
         </template>
         <template v-else>
           <div class="progress-track">
-            <div v-for="(step, index) in progressSteps" :key="step" class="progress-node" :class="{ done: index <= currentStep }">
-              <i :class="index < currentStep ? 'el-icon-check' : 'el-icon-more'" />
-              <span>{{ step }}</span>
+            <div v-for="step in salesProgressSteps" :key="step.label" class="progress-node" :class="{ done: step.done, cancelled: step.cancelled }">
+              <i :class="step.cancelled ? 'el-icon-close' : step.done ? 'el-icon-check' : 'el-icon-more'" />
+              <span>{{ step.label }}</span>
             </div>
           </div>
           <div class="progress-meta">
-            <span>{{ dateOnly(row.return_date) }}<small>{{ row.created_by_name || creatorName() }}</small></span>
-            <span>{{ fmt(row.confirmed_at) }}<small>{{ row.received_by_name || '-' }}</small></span>
-            <span><small>待处理</small></span>
-            <span><small>待处理</small></span>
+            <span v-for="step in salesProgressSteps" :key="step.label">
+              <time v-if="step.time">{{ step.time }}</time>
+              <small>{{ step.note }}</small>
+            </span>
           </div>
         </template>
       </div>
@@ -185,8 +185,8 @@
         </template>
         <template v-else>
           <el-table-column type="index" label="#" width="48" />
-          <el-table-column label="Product" min-width="150"><template slot-scope="{row:item}">{{ item.order_line && item.order_line.product_name || '-' }}</template></el-table-column>
-          <el-table-column label="SKU" min-width="140"><template slot-scope="{row:item}">{{ item.order_line && item.order_line.sku_name || '-' }}</template></el-table-column>
+          <el-table-column label="商品" min-width="150"><template slot-scope="{row:item}">{{ item.order_line && item.order_line.product_name || '-' }}</template></el-table-column>
+          <el-table-column label="规格 SKU" min-width="140"><template slot-scope="{row:item}">{{ item.order_line && item.order_line.sku_name || '-' }}</template></el-table-column>
           <el-table-column label="原履约物料" min-width="180"><template slot-scope="{row:item}">{{ item.item && item.item.item_code || item.sales_order_line_id }}</template></el-table-column>
           <el-table-column label="申请退货" width="110" align="right"><template slot-scope="{row:item}">{{ number(item.requested_sales_qty || item.requested_base_qty) }}</template></el-table-column>
           <el-table-column label="已收货" width="100" align="right"><template slot-scope="{row:item}">{{ number(item.received_base_qty || 0) }}</template></el-table-column>
@@ -310,7 +310,7 @@
     </div>
 
     <!-- 销售退货收货 -->
-    <el-dialog title="登记退货到货" :visible.sync="receiveVisible" class="return-stock-dialog" width="640px" top="5vh" custom-class="master-style-dialog return-receive-dialog" append-to-body>
+    <el-dialog title="登记退货到货" :visible.sync="receiveVisible" class="return-stock-dialog" width="640px" top="5vh" custom-class="master-style-dialog return-receive-dialog" append-to-body :close-on-click-modal="false">
       <div v-if="receiveVisible">
         <el-checkbox
           v-if="receiveItems.length > 1"
@@ -335,10 +335,10 @@
             <el-form-item label="退回客户"><el-input-number v-model="line.rejected_base_qty" :min="0" :max="line.received_base_qty" :precision="8" :step="0.00000001" :disabled="line.serial_required" /></el-form-item>
             <template v-if="line.restock_base_qty > 0">
               <el-form-item label="仓库" required>
-                <paged-record-select :value="line.warehouse_id" entity="warehouses" :params="warehouseParams" title="选择仓库" placeholder="仓库编码 / 名称" confirm-on-select :disabled="saving" @input="changeWarehouse(line, $event)" />
+                <paged-record-select :value="line.warehouse_id" entity="warehouses" :params="warehouseParams" title="选择仓库" placeholder="仓库编码 / 名称" :disabled="saving" @input="changeWarehouse(line, $event)" />
               </el-form-item>
               <el-form-item label="库位" required>
-                <paged-record-select v-model="line.location_id" entity="locations" :params="locationParams(line)" title="选择库位" :placeholder="line.warehouse_id ? '库位编码 / 名称' : '请先选择仓库'" confirm-on-select :disabled="saving || !line.warehouse_id" />
+                <paged-record-select v-model="line.location_id" entity="locations" :params="locationParams(line)" title="选择库位" :placeholder="line.warehouse_id ? '库位编码 / 名称' : '请先选择仓库'" :disabled="saving || !line.warehouse_id" />
               </el-form-item>
               <el-form-item label="批次" required><el-input v-model.trim="line.batch_no" :disabled="line.serial_required" /></el-form-item>
             </template>
@@ -348,7 +348,7 @@
       <div slot="footer"><el-button @click="receiveVisible = false">取消</el-button><el-button type="success" :loading="saving" :disabled="!selectedReceiveItems.length" @click="saveReceipt">保存</el-button></div>
     </el-dialog>
 
-    <el-dialog title="处置待处理数量" :visible.sync="disposeVisible" class="return-stock-dialog" width="480px" custom-class="master-style-dialog" append-to-body>
+    <el-dialog title="处置待处理数量" :visible.sync="disposeVisible" class="return-stock-dialog" width="480px" custom-class="master-style-dialog" append-to-body :close-on-click-modal="false">
       <el-form v-if="disposeVisible" label-width="100px" size="small" :disabled="saving">
         <el-form-item label="到货明细"><el-select v-model="dispose.receipt_item_id" style="width: 100%" @change="changeDisposeLine"><el-option v-for="i in disposeLines" :key="i.id" :label="`${i.item && i.item.item_code || ''} 待处理 ${number(i.pending_base_qty)}`" :value="i.id" /></el-select></el-form-item>
         <el-form-item v-if="row.aftersales && row.aftersales.planned_disposition" label="售后计划处置"><el-tag size="mini" type="warning" effect="plain">{{ dispositionText(row.aftersales.planned_disposition) }}</el-tag><span class="serial-hint"> 售后单里定的计划，仓库可按实物情况改</span></el-form-item>
@@ -357,10 +357,10 @@
         <el-form-item label="数量"><el-input-number v-model="dispose.base_qty" :min="disposeSerialRequired ? 0 : 0.00000001" :max="disposeMax" :precision="8" :step="0.00000001" :disabled="disposeSerialRequired" /></el-form-item>
         <template v-if="['restock', 'defective'].includes(dispose.disposition)">
           <el-form-item label="仓库" required>
-            <paged-record-select :value="dispose.warehouse_id" entity="warehouses" :params="warehouseParams" title="选择仓库" placeholder="仓库编码 / 名称" confirm-on-select :disabled="saving" @input="changeWarehouse(dispose, $event)" />
+            <paged-record-select :value="dispose.warehouse_id" entity="warehouses" :params="warehouseParams" title="选择仓库" placeholder="仓库编码 / 名称" :disabled="saving" @input="changeWarehouse(dispose, $event)" />
           </el-form-item>
           <el-form-item label="库位" required>
-            <paged-record-select v-model="dispose.location_id" entity="locations" :params="locationParams(dispose)" title="选择库位" :placeholder="dispose.warehouse_id ? '库位编码 / 名称' : '请先选择仓库'" confirm-on-select :disabled="saving || !dispose.warehouse_id" />
+            <paged-record-select v-model="dispose.location_id" entity="locations" :params="locationParams(dispose)" title="选择库位" :placeholder="dispose.warehouse_id ? '库位编码 / 名称' : '请先选择仓库'" :disabled="saving || !dispose.warehouse_id" />
           </el-form-item>
           <el-form-item label="批次" required><el-input v-model.trim="dispose.batch_no" :disabled="disposeSerialRequired" /></el-form-item>
         </template>
@@ -393,8 +393,11 @@ import { approvePurchaseReturn, cancelPurchaseReturn, closePurchaseReturn, getPu
 import { cancelSalesReturn, closeSalesReturn, disposeSalesReturn, getSalesReturn, listSalesReturnReceiptSerials, listSalesReturnSerialCandidates, postSalesReturnReceipt, receiveSalesReturn } from '@/api/erp/sales'
 import { allocationKey } from '@/utils/financeCashAllocation'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
+import cachedPageRoute from '@/utils/cachedPageRoute'
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 
 export default {
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () { this.load() })],
   components: { PagedRecordSelect },
   props: { kind: { type: String, required: true } },
   data: () => ({
@@ -412,6 +415,11 @@ export default {
     trace: { visible: false, loading: false, receipt: null, rows: [], total: 0, page: 1 }
   }),
   computed: {
+    activeReturnId() {
+      const id = this.pageRoute.params.id
+      return this.isPageRouteActive && /^[1-9]\d*$/.test(id) && this.pageRoute.path === this.basePath + '/' + id + '/detail'
+        ? id : null
+    },
     canReceive() { return this.kind === 'sales' && this.row.can_receive && this.$can('sales_return.receive') },
     canDispose() { return this.kind === 'sales' && this.row.can_dispose && this.$can('sales_return.receive') },
     selectedReceiveItems() { return this.receiveItems.filter(item => item.selected) },
@@ -430,8 +438,53 @@ export default {
     purchaseScopeText() { return this.row.return_scope === 'rejected_before_posting' ? '到货拒收（未入库）' : '已入库退货' },
     purchasePostText() { return this.row.stock_post_status === 'posted' ? '已过账' : this.row.stock_post_status === 'not_required' ? '无需过账' : '未过账' },
     purchaseRuleText() { return this.isRejectedBeforePosting ? '规则说明：该不合格品从未入库；审核后只确认实物已退回供应商，不产生库存出库和库存流水。' : '规则说明：已入库退货必须使用原到货单的仓库、库位和批次，确认后产生退货出库流水。' },
-    progressSteps() { return this.kind === 'purchase' ? ['制单', '审核', this.isRejectedBeforePosting ? '确认退回供应商' : '退货出库过账'] : ['退货申请', '部分收货', '质量处理', '退货完结'] },
-    currentStep() { const maps = this.kind === 'purchase' ? { draft: 0, submitted: 0, approved: 1, pending_outbound: 1, completed: 2 } : { draft: 0, pending_receipt: 0, partial_received: 1, received: 2, completed: 3 }; return maps[this.row.return_status] || 0 },
+    currentStep() { return ({ draft: 0, submitted: 0, approved: 1, pending_outbound: 1, completed: 2 })[this.row.return_status] || 0 },
+    salesProgressSteps() {
+      const { items = [], receipts = [], logs = [], dispositions = [], settlement, return_status: status } = this.row
+      const received = items.some(item => Number(item.received_base_qty) > 0)
+      const fullyReceived = received && items.every(item => Number(item.received_base_qty) >= Number(item.requested_base_qty))
+      const receiptLog = this.latestRecord(logs.filter(log => log.action === 'receive'))
+      const receivedAt = receiptLog?.created_at || this.latestRecord(receipts, 'confirmed_at')?.confirmed_at
+
+      // 处置转入库会另生成待过账的到货单，不能只看退货明细的待处理数。
+      const qualityDone = received && receipts.length > 0 &&
+        items.every(item => Number(item.pending_base_qty || 0) <= 0) &&
+        receipts.every(receipt => ['posted', 'not_required'].includes(receipt.stock_post_status))
+      const qualityLog = this.latestRecord(logs.filter(log => ['post_receipt', 'dispose'].includes(log.action))) ||
+        this.latestRecord(dispositions)
+      const finish = { label: '退货完结', done: ['completed', 'closed'].includes(status), cancelled: status === 'cancelled', note: '待完结' }
+      if (status === 'completed') {
+        // 结算字段只对有金额权限的账号返回。换货不使用订单级退款余额判断进度。
+        const refund = settlement && (this.row.terms?.return_type || settlement.return_type) !== 'exchange'
+        if (refund && Number(settlement.refund_due_amount) > 0) {
+          finish.note = '待财务退款'
+        } else {
+          finish.note = refund && Number(settlement.order_refunded_amount) > 0 ? '已退款完结' : '已完结'
+          // 退货单在最后一次收货、处置或过账时自动完成，不单独产生完成日志。
+          const lastAction = this.latestRecord([receiptLog, qualityLog].filter(Boolean))
+          finish.time = this.fmt(this.row.completed_at || lastAction?.created_at || this.row.updated_at)
+        }
+      } else if (status === 'closed' || status === 'cancelled') {
+        finish.note = this.statusText(status)
+        finish.time = this.fmt(status === 'closed' ? this.row.closed_at : this.row.cancelled_at)
+      }
+      return [
+        { label: '退货申请', done: Boolean(status), time: this.dateOnly(this.row.return_date), note: this.row.created_by_name || this.creatorName() },
+        {
+          label: fullyReceived ? '已收货' : received ? '部分收货' : '退货收货',
+          done: fullyReceived,
+          time: received && receivedAt ? this.fmt(receivedAt) : '',
+          note: received ? receiptLog?.operator_name || this.row.received_by_name || (fullyReceived ? '已收货' : '部分收货') : '待收货'
+        },
+        {
+          label: '质量处理',
+          done: qualityDone,
+          time: qualityDone && qualityLog?.created_at ? this.fmt(qualityLog.created_at) : '',
+          note: qualityDone ? qualityLog?.operator_name || '已完成' : received ? '处理中' : '待处理'
+        },
+        finish
+      ]
+    },
     purchaseTimeline() {
       return [
         { label: '制单', value: this.row.created_by_name || this.creatorName(), time: this.fmt(this.row.created_at) },
@@ -454,18 +507,34 @@ export default {
     }
   },
   async created() {
-    await this.load()
+    const loaded = await this.load()
     // 只在从列表首次进入时打开，部分收货保存后刷新详情不能再次弹出剩余行。
-    if (this.canReceive && this.$route.query.receive === '1') this.openReceive()
+    if (loaded && this.activeReturnId && this.canReceive && this.pageRoute.query.receive === '1') this.openReceive()
   },
+  deactivated() { this.invalidateDetail() },
+  beforeDestroy() { this.invalidateDetail() },
   methods: {
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
+    invalidateDetail() {
+      this._detailSerial = (this._detailSerial || 0) + 1
+      this.loading = false
+    },
     async load() {
+      // 保存回调可能晚于切页。原实例只能刷新自己的单据，不能借用新页面的参数。
+      const id = this.activeReturnId
+      if (!id || this._isDestroyed || this._isBeingDestroyed || this._tabDeactivated) return
+      const serial = this._detailSerial = (this._detailSerial || 0) + 1
       this.loading = true
       try {
-        const { data } = await (this.kind === 'purchase' ? getPurchaseReturn(this.$route.params.id) : getSalesReturn(this.$route.params.id))
+        const { data } = await (this.kind === 'purchase' ? getPurchaseReturn(id) : getSalesReturn(id))
+        if (serial !== this._detailSerial || this.activeReturnId !== id) return
         this.row = data.data || data
-      } finally { this.loading = false }
+        return true
+      } catch (error) {
+        if (serial === this._detailSerial && this.activeReturnId === id) this.$message.error(error.userMessage || '退货详情加载失败')
+      } finally {
+        if (serial === this._detailSerial) this.loading = false
+      }
     },
     statusText(v) {
       if (this.kind === 'purchase' && v === 'cancelled' && this.row.audit_status === 'rejected') return '已驳回'
@@ -474,6 +543,12 @@ export default {
     },
     statusType(v) { return ({ completed: 'success', approved: 'success', received: 'success', cancelled: 'danger', closed: 'info', submitted: 'warning', pending_outbound: 'warning', pending_receipt: 'warning', partial_received: 'warning' })[v] || 'info' },
     actionText(v) { return ({ create: '创建退货单', submit: '提交审核', approve: '审核通过', reject: '审核驳回', confirm: '确认', confirm_supplier_return: '确认已退回供应商', receive: '登记退货到货', post_receipt: '退货入库过账', post: '退货出库过账', apply_ap_offset: '退货抵扣应付', dispose: '处置待处理', cancel: '取消', close: '关闭' })[v] || v || '-' },
+    latestRecord(rows, field = 'created_at') {
+      return rows.reduce((latest, row) => {
+        if (!latest || row[field] > latest[field] || (row[field] === latest[field] && Number(row.id) > Number(latest.id))) return row
+        return latest
+      }, null)
+    },
     creatorName() { const log = (this.row.logs || []).find(item => item.action === 'create'); return log && log.operator_name || '-' },
     operatorName(action) { const log = (this.row.logs || []).find(item => item.action === action); return log && log.operator_name || '-' },
     receiptPostText(v) { return ({ posted: '已过账', not_required: '无需过账', pending: '未过账' })[v] || v || '-' },
@@ -981,7 +1056,7 @@ export default {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  margin: 18px 14px 8px;
+  margin: 18px 0 8px;
 }
 
 .progress-node {
@@ -1021,6 +1096,10 @@ export default {
   background: #008b4b;
 }
 
+.progress-node.cancelled i {
+  background: #ef4444;
+}
+
 .progress-node span {
   display: block;
   margin-top: 8px;
@@ -1040,10 +1119,13 @@ export default {
 .progress-meta span {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  line-height: 1.5;
 }
 
 .progress-meta small {
   margin-top: 4px;
+  font-size: 11px;
 }
 
 /* 弹窗辅助样式 */

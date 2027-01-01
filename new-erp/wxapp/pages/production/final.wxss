@@ -112,6 +112,37 @@
   color: #059669;
   border: 1rpx solid #a7f3d0;
 }
+.funding-tag {
+  display: inline-block;
+  flex: none;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.funding-tag.blocked {
+  color: #fff;
+  background: #d81e06;
+}
+.funding-tag.released {
+  color: #047857;
+  background: #ecfdf5;
+  border: 1rpx solid #a7f3d0;
+}
+.funding-alert {
+  margin: 16rpx 0;
+  padding: 14rpx 18rpx;
+  border: 2rpx solid #d81e06;
+  border-left-width: 8rpx;
+  border-radius: 16rpx;
+  background: #fff5f5;
+  color: #b91c1c;
+  font-size: 25rpx;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .f-order-notes {
   margin-top: 14rpx;
   padding: 14rpx 18rpx;

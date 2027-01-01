@@ -86,16 +86,22 @@
       </div>
 
       <el-table v-loading="loading" :data="rows" border stripe fit size="small" class="enterprise-table" empty-text="暂无库存调拨记录" @row-dblclick="row => openDetail(row.id)">
-        <el-table-column prop="transfer_no" label="调拨单号" min-width="155" show-overflow-tooltip>
+        <el-table-column prop="transfer_no" label="调拨单号" min-width="148">
           <template slot-scope="{ row }">
             <div class="doc-cell">
               <span class="code-chip font-tabular" @click="openDetail(row.id)">{{ row.transfer_no }}</span>
+              <template v-if="compactList">
+                <div><el-tag size="mini" :type="statusType(row.transfer_status)">{{ row.status_label }}</el-tag></div>
+                <small v-if="row.receipt_exception" class="cell-sub text-orange">{{ row.receipt_exception }}</small>
+                <small class="cell-sub">{{ row.transfer_date || '—' }} · 制单 {{ row.created_by_name || '—' }}</small>
+                <small v-if="row.posted_by_name" class="cell-sub">过账 {{ row.posted_by_name }}</small>
+              </template>
               <small v-if="row.remark" class="cell-sub">{{ row.remark }}</small>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="调出仓库 → 调入仓库" min-width="210" show-overflow-tooltip>
+        <el-table-column label="调出仓库 → 调入仓库" :min-width="compactList ? 146 : 176">
           <template slot-scope="{ row }">
             <div class="route-pill">
               <span class="wh-from">{{ (row.source_warehouse && row.source_warehouse.warehouse_name) || '—' }}</span>
@@ -105,7 +111,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="调拨物料概览" min-width="230" show-overflow-tooltip>
+        <el-table-column label="调拨物料概览" :min-width="compactList ? 130 : 180">
           <template slot-scope="{ row }">
             <div class="items-cell">
               <strong class="items-summary-text">{{ row.items_summary || `共 ${row.lines_count || 0} 行调拨明细` }}</strong>
@@ -117,14 +123,14 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="状态" width="94" align="center">
+        <el-table-column v-if="!compactList" label="状态" width="94" align="center">
           <template slot-scope="{ row }">
             <el-tag size="mini" :type="statusType(row.transfer_status)">{{ row.status_label }}</el-tag>
             <div v-if="row.receipt_exception" class="cell-sub text-orange">{{ row.receipt_exception }}</div>
           </template>
         </el-table-column>
 
-        <el-table-column label="调拨日期 / 经办人" min-width="155" show-overflow-tooltip>
+        <el-table-column v-if="!compactList" label="调拨日期 / 经办人" min-width="138">
           <template slot-scope="{ row }">
             <div class="meta-cell">
               <span class="font-tabular">{{ row.transfer_date || '—' }}</span>
@@ -136,7 +142,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="220" align="center" fixed="right">
+        <el-table-column label="操作" width="228" align="center">
           <template slot-scope="{ row }">
             <div class="row-actions">
               <el-button type="text" size="mini" class="action-link" icon="el-icon-view" @click="openDetail(row.id)">详情</el-button>
@@ -196,7 +202,7 @@
         </el-table-column>
         <el-table-column label="调入目标库位" min-width="154">
           <template slot-scope="{ row }">
-            <paged-record-select v-model="row.target_location_id" entity="locations" :params="{ warehouse_id: form.target_warehouse_id, statuses: warehouseParams.statuses, location_purposes: ['general', 'finished'] }" :disabled="!form.target_warehouse_id || saving || formPending" size="mini" title="选择调入库位" placeholder="普通或成品库位" />
+            <paged-record-select v-model="row.target_location_id" entity="locations" :params="{ warehouse_id: form.target_warehouse_id, statuses: warehouseParams.statuses, location_purposes: targetPurposes }" :disabled="!form.target_warehouse_id || !targetPurposes.length || saving || formPending" size="mini" title="选择调入库位" placeholder="选择调入库位" />
           </template>
         </el-table-column>
         <el-table-column label="调拨数量" width="108">
@@ -267,7 +273,7 @@
 
         <el-table :data="detail.lines" border stripe fit size="small" class="enterprise-table">
           <el-table-column type="index" label="#" width="46" align="center" />
-          <el-table-column label="物料编码 / 名称" min-width="200" show-overflow-tooltip>
+          <el-table-column label="物料编码 / 名称" min-width="162" show-overflow-tooltip>
             <template slot-scope="{ row }">
               <div class="doc-cell">
                 <span class="code-text font-tabular">{{ row.item && row.item.item_code }}</span>
@@ -276,14 +282,14 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column prop="batch_no" label="批次号" min-width="160">
+          <el-table-column prop="batch_no" label="批次号" min-width="112">
             <template slot-scope="{ row }">
               <span class="font-tabular">{{ row.batch_no || '—' }}</span>
             </template>
           </el-table-column>
           <el-table-column :label="receiving ? '实际接收库位' : '来源库位 → 调入库位'" min-width="190">
             <template slot-scope="{ row }">
-              <paged-record-select v-if="receiving" v-model="row.received_target_location_id" entity="locations" :params="{ warehouse_id: detail.target_warehouse_id, statuses: warehouseParams.statuses, location_purposes: ['general', 'finished'] }" :disabled="actionSaving || detailPending" size="mini" title="选择实际接收库位" placeholder="请核对实际接收库位" />
+              <paged-record-select v-if="receiving" v-model="row.received_target_location_id" entity="locations" :params="{ warehouse_id: detail.target_warehouse_id, statuses: warehouseParams.statuses, location_purposes: targetPurposes }" :disabled="!targetPurposes.length || actionSaving || detailPending" size="mini" title="选择实际接收库位" placeholder="请核对实际接收库位" />
               <template v-else>{{ row.source_location && row.source_location.location_name }} → {{ row.target_location && row.target_location.location_name }}</template>
             </template>
           </el-table-column>
@@ -298,7 +304,7 @@
               <span class="font-tabular">{{ row.cost_amount === null || row.cost_amount === undefined ? '—' : `¥${money(row.cost_amount)}` }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="迁移序列号" min-width="170" show-overflow-tooltip>
+          <el-table-column label="迁移序列号" min-width="128" show-overflow-tooltip>
             <template slot-scope="{ row }"><template v-if="receiving"><el-tag v-for="sn in row.serial_nos || []" :key="sn" size="mini" :type="checkedSerials[sn] ? 'success' : 'info'">{{ sn }} · {{ checkedSerials[sn] ? '已核对' : '未核对' }}</el-tag><span v-if="!(row.serial_nos || []).length">—</span></template><template v-else>{{ (row.serial_nos || []).join('、') || '—' }}</template></template>
           </el-table-column>
         </el-table>
@@ -321,6 +327,7 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import { getInventoryDictionaries, transferTargetPurposeCodes } from '@/api/erp/inventory'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { listTransfers, getTransferOptions, listTransferBalances, listInventoryBalanceSerials, getTransfer, saveTransfer, postTransfer, confirmTransfer, recordTransferException, cancelTransfer, deleteTransfer } from '@/api/erp/inventory'
 import { pendingWarehouseCommands, submitWarehouseCommand } from '@/api/erp/warehouse'
@@ -352,6 +359,7 @@ export default {
       filters: { keyword: '', warehouse_id: null, status: '', has_exception: '' },
       warehouseParams: { statuses: ['enabled', 'active'], include_location_summary: 1 },
       sourceWarehouse: null,
+      targetPurposes: [],
       statuses: {},
       balances: [],
       balanceColumns: [
@@ -374,6 +382,7 @@ export default {
     }
   },
   computed: {
+    compactList() { return this.windowWidth <= 1300 },
     formPending() {
       return this.pendingCommands.some(job => this.form.id ? Number(job.id) === Number(this.form.id) && job.action !== 'inventory_transfer.create'
         : job.action === 'inventory_transfer.create' && Number(job.id) === Number(this.form.source_warehouse_id))
@@ -417,7 +426,7 @@ export default {
       this.windowWidth = window.innerWidth
     },
     dialogWidth(width) {
-      return this.windowWidth < 768 ? '96%' : width
+      return `min(${width}, calc(100vw - 48px))`
     },
     num(value) {
       const n = Number(value || 0)
@@ -549,7 +558,17 @@ export default {
     addLine() {
       this.form.lines.push(emptyLine())
     },
+    async loadTargetPurposes() {
+      try {
+        const { data } = await getInventoryDictionaries()
+        this.targetPurposes = transferTargetPurposeCodes(data.data.location_purposes)
+        if (this.targetPurposes.length) return true
+        this.$message.warning('没有允许调入的库位用途，请检查库存字典配置')
+      } catch (error) { this.fail(error) }
+      return false
+    },
     async openForm(id) {
+      if (!await this.loadTargetPurposes()) return
       this.sourceWarehouse = null
       this.form = { id: null, business_version: null, source_warehouse_id: null, target_warehouse_id: null, remark: '', lines: [emptyLine()] }
       this.balances = []
@@ -612,6 +631,7 @@ export default {
     },
     async openDetail(id, receiving = false) {
       const sequence = this.detailSequence = (this.detailSequence || 0) + 1
+      if (receiving && !await this.loadTargetPurposes()) return
       this.detail = null
       try {
         const { data } = await getTransfer(id)
@@ -936,6 +956,9 @@ export default {
 
 .code-chip {
   display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   align-self: flex-start;
   padding: 1px 7px;
   font-size: 12px;
@@ -967,6 +990,11 @@ export default {
 
 .route-pill {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
   padding: 3px 10px;
@@ -995,8 +1023,12 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.row-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .action-link {

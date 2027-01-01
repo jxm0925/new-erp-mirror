@@ -242,55 +242,74 @@
           </el-table-column>
         </el-table>
 
-<el-table v-else class="items-table purchase-lines-table" :data="form.items" size="small" border stripe highlight-current-row @row-click="selectLine">
-          <el-table-column type="index" label="#" width="45" align="center" />
-          <el-table-column label="物料信息" min-width="230">
-            <template slot-scope="{row}">
-              <div v-if="row.item_id" class="item-cell-box">
-                <div class="item-cell-info">
-                  <span class="code-badge">{{ itemCode(row.item_id) }}</span>
-                  <strong class="item-name-bold" :title="itemNameOnly(row.item_id)">{{ itemNameOnly(row.item_id) }}</strong>
-                </div>
-                <el-button v-if="!(type==='order' && Boolean(form.plan_id))" type="text" size="mini" class="theme-link-btn" icon="el-icon-refresh" @click.stop="openItemPicker(row)">更换</el-button>
-              </div>
-              <div v-else class="empty-item-cell">
-                <el-button size="mini" plain type="success" icon="el-icon-search" :disabled="type==='order' && Boolean(form.plan_id)" @click.stop="openItemPicker(row)">选择物料</el-button>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="规格型号" min-width="135" show-overflow-tooltip>
-            <template slot-scope="{row}">
-              <span class="item-spec-sub">{{ row.spec_model || itemSpec(row.item_id) || '-' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="采购包装数量" width="128"><template slot-scope="{row}"><el-input v-model.number="row.qty" size="small" type="number" min="0.0001" :step="purchaseStep(row)" :disabled="type==='order' && Boolean(form.plan_id)" @input="handleOrderQuantityChange(row)" /></template></el-table-column>
-          <el-table-column width="200">
-            <template slot="header"><span>采购单位 <el-tooltip content="来自当前物料已生效的采购换算；库存基本单位按 1:1 补充" placement="top"><i class="el-icon-question unit-source-help" /></el-tooltip></span></template>
-            <template slot-scope="{row}"><paged-record-select v-if="type==='order'" v-model="row.purchase_unit_id" size="small" :disabled="Boolean(form.plan_id)" placeholder="请选择采购单位" no-data-text="当前物料未维护有效采购换算" @change="changePurchaseUnit(row)" :key="'purchase-unit-' + row.item_id" :params="{ item_id: row.item_id }" :request="params => purchaseConversions(row, params)" value-key="purchase_unit_id" :selected-rows.sync="row._conversionOptions" :local-rows="localConversionOptions(row)" :label="purchaseOptionLabel" :columns="[{ prop: 'purchase_unit.unit_name', label: '采购单位' }, { prop: 'factor', label: '换算比例' }, { prop: 'base_unit.unit_name', label: '基本单位' }]" title="选择采购单位" /></template>
-          </el-table-column>
-          <el-table-column label="换算因子" width="86" align="right"><template slot-scope="{row}">{{ conversionFactor(row) }}</template></el-table-column>
-          <el-table-column label="计划基本数量" width="136">
-            <template slot-scope="{row}">
-              <div v-if="row.item_id" class="stock-qty-badge">
-                <strong class="stock-num">{{ standardBaseQty(row) }}</strong>
-                <span class="stock-unit-label">{{ baseUnitName(row) }}</span>
-              </div>
-              <span v-else class="cell-empty-dash">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column :label="form.tax_mode === 'tax_excluded' ? '包装单价（未税）' : '包装单价（含税）'" width="168"><template slot-scope="{row}"><erp-money-input unit-price type="number" step="0.00000001" min="0" class="line-number-input" v-model="row.unit_price" size="small" @change="handleOrderPriceChange(row)" /><div v-if="row._priceHint" class="price-hint">{{ row._priceHint }}</div></template></el-table-column>
-          <el-table-column v-if="type==='order'" :label="form.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）'" width="168"><template slot-scope="{row}"><erp-money-input type="number" min="0" step="0.01" class="line-number-input" v-model="row.amount" size="small" @change="handleOrderAmountChange(row)" /></template></el-table-column>
-          <el-table-column v-if="type==='order'" label="基本单位单价" width="120" align="right"><template slot-scope="{row}">{{ baseUnitPrice(row) }}</template></el-table-column>
-          <el-table-column v-if="type==='order'" label="税率（%）" width="126"><template slot-scope="{row}"><el-input-number class="line-number-input" v-model="row.tax_rate" size="small" :min="0" :max="100" controls-position="right" /></template></el-table-column>
-          <el-table-column label="预计到货" width="156"><template slot-scope="{row}"><el-date-picker v-model="row.expected_arrival_date" size="small" value-format="yyyy-MM-dd" placeholder="选择日期" /></template></el-table-column>
-          <el-table-column label="备注" width="147"><template slot-scope="{row}"><el-input v-model="row.remark" size="small" placeholder="选填备注" /></template></el-table-column>
-          <el-table-column label="操作" width="116" align="center">
-            <template slot-scope="{$index}">
-              <el-button v-if="type==='order'" type="text" size="mini" class="theme-link-btn" :disabled="Boolean(form.plan_id)" @click.stop="duplicateOrderLine($index)">复制</el-button>
-              <el-button type="text" size="mini" class="danger-link" icon="el-icon-delete" :disabled="type==='order' && Boolean(form.plan_id)" @click.stop="removeOrderLine($index)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+<el-table v-else class="items-table purchase-lines-table order-lines" :data="form.items" size="small" border stripe highlight-current-row @row-click="selectLine">
+  <el-table-column type="index" label="#" width="38" align="center" />
+  <el-table-column label="物料 / 规格" min-width="142">
+    <template slot-scope="{row}">
+      <div v-if="row.item_id" class="item-cell-box">
+        <div class="item-cell-info">
+          <span class="code-badge">{{ itemCode(row.item_id) }}</span>
+          <strong class="item-name-bold" :title="itemNameOnly(row.item_id)">{{ itemNameOnly(row.item_id) }}</strong>
+        </div>
+        <el-button v-if="!(type==='order' && Boolean(form.plan_id))" type="text" size="mini" class="theme-link-btn" icon="el-icon-refresh" @click.stop="openItemPicker(row)">更换</el-button>
+      </div>
+      <div v-else class="empty-item-cell">
+        <el-button size="mini" plain type="success" icon="el-icon-search" :disabled="type==='order' && Boolean(form.plan_id)" @click.stop="openItemPicker(row)">选择物料</el-button>
+      </div>
+      <div class="order-spec">{{ row.spec_model || itemSpec(row.item_id) || '-' }}</div>
+    </template>
+  </el-table-column>
+  <el-table-column :label="'采购数量与金额 · ' + (form.currency || 'CNY')" min-width="360">
+    <template slot-scope="{row}">
+      <div class="order-line-fields">
+        <div>
+          <span>采购包装数量</span>
+          <el-input v-model.number="row.qty" size="small" type="number" min="0.0001" :step="purchaseStep(row)" :disabled="type==='order' && Boolean(form.plan_id)" @input="handleOrderQuantityChange(row)" />
+        </div>
+        <div>
+          <span>采购单位 <el-tooltip content="来自当前物料已生效的采购换算；库存基本单位按 1:1 补充" placement="top"><i class="el-icon-question unit-source-help" /></el-tooltip></span>
+          <paged-record-select v-model="row.purchase_unit_id" size="small" :disabled="Boolean(form.plan_id)" placeholder="请选择采购单位" no-data-text="当前物料未维护有效采购换算" @change="changePurchaseUnit(row)" :key="'purchase-unit-' + row.item_id" :params="{ item_id: row.item_id }" :request="params => purchaseConversions(row, params)" value-key="purchase_unit_id" :selected-rows.sync="row._conversionOptions" :local-rows="localConversionOptions(row)" :label="purchaseOptionLabel" :columns="[{ prop: 'purchase_unit.unit_name', label: '采购单位' }, { prop: 'factor', label: '换算比例' }, { prop: 'base_unit.unit_name', label: '基本单位' }]" title="选择采购单位" />
+        </div>
+        <div>
+          <span>包装单价（{{ form.tax_mode === 'tax_excluded' ? '未税' : '含税' }}）</span>
+          <erp-money-input unit-price type="number" step="0.00000001" min="0" class="line-number-input" v-model="row.unit_price" size="small" @change="handleOrderPriceChange(row)" />
+          <div v-if="row._priceHint" class="price-hint">{{ row._priceHint }}</div>
+        </div>
+        <div>
+          <span>成交总额（{{ form.tax_mode === 'tax_excluded' ? '未税' : '含税' }}）</span>
+          <erp-money-input type="number" min="0" step="0.01" class="line-number-input" v-model="row.amount" size="small" @change="handleOrderAmountChange(row)" />
+        </div>
+        <div>
+          <span>税率（%）</span>
+          <el-select v-model="row.tax_rate" size="small" placeholder="选择税率">
+            <el-option v-if="row.tax_rate != null && !taxRates.includes(row.tax_rate)"
+              :value="row.tax_rate" :label="row.tax_rate + '%'" />
+            <el-option v-for="rate in taxRates" :key="rate" :label="rate + '%'" :value="rate" />
+          </el-select>
+        </div>
+        <div>
+          <span>预计到货</span>
+          <el-date-picker v-model="row.expected_arrival_date" size="small" value-format="yyyy-MM-dd" placeholder="选择日期" />
+        </div>
+        <div class="order-line-remark">
+          <span>备注</span>
+          <el-input v-model="row.remark" size="small" placeholder="选填备注" />
+        </div>
+      </div>
+      <div class="order-conversion">
+        <span>换算因子 {{ conversionFactor(row) }}</span>
+        <span>计划基本数量 {{ row.item_id ? standardBaseQty(row) + ' ' + baseUnitName(row) : '—' }}</span>
+        <span>基本单位单价 {{ baseUnitPrice(row) }}</span>
+      </div>
+    </template>
+  </el-table-column>
+  <el-table-column label="操作" width="108" align="center">
+    <template slot-scope="{$index}">
+      <el-button type="text" size="mini" class="theme-link-btn" :disabled="Boolean(form.plan_id)" @click.stop="duplicateOrderLine($index)">复制</el-button>
+      <el-button type="text" size="mini" class="danger-link" icon="el-icon-delete" :disabled="Boolean(form.plan_id)" @click.stop="removeOrderLine($index)">删除</el-button>
+    </template>
+  </el-table-column>
+</el-table>
 </template>
 
 <script>
@@ -303,6 +322,7 @@ export default {
   components: { PagedRecordSelect, PurchaseConversionFacts },
   props: {
     type: { type: String, required: true },
+    taxRates: { type: Array, default: () => [] },
     form: { type: Object, required: true },
     items: { type: Array, required: true },
     suppliers: { type: Array, required: true },
@@ -330,3 +350,45 @@ export default {
 
 <style scoped src="./purchase-document-base.css"></style>
 <style scoped src="./purchase-document-detail.css"></style>
+
+<style scoped>
+.order-line-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px 12px;
+  color: #475569;
+}
+.order-line-fields > div {
+  min-width: 0;
+}
+.order-line-fields > div > span {
+  display: block;
+  font-size: 12px;
+}
+.order-line-remark {
+  grid-column: span 2;
+}
+.order-conversion {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-top: 6px;
+}
+.order-conversion,
+.order-spec {
+  color: #64748b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.order-lines ::v-deep .cell {
+  padding: 0 8px;
+}
+.order-lines .item-cell-box {
+  flex-wrap: wrap;
+}
+@media (max-width: 1180px) {
+  .order-line-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>

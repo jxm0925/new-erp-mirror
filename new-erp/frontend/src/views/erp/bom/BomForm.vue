@@ -33,7 +33,11 @@
       <span>{{ form.status === 'inactive' && canEdit ? '停用方案可另存草稿，也可保存并重新启用。' : '维护生产装配与半成品 BOM 结构清单、产出物料与关联SKU、版本有效周期及子件物料组成配比。带 * 为必填项。' }}</span>
     </div>
 
-    <div v-if="!canEdit && !initializing" class="readonly-alert-banner">
+    <div v-if="loadError" class="readonly-alert-banner" role="alert">
+      <span class="alert-title">{{ loadError }}</span>
+      <el-button type="success" plain size="small" @click="initializePage">重新加载</el-button>
+    </div>
+    <div v-else-if="!canEdit && !initializing" class="readonly-alert-banner">
       <div class="alert-icon"><i class="el-icon-warning-outline" /></div>
       <div class="alert-content">
         <strong class="alert-title">{{ !hasEditPermission ? '当前账号仅可查看 BOM 方案。' : `当前方案为只读状态（${displayStatusText}）。` }}</strong>
@@ -63,9 +67,13 @@
                 <div class="card-fields-grid-2">
                   <div class="form-field-unit required">
                     <label class="field-label">BOM 编号</label>
-                    <el-input v-model="form.bom_no" size="small" placeholder="系统自动预生成" disabled class="code-mono full-width erp-system-number">
-                      <i slot="prefix" class="el-icon-lock input-lock-icon" />
+                    <el-input v-model="form.bom_no" size="small" :placeholder="reserving ? '正在生成编号' : '系统自动预生成'" disabled class="code-mono full-width erp-system-number">
+                      <i slot="prefix" :class="reserving ? 'el-icon-loading' : 'el-icon-lock input-lock-icon'" />
                     </el-input>
+                    <div v-if="numberError" role="alert" class="number-error">
+                      {{ numberError }}
+                      <el-button type="text" size="mini" @click="reserveBomNumber">重新获取编号</el-button>
+                    </div>
                   </div>
                   <div class="form-field-unit required">
                     <label class="field-label">BOM 名称</label>
@@ -95,7 +103,7 @@
                   <div v-if="isTemporaryBom" class="custom-trace-box col-span-2">
                     <div class="trace-box-title"><i class="el-icon-link" />所属订单 / 工单</div>
                     <div class="trace-text">{{ form.custom_description || '暂无订单说明' }}</div>
-                    <div class="trace-text">来源标准 BOM　{{ form.source_standard_bom ? bomLabel(form.source_standard_bom) : (form.source_standard_bom_id ? 'ID ' + form.source_standard_bom_id : '无') }}</div>
+                    <div class="trace-text">来源标准 BOM&emsp;{{ form.source_standard_bom ? bomLabel(form.source_standard_bom) : (form.source_standard_bom_id ? 'ID ' + form.source_standard_bom_id : '无') }}</div>
                     <div class="trace-text">临时 BOM 仅供所属工单使用，不参与全局默认匹配。</div>
                   </div>
                   <div v-else class="form-field-unit col-span-2">
@@ -206,12 +214,14 @@
               <el-table :data="form.items" border size="mini" class="bom-lines-table">
                 <el-table-column prop="line_no" label="行号" width="56" align="center" label-class-name="line-number-head">
                   <template slot-scope="{ row }">
+                    <span class="line-field-label">行号</span>
                     <span class="line-badge code-mono">{{ row.line_no }}</span>
                   </template>
                 </el-table-column>
                 <el-table-column label="组成物料" min-width="210">
                   <template slot="header"><span class="required-head">组成物料</span></template>
                   <template slot-scope="{ row, $index }">
+                    <span class="line-field-label required-head">组成物料</span>
                     <button type="button" class="cell-item-select" :class="{ empty: !row.component_item_id }" :disabled="!canEdit" @click="openPicker('component', $index)">
                       <div v-if="row.component_item_id" class="item-select-text">
                         <div class="material-title-row">
@@ -229,8 +239,9 @@
                     </button>
                   </template>
                 </el-table-column>
-                <el-table-column label="下料要求与尺寸" :min-width="hasCuttingLines ? 260 : 90" align="center">
+                <el-table-column label="下料要求与尺寸" :min-width="hasCuttingLines ? 284 : 90" align="center" class-name="dimensions-cell">
                   <template slot-scope="{ row, $index }">
+                    <span class="line-field-label">下料要求与尺寸</span>
                     <div v-if="row.cutting_mode === 'sheet'" class="sheet-cut-fields">
                       <div class="cut-input-group">
                         <el-input-number v-model="row.cut_length_mm" size="mini" :min="0.01" @change="clearCutSnapshot(row)" :precision="2" :disabled="!canEdit" :controls="false" placeholder="长 mm" />
@@ -284,6 +295,7 @@
                     <span class="required-head">定额用量</span>
                   </template>
                   <template slot-scope="{ row, $index }">
+                    <span class="line-field-label required-head">定额用量</span>
                     <el-input-number
                       :value="cutPreviews[$index].quantity"
                       size="mini"
@@ -302,6 +314,7 @@
                 </el-table-column>
                 <el-table-column label="用料工序" min-width="120" align="center">
                   <template slot-scope="{ row }">
+                    <span class="line-field-label">用料工序</span>
                     <el-select v-model="row.operation_id" size="mini" :disabled="!canEdit" clearable filterable :placeholder="form.output_item_id ? '按路线规则' : '先选产出物料'" :no-data-text="form.output_item_id ? '适用工艺路线里没有车间工序' : '请先选择产出物料'">
                       <el-option v-for="op in lineOperationOptions" :key="op.id" :label="op.operation_name" :value="op.id">
                         <span>{{ op.operation_name }}</span>
@@ -314,6 +327,7 @@
                 </el-table-column>
                 <el-table-column label="子 BOM" min-width="140" align="center">
                   <template slot-scope="{ row }">
+                    <span class="line-field-label">子 BOM</span>
                     <paged-record-select
                       v-if="madeComponent(row)"
                       v-model="row.child_bom_id"
@@ -334,16 +348,19 @@
                 </el-table-column>
                 <el-table-column label="可替代" width="60" align="center">
                   <template slot-scope="{ row }">
+                    <span class="line-field-label">可替代</span>
                     <el-checkbox v-model="row.replaceable" :disabled="!canEdit" />
                   </template>
                 </el-table-column>
                 <el-table-column label="备注" min-width="100">
                   <template slot-scope="{ row }">
+                    <span class="line-field-label">备注</span>
                     <el-input v-model="row.remark" size="mini" :disabled="!canEdit" placeholder="工艺备注" />
                   </template>
                 </el-table-column>
-                <el-table-column label="操作" width="50" align="center" fixed="right">
+                <el-table-column label="操作" width="50" align="center" class-name="line-action-cell">
                   <template slot-scope="{ $index }">
+                    <span class="line-field-label">操作</span>
                     <el-button :disabled="!canEdit" type="text" size="mini" class="delete-btn-link" @click="removeLine($index)">删除</el-button>
                   </template>
                 </el-table-column>
@@ -370,8 +387,18 @@
             :bom="form"
             :operations="lineOperationOptions"
             :cut-previews="cutPreviews"
+            :nodes="standards.nodes"
+            :routing="standardsMeta.routing"
+            :performance-permissions="performancePermissions"
+            :standards-loading="standardsLoading"
           />
-          <bom-detail v-else-if="pageReady" :bom="form" />
+          <bom-detail
+            v-else-if="pageReady"
+            :bom="form"
+            :nodes="standards.nodes"
+            :routing="standardsMeta.routing"
+            :performance-permissions="performancePermissions"
+          />
         </el-tab-pane>
         <el-tab-pane name="routing">
           <span slot="label" :class="{ 'tab-needs-attention': validationIssue && validationIssue.tab === 'routing' }">工艺路线与工时提成</span>
@@ -413,55 +440,51 @@
                 <span>所选路线已有新版本 V{{ newerRouting.version }}，请重新选择并核对工时提成</span>
               </div>
               <div v-if="form.routing_id" v-loading="standardsLoading">
-                <el-table :data="standards.nodes" border size="mini" class="standards-table">
-                  <el-table-column label="顺序" width="60" align="center">
+                <el-table :data="standards.nodes" :span-method="standardSpan" border size="mini" class="standards-table">
+                  <el-table-column label="顺序" width="54" align="center">
                     <template slot-scope="{ row }">{{ row.sequence }}</template>
                   </el-table-column>
-                  <el-table-column label="工序" min-width="110">
-                    <template slot-scope="{ row }"><b>{{ row.operation_name }}</b></template>
-                  </el-table-column>
-                  <el-table-column label="执行域" width="76" align="center">
+                  <el-table-column label="工序" min-width="100">
                     <template slot-scope="{ row }">
-                      <el-tag size="mini" :type="row.execution_context === 'shipment' ? 'info' : 'success'" effect="plain">
-                        {{ row.execution_context === 'shipment' ? '发货' : '生产' }}
-                      </el-tag>
+                      <div class="standard-node-name">
+                        <b>{{ row.operation_name }}</b>
+                        <small v-if="row.execution_context === 'shipment'" class="capability-note">{{ capabilitySummary(row) }}</small>
+                        <el-tag v-if="row.is_default_material_operation" size="mini" type="success" effect="plain">默认接料</el-tag>
+                        <el-tag v-if="!row.default_enabled" size="mini" type="info" effect="plain">默认跳过</el-tag>
+                      </div>
                     </template>
                   </el-table-column>
-                  <el-table-column label="准备工时（小时/张工单）" min-width="150" align="center">
+                  <el-table-column label="所属阶段" prop="stage_name" min-width="88" align="center">
+                    <template slot-scope="{ row }">
+                      <span class="stage-name">{{ stageDisplayName(row) }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="准备工时（小时/单）" class-name="setup-cell" min-width="150" align="center">
                     <template slot-scope="{ row }">
                       <el-input v-model="row.setup_hours" size="mini" :disabled="!canEdit" placeholder="未设" class="hours-input" />
                     </template>
                   </el-table-column>
-                  <el-table-column label="单件工时（小时/台）" min-width="130" align="center">
+                  <el-table-column label="单件工时（小时/台）" class-name="unit-cell" min-width="150" align="center">
                     <template slot-scope="{ row }">
                       <el-input v-model="row.unit_hours" size="mini" :disabled="!canEdit" placeholder="未设" class="hours-input" />
                     </template>
                   </el-table-column>
-                  <el-table-column v-if="perfView" label="提成方式" min-width="210" align="center">
+                  <el-table-column v-if="perfView" label="提成方式" class-name="mode-cell" min-width="188" align="center">
                     <template slot-scope="{ row }">
-                      <el-radio-group v-model="row.performance_mode" size="mini" class="perf-mode-group" :disabled="!canEdit || !perfEdit">
+                      <el-radio-group v-model="row.performance_mode" size="mini" class="perf-mode-group" :disabled="!canEdit || !perfEdit || row.price_locked">
                         <el-radio-button label="inherit">沿用模板</el-radio-button>
-                        <el-radio-button label="override">指定比例</el-radio-button>
+                        <el-radio-button label="override">自定义</el-radio-button>
                         <el-radio-button label="zero">不计</el-radio-button>
                       </el-radio-group>
                     </template>
                   </el-table-column>
-                  <el-table-column v-if="perfView" label="比例" min-width="105" align="center">
+                  <el-table-column v-if="perfView" label="计酬方式与单价 / 比例" min-width="168" align="center">
                     <template slot-scope="{ row }">
-                      <el-input
-                        v-if="row.performance_mode === 'override'"
-                        v-model="row.performance_percent"
-                        size="mini"
-                        :disabled="!canEdit || !perfEdit"
-                        placeholder="如 2.5"
-                        class="rate-input"
-                      >
-                        <template slot="append">%</template>
-                      </el-input>
+                      <bom-pricing-input v-if="row.performance_mode === 'override'" :row="row" :disabled="!canEdit || !perfEdit" />
                       <span v-else class="rate-static">{{ row.performance_mode === 'zero' ? '0' : '—' }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column v-if="perfView" label="生效结果" min-width="150" align="center">
+                  <el-table-column v-if="perfView" label="生效结果" min-width="160" align="center">
                     <template slot-scope="{ row }">
                       <span class="std-pill" :class="resolvedDisplay(row).type">{{ resolvedDisplay(row).text }}</span>
                     </template>
@@ -470,7 +493,7 @@
                 <div class="standards-summary">
                   <span>工时：<b>{{ standardsSummary.statusText }}</b></span>
                   <span>每台标准人时 <b>{{ standardsSummary.unitHours }}</b> 小时 + 每张工单准备 <b>{{ standardsSummary.setupHours }}</b> 小时</span>
-                  <span v-if="perfView">本级提成合计：<b>{{ standardsSummary.perfTotalRate }}%</b>（{{ standardsSummary.perfConfigured }} / {{ standards.nodes.length }} 道已确定）<template v-if="standardsSummary.perfMissing">，{{ standardsSummary.perfMissing }} 道未确定，合计仅含已确定比例</template></span>
+                  <span v-if="perfView">本级比例合计：<b>{{ standardsSummary.perfTotalRate }}%</b> · 计件 {{ standardsSummary.pieceCount }} 道（{{ standardsSummary.perfConfigured }} / {{ standards.nodes.length }} 道已确定）<template v-if="standardsSummary.perfMissing">，{{ standardsSummary.perfMissing }} 道未确定，合计仅含已确定比例</template></span>
                   <span class="muted-hint">工时未设、提成未配置都不阻止生产，只提示</span>
                 </div>
               </div>
@@ -480,9 +503,10 @@
 
               <!-- 半成品工序提成（整机整套）：位置来自服务端 position_performance 树 -->
               <div v-if="perfView" class="standards-summary">
-                <span>本级提成合计：<b>{{ standardsSummary.perfTotalRate }}%</b></span>
-                <span>半成品整套提成合计：<b>{{ posPerfStale ? '待保存刷新' : positionPerformanceSummary.perfTotalRate + '%' }}</b></span>
-                <span>整机总计（本级 + 半成品整套）：<b>{{ posPerfStale ? '待保存刷新' : wholePerformanceTotal + '%' }}</b></span>
+                <span>本级比例合计：<b>{{ standardsSummary.perfTotalRate }}%</b></span>
+                <span>半成品整套比例合计：<b>{{ posPerfStale ? '待保存刷新' : positionPerformanceSummary.perfTotalRate + '%' }}</b></span>
+                <span>比例总计（本级 + 半成品整套）：<b>{{ posPerfStale ? '待保存刷新' : wholePerformanceTotal + '%' }}</b></span>
+                  <span v-if="!posPerfStale">固定计件 <b>{{ standardsSummary.pieceCount + positionPerformanceSummary.pieceCount }}</b> 道，按各自有效件数计提</span>
                 <span v-if="!posPerfStale && positionPerformanceSummary.perfMissing" class="muted-hint">半成品 {{ positionPerformanceSummary.perfMissing }} 道工序未确定，合计仅含已确定比例</span>
                 <span v-if="!posPerfStale && posPerfPositions.some(pos => pos.reason)" class="muted-hint">部分半成品缺少子 BOM 或路线，整套合计尚不完整</span>
               </div>
@@ -502,23 +526,14 @@
                   </div>
                   <div v-if="posPerfExpanded[pos.position_path] !== false && pos.nodes.length" class="pos-rows">
                     <div v-for="n in pos.nodes" :key="pos.position_path + '|' + n.operation_id + '|' + n.occurrence" class="pos-row">
-                      <span class="pos-op-name">{{ n.operation_name }}</span>
+                      <span class="pos-op-name">{{ stageDisplayName(n) }} · {{ n.operation_name }}</span>
                       <span class="pos-occ muted-hint">第 {{ n.occurrence }} 次</span>
-                      <el-radio-group v-model="posPerfEdit(pos, n).performance_mode" size="mini" class="perf-mode-group" :disabled="!canEdit || !perfEdit">
+                      <el-radio-group v-model="posPerfEdit(pos, n).performance_mode" size="mini" class="perf-mode-group" :disabled="!canEdit || !perfEdit || posPerfEdit(pos, n).price_locked">
                         <el-radio-button label="inherit">沿用模板</el-radio-button>
-                        <el-radio-button label="override">指定比例</el-radio-button>
+                        <el-radio-button label="override">自定义</el-radio-button>
                         <el-radio-button label="zero">不计</el-radio-button>
                       </el-radio-group>
-                      <el-input
-                        v-if="posPerfEdit(pos, n).performance_mode === 'override'"
-                        v-model="posPerfEdit(pos, n).performance_percent"
-                        size="mini"
-                        :disabled="!canEdit || !perfEdit"
-                        placeholder="如 2.5"
-                        class="rate-input"
-                      >
-                        <template slot="append">%</template>
-                      </el-input>
+                      <bom-pricing-input v-if="posPerfEdit(pos, n).performance_mode === 'override'" :row="posPerfEdit(pos, n)" :disabled="!canEdit || !perfEdit" />
                       <span v-else class="rate-static">{{ posPerfEdit(pos, n).performance_mode === 'zero' ? '0' : '—' }}</span>
                       <span class="std-pill" :class="resolvedDisplay(posPerfEdit(pos, n)).type">{{ resolvedDisplay(posPerfEdit(pos, n)).text }}</span>
                     </div>
@@ -559,7 +574,7 @@
     </div>
 
     <!-- 底部固定吸底操作栏 (全局唯一持久保存入口，完全对标 ItemForm.vue 规范) -->
-    <footer class="footer-bar">
+    <footer v-if="pageReady" class="footer-bar">
       <div class="footer-left">
         <div class="footer-target-info">
           <span class="footer-icon"><i class="el-icon-tickets" /></span>
@@ -587,6 +602,7 @@
           icon="el-icon-folder"
           class="btn-save-draft"
           :loading="saving"
+          :disabled="reserving || !!numberError"
           @click="save(false)"
         >
           保存草稿
@@ -598,6 +614,7 @@
           icon="el-icon-check"
           class="btn-theme-submit"
           :loading="saving"
+          :disabled="reserving || !!numberError"
           @click="save(true)"
         >
           保存并启用
@@ -632,10 +649,14 @@
 </template>
 
 <script>
+import { capabilitySummary } from '@/utils/shipmentCapabilities'
+import { stageDisplayName, stageSpanMethod } from '@/utils/operationStages'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import { safeUuid } from '@/utils/id'
 import BomConditionRules from '@/components/bom/BomConditionRules.vue'
-import { rulePayload, ruleIssue } from '@/components/bom/conditionRules'
+import BomPricingInput from '@/components/bom/BomPricingInput.vue'
+import { isPieceRate, pricingInputs, pricingPayload, pricingText } from '@/utils/performance-pricing'
+import { rulePayload, ruleIssue, isOperationAction, standardInputs, standardPayload, standardIssue, pricingIssue } from '@/components/bom/conditionRules'
 import BomDetail from './BomDetail.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import BomItemPicker, { createBomItemPicker } from '@/components/bom/BomItemPicker.vue'
@@ -645,7 +666,7 @@ import { listEntity } from '@/api/erp/master'
 import { listBoms, getBom, saveBom, getBomOperationOptions } from '@/api/erp/bom'
 import { listProductionRoutings, getProductionRouting } from '@/api/erp/production'
 import { clearCreatePageReservation, reserveForCreatePage } from '@/utils/documentNumberReservation'
-import { cuttingUnitKind, cuttingQuantityBasis, previewCuttingQuantity, totalLengthMetres, totalLengthMillimetres } from '@/utils/cutting-quantity.mjs'
+import { cuttingUnitKind, cuttingQuantityBasis, previewCuttingQuantity, sheetDimensions, totalLengthMetres, totalLengthMillimetres } from '@/utils/cutting-quantity.mjs'
 import { executeProductionDecision, pendingProductionDecision } from '@/api/erp/production-decisions'
 
 const formTabs = ['basic', 'materials', 'rules', 'routing', 'drawings']
@@ -679,13 +700,16 @@ const emptyLine = i => ({
 
 export default {
   mixins: [cachedPageRoute],
-  components: { PagedRecordSelect, BomItemPicker, TechnicalDrawingSourcePanel, ProductionRoutingForm, BomConditionRules, BomDetail },
+  components: { BomPricingInput, PagedRecordSelect, BomItemPicker, TechnicalDrawingSourcePanel, ProductionRoutingForm, BomConditionRules, BomDetail },
   name: 'BomForm',
   data: () => ({
     activeTab: 'basic',
     pendingPicker: false,
     routingDialog: { visible: false, create: true, key: 0 },
     initializing: false,
+    loadError: '',
+    reserving: false,
+    numberError: '',
     pageReady: false,
     hydratingDetail: false,
     pageLoadSeq: 0,
@@ -753,6 +777,7 @@ export default {
     }
   },
   computed: {
+    standardSpan() { return stageSpanMethod(this.standards.nodes) },
     isEdit() {
       return Boolean(this.form.id || this.pageRoute.params.id)
     },
@@ -791,7 +816,7 @@ export default {
       return map[this.form.bom_type] || '标准 BOM'
     },
     isFormReady() {
-      return this.canEdit && !this.validationIssue
+      return this.canEdit && !this.reserving && !this.validationIssue
     },
     hasCuttingLines() {
       return this.form.items.some(row => this.isCuttingLine(row))
@@ -815,7 +840,7 @@ export default {
     },
     validationIssue() {
       const issue = (tab, text) => ({ tab, text })
-      if (this.initializing) return issue('basic', '正在加载 BOM 资料')
+      if (this.numberError) return issue('basic', '请在基础与产出中重新获取 BOM 编号')
       if (!String(this.form.bom_name || '').trim()) return issue('basic', '请填写 BOM 方案名称')
       if (!this.form.bom_type) return issue('basic', '请选择 BOM 类型')
       if (!String(this.form.version || '').trim()) return issue('basic', '请填写版本号')
@@ -839,9 +864,9 @@ export default {
         if (!Number.isFinite(Number(quantity)) || !(Number(quantity) > 0)) return issue('materials', `${prefix}定额用量必须大于 0`)
         if (Number(quantity) > 9999999999.9999) return issue('materials', `${prefix}定额用量超出可记录范围`)
       }
-      const ruleError = ruleIssue(this.form, this.lineOperationOptions)
-      if (ruleError) return issue('rules', ruleError)
       if (this.standardsLoading) return issue('routing', '正在加载工艺路线节点，请稍候保存')
+      const ruleError = ruleIssue(this.form, this.lineOperationOptions, this.standards.nodes, this.perfEdit)
+      if (ruleError) return issue('rules', ruleError)
       const standardsError = this.standardsValidationError()
       return standardsError ? issue('routing', standardsError) : null
     },
@@ -849,7 +874,7 @@ export default {
       return Boolean(this.performancePermissions.view)
     },
     perfEdit() {
-      return Boolean(this.performancePermissions.edit)
+      return this.perfView && Boolean(this.performancePermissions.edit)
     },
     newerRouting() {
       return this.form.routing_id && this.standardsMeta.newer_routing ? this.standardsMeta.newer_routing : null
@@ -876,8 +901,8 @@ export default {
       return Number((this.standardsSummary.perfTotalRate + this.positionPerformanceSummary.perfTotalRate).toFixed(4))
     },
     formValidationTip() {
-      if (this.initializing) return '正在加载 BOM 资料'
       if (!this.canEdit) return '当前方案只读'
+      if (this.reserving && !this.validationIssue) return '请等待 BOM 编号生成后保存'
       return this.validationIssue ? this.validationIssue.text : '可保存草稿或保存并启用'
     },
     outputItemLabel() {
@@ -923,25 +948,30 @@ export default {
     this.skuLinkSeq += 1
   },
   methods: {
+    capabilitySummary,
+    stageDisplayName,
     async initializePage() {
-      this.initializing = true
+      if (this.initializing) return
       const seq = ++this.pageLoadSeq
-      const { params, query } = this.pageRoute
-      this.activeTab = formTabs.includes(query.tab) ? query.tab : 'basic'
-      this.performancePermissions = { view: this.$can('master.bom.performance.view'), edit: this.$can('master.bom.performance.edit') }
+      this.initializing = true
+      this.loadError = ''
       try {
+        const { params, query } = this.pageRoute
+        this.activeTab = formTabs.includes(query.tab) ? query.tab : 'basic'
+        this.performancePermissions = { view: this.$can('master.bom.performance.view'), edit: this.$can('master.bom.performance.edit') }
         if (params.id) await this.loadDetail(params.id)
-        else await this.reserveBomNumber()
+        // 新建表单已有本地初值。预占编号只影响保存，不能阻塞录入或把加载状态当成表单校验结果。
+        else if (this.hasEditPermission) this.reserveBomNumber()
         if (seq === this.pageLoadSeq) this.pageReady = true
       } catch (error) {
-        if (seq === this.pageLoadSeq) this.$message.error(error.userMessage || 'BOM 资料加载失败，请刷新重试')
+        if (seq === this.pageLoadSeq) this.loadError = error.userMessage || 'BOM 资料加载失败，请重试'
         return
       } finally {
         if (seq === this.pageLoadSeq) this.initializing = false
       }
       if (seq !== this.pageLoadSeq) return
       // 编号或详情返回时可能已切走，避免在其他标签上弹出选料窗口。
-      if (query.openPicker) this.openRoutePicker()
+      if (this.pageRoute.query.openPicker && this.canEdit) this.$nextTick(this.openRoutePicker)
     },
     openRoutePicker() {
       this.pendingPicker = !this.isPageRouteActive
@@ -1105,12 +1135,15 @@ export default {
         return
       }
       this.form.routing_id = null
-      this.routingLoadSeq += 1
-      this.standardsLoading = false
-      this.lastRoutingId = null
-      this.standards = { nodes: [] }
-      this.standardsMeta = { routing: null, newer_routing: null }
+      await this.onRoutingChange(null)
       this.$message.warning('产出物料已更换，原工艺路线不适用于新物料，已清除路线与工时提成设置')
+    },
+    warnStaleRuleNodes() {
+      // 不按名称或工序主键猜测新路线上的对应节点，同一工序可能在不同顺序出现多次。
+      const ids = new Set(this.standards.nodes.map(node => node.routing_operation_id))
+      const affected = this.form.condition_rules.filter(rule => rule.actions_json.some(action =>
+        isOperationAction(action.type) && action.routing_operation_id && !ids.has(Number(action.routing_operation_id))))
+      if (affected.length) this.$message.warning(`路线已变更，${affected.length} 条条件规则仍引用原路线工序，请在「条件规则」中重新选择`)
     },
     async onRoutingChange(id, isRevert = false) {
       const seq = ++this.routingLoadSeq
@@ -1120,6 +1153,7 @@ export default {
         this.standards = { nodes: [] }
         this.standardsMeta = { routing: null, newer_routing: null }
         this.lastRoutingId = null
+        this.warnStaleRuleNodes()
         return
       }
       this.standardsMeta = { routing: null, newer_routing: null }
@@ -1129,6 +1163,7 @@ export default {
         this.standardsMeta.routing = this.savedStandards.routing
         this.standardsMeta.newer_routing = this.savedStandards.newer_routing
         this.lastRoutingId = Number(id)
+        this.warnStaleRuleNodes()
         return
       }
       this.standardsLoading = true
@@ -1144,11 +1179,18 @@ export default {
             operation_id: op.operation_id,
             operation_name: (op.operation && op.operation.operation_name) || '',
             sequence: op.sequence,
+            production_stage_id: op.production_stage_id,
+            stage_name: op.stage_name || op.stage?.name,
+            stage_code: op.stage_code || op.stage?.code,
+            capabilities: op.capabilities ?? op.parameters?.capabilities,
             execution_context: op.execution_context || 'production',
+            parameters: op.parameters,
+            output_mode: op.output_mode,
             shipment_operation_type: op.shipment_operation_type || null
           }))
         this.standards = { nodes: this.buildStandardRows(nodes) }
         this.lastRoutingId = Number(id)
+        this.warnStaleRuleNodes()
       } catch (e) {
         if (seq !== this.routingLoadSeq) return
         this.$message.error(e.userMessage || '工艺路线节点加载失败')
@@ -1167,18 +1209,22 @@ export default {
     buildStandardRows(nodes) {
       return (nodes || []).map(node => {
         const mode = node.performance_mode || 'inherit'
-        const blank = value => value === null || value === undefined
         return {
           routing_operation_id: Number(node.routing_operation_id),
           operation_id: Number(node.operation_id),
           operation_name: node.operation_name || `工序 ${node.operation_id || ''}`,
           sequence: node.sequence,
+          production_stage_id: node.production_stage_id,
+          stage_name: node.stage_name,
+          stage_code: node.stage_code,
+          capabilities: node.capabilities ?? node.parameters?.capabilities,
           execution_context: node.execution_context || 'production',
           shipment_operation_type: node.shipment_operation_type || null,
-          setup_hours: blank(node.setup_minutes) ? '' : this.minutesToHoursText(node.setup_minutes),
-          unit_hours: blank(node.unit_minutes) ? '' : this.minutesToHoursText(node.unit_minutes),
+          default_enabled: (node.default_enabled ?? node.parameters?.default_enabled) !== false,
+          is_default_material_operation: Boolean(node.is_default_material_operation ?? node.parameters?.is_default_material_operation),
+          output_mode: node.output_mode || 'flow_only',
+          ...standardInputs(node),
           performance_mode: mode,
-          performance_percent: mode === 'override' && !blank(node.performance_rate) ? this.rateToPercentText(node.performance_rate) : '',
           resolved: node.resolved || null,
           saved_mode: mode
         }
@@ -1186,7 +1232,7 @@ export default {
     },
     posPerfEdit(pos, node) {
       const key = pos.position_path + '|' + node.operation_id + '|' + node.occurrence
-      return this.posPerfEdits[key] || { performance_mode: 'inherit', performance_percent: '', saved_mode: 'inherit', resolved: null }
+      return this.posPerfEdits[key] || { performance_mode: 'inherit', ...pricingInputs(node), saved_mode: 'inherit', resolved: null }
     },
     initPosPerf(tree) {
       this.posPerf = (tree && tree.positions) || []
@@ -1197,7 +1243,7 @@ export default {
           const mode = node.mode || 'inherit'
           edits[pos.position_path + '|' + node.operation_id + '|' + node.occurrence] = {
             performance_mode: mode,
-            performance_percent: mode === 'override' && node.rate !== null && node.rate !== undefined ? this.rateToPercentText(node.rate) : '',
+            ...pricingInputs(node),
             resolved: node.resolved || null,
             saved_mode: mode
           }
@@ -1216,8 +1262,7 @@ export default {
             position_path: pos.position_path,
             operation_id: node.operation_id,
             occurrence: node.occurrence,
-            performance_mode: edit.performance_mode,
-            performance_rate: edit.performance_mode === 'override' && String(edit.performance_percent).trim() !== '' ? Number((Number(edit.performance_percent) / 100).toFixed(6)) : null
+            ...pricingPayload(edit)
           })
         })
         walk(pos.children)
@@ -1230,87 +1275,76 @@ export default {
       const type = row.component_item && row.component_item.item_type
       return !type || ['semi_finished', 'finished_product'].includes(type)
     },
-    minutesToHoursText(minutes) {
-      return String(Number((Number(minutes) / 60).toFixed(4)))
-    },
-    hoursToMinutes(text) {
-      const value = String(text ?? '').trim()
-      return value === '' ? null : Number((Number(value) * 60).toFixed(2))
-    },
-    rateToPercentText(rate) {
-      return String(Number((Number(rate) * 100).toFixed(4)))
-    },
-    validPerformancePercent(value) {
-      const percent = String(value == null ? '' : value).trim()
-      return /^\d+(\.\d{1,4})?$/.test(percent) && Number(percent) > 0 && Number(percent) <= 100
-    },
     summarizePerformance(rows) {
       let total = 0
       let perfMissing = 0
+      let pieceCount = 0
       for (const row of rows) {
         if (row.performance_mode === 'zero') continue
-        if (row.performance_mode === 'override' && this.validPerformancePercent(row.performance_percent)) {
-          total += Math.round(Number(row.performance_percent) * 10000)
-        } else if (row.performance_mode === 'inherit' && row.saved_mode === 'inherit' && row.resolved && row.resolved.source !== 'missing' && row.resolved.rate != null) {
-          total += Math.round(Number(row.resolved.rate) * 1000000)
+        const override = row.performance_mode === 'override'
+        const price = override ? row : row.saved_mode === 'inherit' && row.resolved
+        if (!price || price.source === 'missing' || (override && pricingIssue(row))) {
+          perfMissing++
+        } else if (isPieceRate(price)) {
+          pieceCount++
+        } else if (override) {
+          total += Math.round(Number(price.performance_percent) * 10000)
+        } else if (price.rate != null) {
+          total += Math.round(Number(price.rate) * 1000000)
         } else {
-          perfMissing += 1
+          perfMissing++
         }
       }
-      // 每个位置的比例是整套分配额，件数在结算时分摊，此处不重复乘数量。
-      return { perfTotalRate: total / 10000, perfConfigured: rows.length - perfMissing, perfMissing }
+      // 整套比例按位置汇总，固定计件取实际消耗数量，不把单价和比例混加。
+      return { perfTotalRate: total / 10000, perfConfigured: rows.length - perfMissing, perfMissing, pieceCount }
     },
     resolvedDisplay(row) {
       if (row.performance_mode === 'override') {
-        const percent = String(row.performance_percent).trim()
-        return this.validPerformancePercent(percent) ? { type: 'ok', text: `${percent}% · 本 BOM` } : { type: 'warn', text: '请填写有效比例' }
+        const issue = pricingIssue(row)
+        if (issue) return { type: 'warn', text: isPieceRate(row) ? '请填写有效单价' : '请填写有效比例' }
+        return { type: 'ok', text: pricingText(pricingPayload(row)) }
       }
       if (row.performance_mode === 'zero') return { type: 'zero', text: '明确不计' }
-      // 沿用模板：只有已存方式就是沿用模板时服务端的 resolved 才有效，否则保存后才能解析。
+      // 由自定义切回模板时，旧的解析值仍然对应已保存的自定义方案。
       if (row.saved_mode !== 'inherit' || !row.resolved) return { type: 'muted', text: '保存后显示' }
       const resolved = row.resolved
-      if (resolved.source === 'missing' || resolved.rate === null) return { type: 'warn', text: '未配置' }
-      const percent = this.rateToPercentText(resolved.rate)
-      const template = (resolved.template && resolved.template.template_name) || ''
-      if (resolved.source === 'category') return { type: 'ok', text: `${percent}% · 分类模板「${template}」` }
-      if (resolved.source === 'default') return { type: 'ok', text: `${percent}% · 默认模板「${template}」` }
-      if (resolved.source === 'bom') return { type: 'ok', text: `${percent}% · 本 BOM` }
-      return { type: 'muted', text: '保存后显示' }
+      const text = pricingText(resolved)
+      if (text === '未配置') return { type: 'warn', text }
+      const template = resolved.template?.template_name || ''
+      const source = { category: '分类模板「' + template + '」', default: '默认模板「' + template + '」', bom: '本 BOM' }[resolved.source]
+      return { type: 'ok', text: source ? text + ' · ' + source : text }
     },
     standardsValidationError() {
       for (const [index, row] of (this.form.routing_id ? this.standards.nodes : []).entries()) {
-        const seq = index + 1
-        for (const [key, label] of [['setup_hours', '准备工时'], ['unit_hours', '单件工时']]) {
-          const value = String(row[key]).trim()
-          if (value !== '' && (!/^\d+(\.\d+)?$/.test(value) || Number(value) * 60 > 999999)) {
-            return `第 ${seq} 道节点「${row.operation_name}」的${label}须为不小于 0 的小时数，留空表示未设`
-          }
-        }
-        if (this.perfEdit && row.performance_mode === 'override' && !this.validPerformancePercent(row.performance_percent)) {
-          return `第 ${seq} 道节点「${row.operation_name}」的指定比例须大于 0% 且不超过 100%，最多 4 位小数`
-        }
+        const issue = standardIssue(row, this.perfEdit)
+        if (issue) return `第 ${index + 1} 道节点「${row.operation_name}」的${issue}`
       }
       if (this.perfEdit) {
         for (const pos of this.posPerfPositions) {
           for (const node of pos.nodes || []) {
             const edit = this.posPerfEdit(pos, node)
-            if (edit.performance_mode === 'override' && !this.validPerformancePercent(edit.performance_percent)) {
-              return `半成品「${pos.item_name}」工序「${node.operation_name}」（第 ${node.occurrence} 次）的指定比例须大于 0% 且不超过 100%，最多 4 位小数`
-            }
+            const issue = pricingIssue(edit)
+            if (issue) return `半成品「${pos.item_name}」工序「${node.operation_name}」（第 ${node.occurrence} 次）的${issue}`
           }
         }
       }
       return ''
     },
     async reserveBomNumber() {
+      if (this.isEdit || this.reserving || this.numberReservation || !this.hasEditPermission) return
       const seq = this.pageLoadSeq
+      this.reserving = true
+      this.numberError = ''
       try {
         const reservation = await reserveForCreatePage('bom', '/bom/create')
         if (seq !== this.pageLoadSeq) return
+        if (!reservation.document_no || !reservation.reservation_token) throw new Error('缺少 BOM 预占编号')
         this.numberReservation = reservation
         this.form.bom_no = this.numberReservation.document_no
       } catch (e) {
-        if (seq === this.pageLoadSeq) this.$message.error(e.userMessage || 'BOM 编号预生成失败，请刷新后重试')
+        if (seq === this.pageLoadSeq) this.numberError = e.userMessage || 'BOM 编号生成失败'
+      } finally {
+        if (seq === this.pageLoadSeq) this.reserving = false
       }
     },
     requestBoms: listBoms,
@@ -1331,7 +1365,10 @@ export default {
       this.form = {
         ...data,
         option_definitions: data.option_definitions || [],
-        condition_rules: data.condition_rules || [],
+        condition_rules: (data.condition_rules || []).map(rule => ({
+          ...rule,
+          actions_json: rule.actions_json.map(action => action.type === 'set_operation_standard' ? { ...action, ...standardInputs(action) } : action)
+        })),
         items: (data.items || []).map((item, index) => ({
           ...item,
           position_uid: item.position_uid || safeUuid(),
@@ -1346,12 +1383,7 @@ export default {
           cutting_quantity_basis: cuttingQuantityBasis(item),
           total_length_mm: item.cutting_quantity_snapshot?.total_length_mm ?? item.total_length_mm ?? null,
           standard_stock_length_mm: Number(item.component_item?.standard_stock_length_mm) || null,
-          // Element 的数字框会把 null 自动抬到最小值，使用 undefined 才能让未填尺寸真正留空。
-          stock_dimensions: {
-            ...item.cutting_quantity_snapshot?.stock_dimensions,
-            length_mm: Number(item.cutting_quantity_snapshot?.stock_dimensions?.length_mm || item.component_item?.standard_stock_length_mm) || undefined,
-            width_mm: Number(item.cutting_quantity_snapshot?.stock_dimensions?.width_mm) || undefined
-          },
+          stock_dimensions: this.stockDimensions(item.component_item, item.cutting_quantity_snapshot?.stock_dimensions),
           cut_length_mm: Number(item.cut_length_mm) || undefined,
           cut_width_mm: Number(item.cut_width_mm) || undefined,
           cut_thickness_mm: Number(item.cut_thickness_mm) || undefined,
@@ -1453,6 +1485,18 @@ export default {
       affected.forEach(action => { action.target_position_uid = null })
       if (affected.length) this.$message.warning(`原用料关联了 ${affected.length} 个动作，请在条件规则中重选用料行`)
     },
+    stockDimensions(item, snapshot) {
+      // 编辑已保存的 BOM 时保留当时采用的原板尺寸。数字框接收 null 会自动抬到最小值。
+      const sheet = item?.cutting_mode === 'sheet'
+      const defaults = sheet ? sheetDimensions(item) : { length_mm: item?.standard_stock_length_mm }
+      const source = sheet && (snapshot?.length_mm || snapshot?.width_mm) ? snapshot : defaults
+      return {
+        ...snapshot,
+        length_mm: Number(snapshot?.length_mm || source.length_mm) || undefined,
+        width_mm: Number(snapshot?.width_mm || source.width_mm) || undefined,
+        thickness_mm: Number(snapshot?.thickness_mm || defaults.thickness_mm) || undefined
+      }
+    },
     applyComponentItem(row, item) {
       const wasEmpty = !row.component_item_id
       if (Number(row.component_item_id) !== Number(item.id)) {
@@ -1471,7 +1515,7 @@ export default {
       this.$set(row, 'cutting_quantity_basis', 'dimensions_pieces')
       this.$set(row, 'total_length_mm', null)
       this.$set(row, 'standard_stock_length_mm', Number(item.standard_stock_length_mm) || null)
-      this.$set(row, 'stock_dimensions', { length_mm: Number(item.standard_stock_length_mm) || undefined, width_mm: undefined })
+      this.$set(row, 'stock_dimensions', this.stockDimensions(item))
       this.$set(row, 'allow_cut_rotation', false)
       this.changeCuttingBasis(row)
       if (wasEmpty && this.isCuttingLine(row)) this.$set(row, 'qty', undefined)
@@ -1487,7 +1531,7 @@ export default {
       const fields = ['id', 'bom_no', 'bom_name', 'product_id', 'sku_id', 'output_item_id', 'routing_id', 'bom_type', 'version', 'effective_date', 'expire_date', 'source_product_id', 'source_sku_id', 'source_standard_bom_id', 'custom_description', 'remark']
       const payload = {
         ...Object.fromEntries(fields.map(field => [field, this.form[field]])),
-        ...rulePayload(this.form),
+        ...rulePayload(this.form, this.perfEdit),
         submit_after_save: Boolean(andSubmit),
         set_default: Boolean(andSubmit && !this.isTemporaryBom && this.setDefaultOnEnable && this.$can('bom.manage.toggle_status')),
         items: this.form.items.map((line, index) => {
@@ -1505,20 +1549,7 @@ export default {
         })
       }
       // 详情返回的 operation_standards 是展示结构，保存时必须转成服务端要求的节点数组；无提成编辑权限时不提交比例字段，服务端保留原值。
-      payload.operation_standards = this.form.routing_id
-        ? this.standards.nodes.map(row => {
-          const record = {
-            routing_operation_id: row.routing_operation_id,
-            setup_minutes: this.hoursToMinutes(row.setup_hours),
-            unit_minutes: this.hoursToMinutes(row.unit_hours)
-          }
-          if (this.perfEdit) {
-            record.performance_mode = row.performance_mode
-            record.performance_rate = row.performance_mode === 'override' ? Number((Number(row.performance_percent) / 100).toFixed(6)) : null
-          }
-          return record
-        })
-        : []
+      payload.operation_standards = this.form.routing_id ? this.standards.nodes.map(row => standardPayload(row, this.perfEdit)) : []
       if (this.perfEdit) payload.position_performance = this.flattenPosPerf()
       if (!this.isEdit) {
         if (!this.numberReservation) return this.$message.error('BOM 编号尚未生成，请刷新页面后重试')
@@ -1580,7 +1611,7 @@ export default {
     },
 
     rowUnit(row) {
-      const unit = row.unit || this.units.find(unit => Number(unit.id) === Number(row.unit_id))
+      const unit = row.unit || row.component_item?.unit || this.units.find(unit => Number(unit.id) === Number(row.unit_id)) || (row.component_item?.cutting_measure_role && row.component_item)
       return unit && unit.is_legacy && unit.standard_unit ? unit.standard_unit : unit
     },
     isCuttingLine(row) {
@@ -1615,6 +1646,19 @@ export default {
 </script>
 
 <style scoped>
+.bom-form-page ::v-deep .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+.bom-form-page ::v-deep .el-icon-loading,
+.bom-form-page ::v-deep .el-loading-text,
+.number-error .el-button {
+  color: #008b4b;
+}
+.number-error {
+  color: #b45309;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .bom-form-page ::v-deep .el-checkbox__input.is-checked .el-checkbox__inner,
 .bom-form-page ::v-deep .el-checkbox__input.is-indeterminate .el-checkbox__inner {
   background-color: #008b4b;
@@ -2210,7 +2254,8 @@ export default {
 /* BOM 组成物料明细表格 */
 .table-container {
   padding: 0 16px;
-  overflow-x: auto;
+  min-width: 0;
+  container-type: inline-size;
 }
 
 .bom-lines-table ::v-deep th {
@@ -2379,7 +2424,7 @@ export default {
 }
 
 .mini-dim {
-  width: 52px !important;
+  width: 62px !important;
 }
 
 .length-cut-fields {
@@ -2443,6 +2488,66 @@ export default {
 
 .delete-btn-link:hover {
   color: #dc2626;
+}
+
+.line-field-label {
+  display: none;
+}
+
+/* 按实际可用宽度折行，沿用同一套输入控件，避免固定列在窄屏遮住用量。 */
+@container (max-width: 1190px) {
+  .bom-lines-table ::v-deep .el-table__header-wrapper,
+  .bom-lines-table ::v-deep colgroup {
+    display: none;
+  }
+  .bom-lines-table ::v-deep .el-table__body,
+  .bom-lines-table ::v-deep tbody,
+  .bom-lines-table ::v-deep .el-table__empty-block {
+    display: block;
+    width: 100% !important;
+  }
+  .bom-lines-table ::v-deep .el-table__row {
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1.08fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.95fr) 50px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .bom-lines-table ::v-deep .el-table__row td {
+    min-width: 0;
+    border: 0;
+  }
+  .bom-lines-table ::v-deep .el-table__row .cell {
+    padding: 0 5px;
+  }
+  .bom-lines-table ::v-deep .dimensions-cell {
+    grid-column: span 2;
+  }
+  .bom-lines-table ::v-deep .el-table__row td:first-child {
+    grid-row: 1 / 3;
+    background: #f8fafc;
+  }
+  .bom-lines-table ::v-deep .line-action-cell {
+    grid-area: 1 / -2 / 3 / -1;
+  }
+  .line-field-label {
+    display: block;
+    font-weight: 600;
+    color: #475569;
+    margin-bottom: 4px;
+  }
+}
+
+@container (max-width: 640px) {
+  .bom-lines-table ::v-deep .el-table__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bom-lines-table ::v-deep .el-table__row td:first-child,
+  .bom-lines-table ::v-deep .line-action-cell {
+    grid-row: 1;
+    background: #f8fafc;
+  }
+  .bom-lines-table ::v-deep .el-table__row td:nth-child(2) {
+    grid-column: 1 / -1;
+  }
 }
 
 .table-bottom-bar {
@@ -2550,16 +2655,11 @@ export default {
   overflow-wrap: anywhere;
 }
 
-.footer-status.is-valid {
+.footer-status.is-valid,
+.footer-status.is-pending {
   background: #f0fdf4;
   color: #008b4b;
   border: 1px solid #bbf7d0;
-}
-
-.footer-status.is-pending {
-  background: #fffbeb;
-  color: #b45309;
-  border: 1px solid #fde68a;
 }
 
 .footer-actions {
@@ -2680,13 +2780,36 @@ export default {
   color: #d97706;
 }
 
-.standards-table .hours-input,
-.standards-table .rate-input {
+.standards-table .hours-input {
   max-width: 110px;
 }
-
-.bom-form-page ::v-deep .hours-input .el-input__inner,
-.bom-form-page ::v-deep .rate-input .el-input__inner {
+.standard-node-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.standard-node-name b {
+  min-width: 0;
+}
+.stage-name,
+.capability-note {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #008b4b;
+}
+.capability-note {
+  flex: 1 0 100%;
+  color: #64748b;
+  line-height: 1.4;
+}
+.standard-node-name .el-tag--success {
+  color: #008b4b;
+  border-color: #bbf7d0;
+}
+.bom-form-page ::v-deep .hours-input .el-input__inner {
   text-align: right;
 }
 
@@ -2706,12 +2829,14 @@ export default {
 
 .std-pill {
   display: inline-block;
+  word-break: normal;
   font-size: 11px;
   border-radius: 10px;
   padding: 1px 8px;
   background: #f1f5f9;
   color: #64748b;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .std-pill.ok {
@@ -2774,8 +2899,8 @@ export default {
   gap: 10px;
   flex-wrap: wrap;
 }
-.pos-row .rate-input {
-  max-width: 110px;
+.pos-row .bom-pricing-input {
+  margin: 0;
 }
 .pos-op-name {
   min-width: 90px;
@@ -2805,6 +2930,58 @@ export default {
 
 .standards-summary b {
   color: #1e293b;
+}
+
+/* 同一组控件分行展示，计件单价与单位需要比原先的百分数更宽。 */
+@media (max-width: 1340px) {
+  .standards-table ::v-deep .el-table__header-wrapper,
+  .standards-table ::v-deep colgroup {
+    display: none;
+  }
+  .standards-table ::v-deep .el-table__body,
+  .standards-table ::v-deep tbody {
+    width: 100% !important;
+    display: block;
+  }
+  .standards-table ::v-deep .el-table__row {
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr) minmax(0, 0.8fr) repeat(2, minmax(0, 1.15fr));
+    align-items: center;
+    padding: 6px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .standards-table ::v-deep .el-table__row td {
+    min-width: 0;
+    border: 0;
+  }
+  .standards-table ::v-deep .setup-cell {
+    grid-column: 4;
+  }
+  .standards-table ::v-deep .setup-cell::before {
+    content: '准备工时（小时/单）';
+  }
+  .standards-table ::v-deep .unit-cell::before {
+    content: '单件工时（小时/台）';
+  }
+  .standards-table ::v-deep .mode-cell {
+    grid-column: 1 / 4;
+  }
+  .standards-table ::v-deep .perf-mode-group .el-radio-button__inner {
+    padding: 5px;
+  }
+  .pos-head {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 780px) {
+  .standards-table ::v-deep .el-table__row {
+    grid-template-columns: 42px minmax(0, 1fr) 62px;
+  }
+  .standards-table ::v-deep .setup-cell,
+  .standards-table ::v-deep .el-table__row td:nth-child(n+4) {
+    grid-column: 1 / -1;
+  }
 }
 </style>
 

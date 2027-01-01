@@ -186,9 +186,9 @@
       </div>
 
       <!-- BOM 数据列表表格 -->
-      <el-table ref="bomTable" :data="rows" border size="small" class="bom-table erp-page-table" v-loading="loading" @selection-change="onSelection">
+      <el-table ref="bomTable" :data="rows" border size="small" :class="{ 'compact-bom': compactBom }" class="bom-table erp-page-table" v-loading="loading" @selection-change="onSelection">
         <el-table-column type="selection" width="42" />
-        <el-table-column label="BOM 编号 / 名称" min-width="180">
+        <el-table-column :label="compactBom ? 'BOM / 版本与状态' : 'BOM 编号 / 名称'" :min-width="compactBom ? 137 : 168">
           <template slot-scope="{ row }">
             <div class="bom-code-row">
               <span class="item-code-chip cell-ellipsis" :title="row.bom_no">{{ row.bom_no }}</span>
@@ -196,19 +196,29 @@
             <el-tooltip :content="row.bom_name || '-'" placement="top" :open-delay="300">
               <strong class="bom-name-text cell-ellipsis">{{ row.bom_name || '-' }}</strong>
             </el-tooltip>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="商品 / SKU" min-width="150">
-          <template slot-scope="{ row }">
-            <div class="cell-stack">
-              <span class="cell-ellipsis" :title="row.product && row.product.product_name">{{ (row.product && row.product.product_name) || '-' }}</span>
-              <small class="cell-ellipsis" :title="skuText(row)">{{ skuText(row) }}</small>
+            <div v-if="compactBom" class="compact-tags">
+              <span class="version-tag">{{ row.version }}</span>
+              <span v-if="row.is_default" class="default-badge is_default">★ 默认</span>
+              <span class="status-pill" :class="displayStatusClass(row)">{{ statusText(row.status) }}</span>
+              <span class="bom-type-tag" :class="row.bom_type">{{ bomTypeText(row.bom_type) }}</span>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="产出物料" min-width="150">
+        <el-table-column :label="compactBom ? '商品 / SKU 与产出物料' : '商品 / SKU'" :min-width="compactBom ? 143 : 150">
+          <template slot-scope="{ row }">
+            <div class="cell-stack">
+              <span class="cell-ellipsis" :title="row.product && row.product.product_name">{{ (row.product && row.product.product_name) || '-' }}</span>
+              <small class="cell-ellipsis" :title="skuText(row)">{{ skuText(row) }}</small>
+              <div v-if="compactBom" class="cell-stack compact-output">
+                <code class="code-mono">{{ (row.output_item && row.output_item.item_code) || '-' }}</code>
+                <small>{{ (row.output_item && row.output_item.item_name) || '-' }}</small>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column v-if="!compactBom" key="output" label="产出物料" min-width="150">
           <template slot-scope="{ row }">
             <div class="cell-stack">
               <code class="code-mono cell-ellipsis" :title="row.output_item && row.output_item.item_code">{{ (row.output_item && row.output_item.item_code) || '-' }}</code>
@@ -217,7 +227,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="version" label="版本" width="72" align="center">
+        <el-table-column v-if="!compactBom" key="version" prop="version" label="版本" width="72" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack cell-stack-center">
               <span class="version-tag cell-ellipsis" :title="row.version">{{ row.version }}</span>
@@ -226,17 +236,18 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="有效期" width="116" align="center">
+        <el-table-column key="validity" :label="compactBom ? '有效期 / 更新时间' : '有效期'" :width="compactBom ? 134 : 116" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack validity-text">
               <span>{{ dateText(row.effective_date) }} 起</span>
               <span>{{ row.expire_date ? dateText(row.expire_date) + ' 止' : '长期有效' }}</span>
               <span v-if="row.status === 'active' && !isEffective(row)" class="validity-alert">{{ isExpired(row) ? '已过期' : '未到生效日' }}</span>
+              <span v-if="compactBom" class="updated-time compact-output">更新 {{ minuteText(row.updated_at) }}</span>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="启用状态" width="96" align="center">
+        <el-table-column v-if="!compactBom" key="status" label="启用状态" width="96" align="center">
           <template slot-scope="{ row }">
             <div class="cell-stack cell-stack-center">
               <span class="status-pill" :class="displayStatusClass(row)">{{ statusText(row.status) }}</span>
@@ -245,13 +256,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="updated_at" label="更新时间" width="100" align="center">
+        <el-table-column v-if="!compactBom" key="updated" prop="updated_at" label="更新时间" width="100" align="center">
           <template slot-scope="{ row }">
             <span class="updated-time" :title="row.updated_at">{{ minuteText(row.updated_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="172" fixed="right" align="center">
+        <el-table-column label="操作" width="172" key="actions" align="center">
           <template slot-scope="{ row }">
             <div class="row-action-links">
               <el-button v-for="item in rowActionGroups[row.id].direct" :key="item.key" type="text" size="small" :class="item.danger ? 'danger-btn-link' : item.key === 'setDefault' ? 'warning-btn-link' : 'theme-btn-link'" @click="handleRowAction(row, item.key)">{{ item.label }}</el-button>
@@ -686,15 +697,22 @@
                 </div>
                 <div v-if="detailRouting" class="detail-grid-section">
                   <h4 class="section-badge-title">本级工序与工时定额</h4>
-                  <el-table :data="detailStandards.nodes || []" size="small" class="detail-items-table" empty-text="所选路线暂无工序节点">
+                  <el-table :data="detailStandards.nodes || []" :span-method="standardSpan" size="small" class="detail-items-table" empty-text="所选路线暂无工序节点">
                     <el-table-column prop="sequence" label="序号" width="60" align="center" />
-                    <el-table-column prop="operation_name" label="工序名称" min-width="120" />
-                    <el-table-column label="场景" width="70" align="center"><template slot-scope="{ row }">{{ row.execution_context === 'shipment' ? '发货' : '生产' }}</template></el-table-column>
+                    <el-table-column label="所属阶段" prop="stage_name" min-width="94" align="center">
+                      <template slot-scope="{ row }"><span class="stage-name">{{ stageDisplayName(row) }}</span></template>
+                    </el-table-column>
+                    <el-table-column prop="operation_name" label="工序名称" min-width="112">
+                      <template slot-scope="{ row }">
+                        {{ row.operation_name }}
+                        <small v-if="row.execution_context === 'shipment'" class="capability-note">{{ capabilitySummary(row) }}</small>
+                      </template>
+                    </el-table-column>
                     <el-table-column label="准备工时(h)" min-width="110" align="right"><template slot-scope="{ row }">{{ detailHours(row.setup_minutes) }}</template></el-table-column>
                     <el-table-column label="单件工时(h)" min-width="110" align="right"><template slot-scope="{ row }">{{ detailHours(row.unit_minutes) }}</template></el-table-column>
-                    <el-table-column v-if="detailPerfView" label="提成模式" min-width="100"><template slot-scope="{ row }">{{ performanceModeText(row.performance_mode) }}</template></el-table-column>
-                    <el-table-column v-if="detailPerfView" label="生效比例" min-width="100" align="right"><template slot-scope="{ row }">{{ detailRate(row.resolved) }}</template></el-table-column>
-                    <el-table-column v-if="detailPerfView" label="比例来源" min-width="160"><template slot-scope="{ row }"><span class="performance-source-tag">{{ performanceSourceText(row.resolved) }}</span></template></el-table-column>
+                    <el-table-column v-if="detailPerfView" label="提成模式" min-width="88"><template slot-scope="{ row }">{{ performanceModeText(row.performance_mode) }}</template></el-table-column>
+                    <el-table-column v-if="detailPerfView" label="生效计酬" min-width="132" align="right"><template slot-scope="{ row }">{{ detailRate(row.resolved) }}</template></el-table-column>
+                    <el-table-column v-if="detailPerfView" label="计酬来源" min-width="160"><template slot-scope="{ row }"><span class="performance-source-tag">{{ performanceSourceText(row.resolved) }}</span></template></el-table-column>
                   </el-table>
                 </div>
                 <template v-if="detailPerfView">
@@ -708,18 +726,21 @@
                       </div>
                       <el-table :data="pos.nodes || []" size="small" class="detail-items-table" empty-text="此位置暂无可配置工序">
                         <el-table-column prop="sequence" label="序号" width="60" align="center" />
-                        <el-table-column prop="operation_name" label="工序名称" min-width="120" />
+                        <el-table-column prop="operation_name" label="阶段 · 工序" min-width="120">
+                          <template slot-scope="{ row }">{{ stageDisplayName(row) }} · {{ row.operation_name }}</template>
+                        </el-table-column>
                         <el-table-column prop="occurrence" label="出现次数" width="85" align="center" />
                         <el-table-column label="提成模式" min-width="100"><template slot-scope="{ row }">{{ performanceModeText(row.mode) }}</template></el-table-column>
-                        <el-table-column label="生效比例" min-width="100" align="right"><template slot-scope="{ row }">{{ detailRate(row.resolved) }}</template></el-table-column>
-                        <el-table-column label="比例来源" min-width="160"><template slot-scope="{ row }"><span class="performance-source-tag">{{ performanceSourceText(row.resolved) }}</span></template></el-table-column>
+                        <el-table-column label="生效计酬" min-width="132" align="right"><template slot-scope="{ row }">{{ detailRate(row.resolved) }}</template></el-table-column>
+                        <el-table-column label="计酬来源" min-width="160"><template slot-scope="{ row }"><span class="performance-source-tag">{{ performanceSourceText(row.resolved) }}</span></template></el-table-column>
                       </el-table>
                     </div>
                   </div>
                   <div class="detail-performance-summary">
-                    <span>本级提成合计：<strong>{{ detailPerformance.own }}%</strong></span>
-                    <span>半成品整套提成合计：<strong>{{ detailPerformance.children }}%</strong></span>
-                    <span>含半成品整套总提成合计：<strong>{{ detailPerformance.total }}%</strong></span>
+                    <span>本级比例合计：<strong>{{ detailPerformance.own }}%</strong></span>
+                    <span>半成品整套比例合计：<strong>{{ detailPerformance.children }}%</strong></span>
+                    <span>含半成品整套总比例合计：<strong>{{ detailPerformance.total }}%</strong></span>
+                    <span v-if="detailPerformance.pieceCount">固定计件 <strong>{{ detailPerformance.pieceCount }} 道</strong></span>
                     <span v-if="detailPerformance.missing" class="text-muted">{{ detailPerformance.missing }} 道工序未配置，合计仅含已确定比例</span>
                     <span v-if="detailPositions.some(pos => pos.reason)" class="text-muted">部分半成品缺少子 BOM 或路线，整套合计尚不完整</span>
                   </div>
@@ -866,7 +887,7 @@
         <el-upload drag action="#" :auto-upload="false" :limit="1" accept=".xlsx,.xls" :on-change="importFile" :on-remove="() => { importDialog.rows = [] }">
           <i class="el-icon-upload" />
           <div class="el-upload__text">将文件拖到此处，或<em>点击选择</em></div>
-          <div slot="tip" class="el-upload__tip">支持「导出工时提成」生成的 xlsx；工时按小时、比例按百分比填写，空白表示未设</div>
+          <div slot="tip" class="el-upload__tip">支持「导出工时提成」生成的 xlsx；工时按小时、比例按百分比、固定计件单价按元/件填写，空白表示未设</div>
         </el-upload>
         <div v-if="importDialog.error" class="import-error"><i class="el-icon-warning" />{{ importDialog.error }}</div>
       </template>
@@ -898,7 +919,10 @@
 </template>
 
 <script>
+import { capabilitySummary } from '@/utils/shipmentCapabilities'
+import { stageDisplayName, stageSpanMethod } from '@/utils/operationStages'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import BomDetail from './BomDetail.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
@@ -907,6 +931,7 @@ import { listBoms, getBom, deleteBom, restoreBom, submitBom, activateBom, deacti
 import { executeProductionDecision, pendingProductionDecision } from '@/api/erp/production-decisions'
 import { listPerformanceTemplates, getPerformanceTemplate } from '@/api/erp/production'
 import { cuttingQuantityBasis, totalLengthMetres } from '@/utils/cutting-quantity.mjs'
+import { pricingText, isPieceRate } from '@/utils/performance-pricing'
 
 const createBatchDialog = (visible = false) => ({
   visible, step: 1, loading: false, source_type: 'template', template_id: null, source_bom_id: null,
@@ -914,7 +939,7 @@ const createBatchDialog = (visible = false) => ({
 })
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
     // 批量设置直接用表格勾选项构造预览，替换列表会清空正在编辑的目标。
     if (!this.loading && !this.batchDialog.visible) this.load()
   })],
@@ -925,6 +950,7 @@ export default {
     rows: [],
     total: 0,
     page: 1,
+    compactBom: window.innerWidth <= 1280,
     perPage: 10,
     showMoreFilters: false,
     stats: { total: 0, active: 0, temporary: 0, draft: 0 },
@@ -964,6 +990,7 @@ export default {
       }))
     },
     detailStandards() { return (this.detailDialog.data && this.detailDialog.data.operation_standards) || {} },
+    standardSpan() { return stageSpanMethod(this.detailStandards.nodes || []) },
     detailRouting() { return this.detailStandards.routing || (this.detailDialog.data && this.detailDialog.data.routing) },
     detailPerfView() {
       const permissions = this.detailDialog.data && this.detailDialog.data.performance_permissions
@@ -983,12 +1010,13 @@ export default {
       if (!this.detailPerfView) return {}
       const own = this.detailStandards.nodes || []
       const children = this.detailPositions.flatMap(pos => pos.nodes || [])
-      const configured = node => node.resolved && node.resolved.source !== 'missing' && node.resolved.rate != null
-      const sum = nodes => nodes.filter(configured).reduce((total, node) => total + Math.round(Number(node.resolved.rate) * 1000000), 0)
+      const configured = node => node.resolved && node.resolved.source !== 'missing' && (isPieceRate(node.resolved) || node.resolved.rate != null)
+      const sum = nodes => nodes.filter(node => configured(node) && !isPieceRate(node.resolved)).reduce((total, node) => total + Math.round(Number(node.resolved.rate) * 1000000), 0)
       const ownRate = sum(own)
       // 整套比例按位置分配，同一位置的数量由结算池分摊，不再乘 qty_per_root。
       const childRate = sum(children)
-      return { own: ownRate / 10000, children: childRate / 10000, total: (ownRate + childRate) / 10000, missing: [...own, ...children].filter(node => !configured(node)).length }
+      const pieceCount = [...own, ...children].filter(node => configured(node) && isPieceRate(node.resolved)).length
+      return { pieceCount, own: ownRate / 10000, children: childRate / 10000, total: (ownRate + childRate) / 10000, missing: [...own, ...children].filter(node => !configured(node)).length }
     },
     activeFilterTag() {
       if (this.query.status) return '筛选: ' + this.statusText(this.query.status)
@@ -1002,17 +1030,54 @@ export default {
       return !!(s && s.errors === 0 && s.changed > 0)
     }
   },
+  watch: {
+    pageRoute: {
+      immediate: true,
+      handler(route) {
+        const viewId = route.query.view_id || route.query.bom_id
+        if (!viewId) return
+        // 同一审批单可以反复打开。消费本次详情请求，保留列表筛选和回收站状态。
+        this.$nextTick(() => {
+          if (this.$route !== route || this._tabDeactivated || this._isDestroyed) return
+          const query = { ...route.query }
+          delete query.view_id
+          delete query.bom_id
+          this.$router.replace({ path: route.path, hash: route.hash, query }, () => {})
+          if (typeof viewId !== 'string' || !/^[1-9]\d*$/.test(viewId)) return this.$message.warning('BOM 详情地址无效')
+          const deleted = query.deleted === 'only'
+          if (deleted && !this.deletedDialog.visible) this.openDeletedDialog()
+          this.openDetailById(viewId, deleted)
+        })
+      }
+    }
+  },
   created() {
     this.query.keyword = routeSearchKeyword(this.$route)
     this.load()
-    const viewId = this.$route.query.view_id || this.$route.query.bom_id
-    const deleted = this.$route.query.deleted === 'only'
-    if (deleted) this.openDeletedDialog()
-    if (viewId) {
-      this.openDetailById(viewId, deleted)
-    }
+    if (this.$route.query.deleted === 'only') this.openDeletedDialog()
+  },
+  mounted() {
+    // 以表格真实宽度决定列组合，侧栏收起或展开时表头、数据行同步增减列，保留勾选。
+    this.bomTableObserver = new ResizeObserver(([entry]) => {
+      cancelAnimationFrame(this.bomResizeFrame)
+      if (!entry.contentRect.width) return
+      const compact = entry.contentRect.width < 1068
+      if (compact === this.compactBom) return
+      // 列切换会同步改变行高。在下一个绘制帧更新，避免在 ResizeObserver 通知周期内反复触发布局。
+      this.bomResizeFrame = requestAnimationFrame(() => {
+        this.compactBom = compact
+        this.$nextTick(() => this.$refs.bomTable?.doLayout())
+      })
+    })
+    this.bomTableObserver.observe(this.$refs.bomTable.$el)
+  },
+  beforeDestroy() {
+    this.bomTableObserver?.disconnect()
+    cancelAnimationFrame(this.bomResizeFrame)
   },
   methods: {
+    capabilitySummary,
+    stageDisplayName,
     getRowActions(row) {
       return [
         { key: 'view', label: '查看', icon: 'el-icon-view', visible: true },
@@ -1096,7 +1161,7 @@ export default {
       if (f === 'performance') {
         if (!v) return '—'
         const map = { inherit: '沿用模板', zero: '不计' }
-        if (v.mode === 'override') return `指定 ${v.rate === null || v.rate === undefined ? '—' : Number((Number(v.rate) * 100).toFixed(4))}%`
+        if (v.mode === 'override') return pricingText(v)
         return map[v.mode] || v.mode
       }
       return v === null || v === undefined ? '未设' : Number((Number(v) / 60).toFixed(3)) + ' 小时'
@@ -1112,19 +1177,22 @@ export default {
         const mod = await import('xlsx')
         const XLSX = mod.default || mod
         const hasPerf = rows.some(r => 'performance_mode' in r)
-        const MODE = { inherit: '沿用模板', override: '指定比例', zero: '不计' }
+        const MODE = { inherit: '沿用模板', override: '自定义', zero: '不计' }
         const out = rows.map(r => {
           const row = {
             'BOM编号': r.bom_no, 'BOM名称': r.bom_name, '配置版本': r.version_token,
             '路线编号': r.routing_no, '路线版本': r.routing_version, '节点ID': r.routing_operation_id,
             '顺序': r.sequence, '工序': r.operation_name,
             '执行域(生产/发货)': r.execution_context === 'shipment' ? '发货' : '生产',
+            '所属阶段': stageDisplayName(r), '发货能力': r.execution_context === 'shipment' ? capabilitySummary(r) : '',
             '准备工时(小时)': r.setup_minutes === null || r.setup_minutes === undefined ? '' : Number((r.setup_minutes / 60).toFixed(3)),
             '单件工时(小时)': r.unit_minutes === null || r.unit_minutes === undefined ? '' : Number((r.unit_minutes / 60).toFixed(3))
           }
           if (hasPerf) {
-            row['提成方式(沿用模板/指定比例/不计)'] = MODE[r.performance_mode] || r.performance_mode
+            row['提成方式(沿用模板/自定义/不计)'] = MODE[r.performance_mode] || r.performance_mode
             row['比例(%)'] = r.performance_rate === null || r.performance_rate === undefined ? '' : Number((r.performance_rate * 100).toFixed(4))
+            row['计酬方式'] = r.performance_mode === 'override' ? (isPieceRate(r) ? '固定计件单价' : '按销售比例') : ''
+            row['固定计件单价(元/件)'] = r.fixed_unit_price == null ? '' : Number(r.fixed_unit_price)
           }
           return row
         })
@@ -1154,13 +1222,14 @@ export default {
         const cols = {
           bom_no: col('BOM编号'), version_token: col('配置版本'), node: col('节点ID'),
           setup: col('准备工时(小时)', '准备工时（小时）'), unit: col('单件工时(小时)', '单件工时（小时）'),
-          mode: col('提成方式(沿用模板/指定比例/不计)', '提成方式（沿用模板/指定比例/不计）', '提成方式'), rate: col('比例(%)', '比例（%）')
+          mode: col('提成方式(沿用模板/自定义/不计)', '提成方式(沿用模板/指定比例/不计)', '提成方式（沿用模板/指定比例/不计）', '提成方式'), rate: col('比例(%)', '比例（%）'),
+          pricing: col('计酬方式'), price: col('固定计件单价(元/件)', '固定计件单价（元/件）')
         }
         for (const [key, name] of [['bom_no', 'BOM编号'], ['version_token', '配置版本'], ['node', '节点ID'], ['setup', '准备工时(小时)'], ['unit', '单件工时(小时)']]) {
           if (cols[key] < 0) { this.importDialog.error = `缺少表头「${name}」，请使用导出的模板文件`; return }
         }
         const toMinutes = v => { const s = String(v ?? '').trim(); return s === '' ? null : Number((Number(s) * 60).toFixed(2)) }
-        const MODE_CN = { 沿用模板: 'inherit', 指定比例: 'override', 不计: 'zero' }
+        const MODE_CN = { 沿用模板: 'inherit', 自定义: 'override', 指定比例: 'override', 不计: 'zero' }
         this.importDialog.rows = grid.slice(1)
           .filter(cells => cells.some(c => String(c).trim() !== ''))
           .map(cells => {
@@ -1175,7 +1244,12 @@ export default {
               const m = String(cells[cols.mode] ?? '').trim()
               rec.performance_mode = m === '' ? null : (MODE_CN[m] ?? m)
               const p = cols.rate >= 0 ? String(cells[cols.rate] ?? '').trim() : ''
-              rec.performance_rate = p === '' ? null : Number((Number(p) / 100).toFixed(6))
+              const pricing = String(cells[cols.pricing] ?? '').trim()
+              const price = String(cells[cols.price] ?? '').trim()
+              const modes = { '按销售比例': 'sales_ratio', '固定计件单价': 'fixed_piece_rate' }
+              rec.pricing_mode = rec.performance_mode === 'override' ? (modes[pricing] || pricing || 'sales_ratio') : null
+              rec.performance_rate = p === '' ? null : /^\d+(\.\d{1,4})?$/.test(p) ? (Number(p) / 100).toFixed(6) : Number(p) / 100
+              rec.fixed_unit_price = price === '' ? null : price
             }
             return rec
           })
@@ -1372,19 +1446,18 @@ export default {
     },
     async openDetailById(id, deleted = false) {
       if (!id || (deleted && !this.$can('bom.manage.view'))) return
-      this.detailDialog.visible = true
-      this.detailDialog.loading = true
-      this.detailDialog.activeTab = 'basic'
-      this.detailDialog.data = null
-      this.detailDialog.deleted = deleted
+      // 详情入口共用缓存列表。切换单据时不让前一次慢响应覆盖新弹窗。
+      const dialog = { visible: true, loading: true, activeTab: 'basic', data: null, deleted }
+      this.detailDialog = dialog
       try {
         const { data } = await getBom(id, deleted ? { deleted: 'only' } : undefined)
-        this.detailDialog.data = data
+        dialog.data = data
       } catch (e) {
+        if (this.detailDialog !== dialog) return
         this.$message.error(e.userMessage || '加载 BOM 详情失败')
-        this.detailDialog.visible = false
+        dialog.visible = false
       } finally {
-        this.detailDialog.loading = false
+        dialog.loading = false
       }
     },
     outputItemText(bom) {
@@ -1401,8 +1474,8 @@ export default {
     },
     routingStatusText(status) { return ({ draft: '草稿', active: '已生效', retired: '已退役' })[status] || status || '—' },
     detailHours(minutes) { return minutes == null ? '未设' : Number((Number(minutes) / 60).toFixed(4)) },
-    detailRate(resolved) { return !resolved || resolved.source === 'missing' || resolved.rate == null ? '未配置' : `${Number((Number(resolved.rate) * 100).toFixed(4))}%` },
-    performanceModeText(mode) { return ({ inherit: '沿用模板', override: '指定比例', zero: '明确不计' })[mode] || '未配置' },
+    detailRate: pricingText,
+    performanceModeText(mode) { return ({ inherit: '沿用模板', override: '自定义', zero: '明确不计' })[mode] || '未配置' },
     performanceSourceText(resolved) {
       if (!resolved) return '未配置'
       const source = ({ bom: '本 BOM', zero: '明确不计', category: '分类模板', default: '默认模板', missing: '未配置' })[resolved.source] || '未配置'
@@ -1452,15 +1525,16 @@ export default {
       this.$router.push({ path: '/bom/expand', query: { bom_id: bom.id } })
     },
     async switchVersionInDialog(id) {
-      if (this.detailDialog.deleted) return
-      this.detailDialog.loading = true
+      const dialog = this.detailDialog
+      if (dialog.deleted) return
+      dialog.loading = true
       try {
         const { data } = await getBom(id)
-        this.detailDialog.data = data
+        dialog.data = data
       } catch {
-        this.$message.error('切换版本失败')
+        if (this.detailDialog === dialog) this.$message.error('切换版本失败')
       } finally {
-        this.detailDialog.loading = false
+        dialog.loading = false
       }
     },
     canAction(type) {
@@ -1521,8 +1595,9 @@ export default {
         }
         await this.load()
         if (this.detailDialog.visible && this.detailDialog.data && this.detailDialog.data.id === row.id) {
+          const dialog = this.detailDialog
           const { data } = await getBom(row.id)
-          this.detailDialog.data = data
+          if (dialog.data?.id === row.id) dialog.data = data
         }
       } catch (error) {
         this.$message.error(error.userMessage || `${text}失败`)
@@ -1565,6 +1640,17 @@ export default {
 </script>
 
 <style scoped>
+.stage-name,
+.capability-note {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #008b4b;
+}
+.capability-note {
+  line-height: 1.4;
+  color: #64748b;
+}
 .bom-list-page {
   padding: 16px 20px 24px;
   background: #f8fafc;
@@ -1786,6 +1872,7 @@ export default {
 
 /* 表格与筛选卡片容器 */
 .table-container-card {
+  container-type: inline-size;
   min-width: 0;
   box-sizing: border-box;
   background: #ffffff;
@@ -1863,6 +1950,34 @@ export default {
 .bom-table ::v-deep .cell {
   padding-left: 8px;
   padding-right: 8px;
+}
+.compact-bom .cell-ellipsis,
+.compact-bom .cell-stack,
+.compact-bom .compact-tags {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.compact-bom .compact-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+  line-height: 17px;
+}
+.compact-bom .compact-output {
+  border-top: 1px solid #edf1f5;
+  margin-top: 4px;
+  padding-top: 4px;
+  color: #64748b;
+}
+.compact-bom ::v-deep .cell {
+  line-height: 1.5;
+  padding: 0 6px;
+}
+.compact-bom ::v-deep th .cell {
+  font-size: 12px;
 }
 .filter-actions {
   display: flex;

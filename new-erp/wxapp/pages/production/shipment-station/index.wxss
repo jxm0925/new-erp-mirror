@@ -25,6 +25,7 @@
   gap: 8rpx 16rpx;
 }
 .tk-flow-row {
+  justify-content: space-between;
   padding-top: 16rpx;
   margin-top: 16rpx;
   border-top: 1rpx solid #edf1f5;
@@ -40,7 +41,11 @@
   color: #475569;
 }
 .tk-order-progress {
-  padding: 10rpx 4rpx;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  border: 1rpx solid #fecaca;
+  background: #fff5f5;
+  font-size: 22rpx;
   font-weight: 700;
   color: #d81e06;
 }
@@ -60,7 +65,7 @@
 .tk-drawing-shortcut {
   display: flex;
   align-items: center;
-  gap: 12rpx;
+  gap: 4rpx 12rpx;
   padding: 0 24rpx;
   min-height: 80rpx;
   margin-bottom: 20rpx;
@@ -83,7 +88,7 @@
   margin-left: auto;
 }
 .tk-drawing-shortcut.multiple {
-  gap: 8rpx;
+  gap: 4rpx 8rpx;
   padding: 0 16rpx;
 }
 .multiple .tk-drawing-title,
@@ -111,13 +116,14 @@
 }
 .tk-tv2-main {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16rpx;
 }
 
 .tk-tv2-left {
-  flex: 1;
+  flex: 1 1 240rpx;
   min-width: 0;
 }
 
@@ -153,6 +159,9 @@
 .tk-tv2-btns {
   display: flex;
   align-items: center;
+  max-width: 100%;
+  flex-wrap: wrap;
+  margin-left: auto;
   gap: 12rpx;
   flex-shrink: 0;
 }
@@ -920,7 +929,6 @@
 .selected .packing-dispatch-check { background: #d81e06; border-color: #d81e06; }
 .packing-dispatch-description { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .packing-dispatch-state { margin-top: 8rpx; font-size: 24rpx; color: #64748b; }
-.packing-dispatch-state.ready { color: #059669; }
 .packing-dispatch-summary { padding: 18rpx; background: #f8fafc; border-radius: 12rpx; }
 .packing-dispatch-summary-row { display: flex; align-items: center; gap: 16rpx; margin-top: 12rpx; font-size: 24rpx; }
 .packing-dispatch-summary-row > text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -951,6 +959,8 @@
 }
 .station-detail .wo-mc-status-pill {
   white-space: nowrap;
+  font-weight: 700;
+  border-radius: 999rpx;
 }
 .wo-seg-tabs.two {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -959,6 +969,7 @@
   flex-wrap: wrap;
   white-space: normal;
   padding: 6rpx;
+  text-align: center;
 }
 .station-detail .wo-seg-badge {
   max-width: 100%;
@@ -1109,8 +1120,8 @@
   margin: 18rpx 0;
   padding: 18rpx 24rpx;
   border-radius: 18rpx;
-  color: #00763f;
-  background: #f0fdf4;
+  color: #15803d;
+  background: #ecfdf5;
   font-size: 26rpx;
   font-weight: 600;
   line-height: 1.5;
@@ -1120,7 +1131,21 @@
   width: auto;
   white-space: normal;
   height: auto;
-  padding: 12rpx 18rpx;
+  padding: 10rpx 16rpx;
+  border-radius: 20rpx;
+}
+.station-footer .mt-btn.side {
+  flex: 0 0 auto;
+  max-width: 38%;
+  padding: 10rpx 18rpx;
+  font-size: 25rpx;
+}
+.station-footer .mt-btn[disabled] {
+  opacity: 1;
+  color: #64748b;
+  background: #e2e8f0;
+  border-color: #e2e8f0;
+  box-shadow: none;
 }
 @media (max-width: 350px) {
   .station-detail .mt-card {
@@ -1162,8 +1187,7 @@
 .station-inspection .packing-dialog-title::before,
 .station-delivery .packing-dialog-title::before,
 .station-inspection .packing-btn-confirm,
-.station-delivery .packing-btn-confirm,
-.mt-footer .station-primary {
+.station-delivery .packing-btn-confirm {
   background: #d81e06;
   color: #ffffff;
   box-shadow: none;
@@ -1202,4 +1226,243 @@
 }
 .station-delivery .packing-btn-confirm[disabled] {
   opacity: 0.5;
+}
+
+/* 实耗卡在作业和材料页共用。数量可换行，标题和状态可分行，操作按钮保留点击宽度。 */
+.pack-actual-card .actual-heading {
+  margin: 0;
+}
+.actual-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8rpx 14rpx;
+}
+.actual-pill,
+.actual-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin: 0;
+  width: auto;
+  min-height: 60rpx;
+  padding: 10rpx 22rpx;
+  border-radius: 999rpx;
+  font-size: 24rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #d81e06;
+  background: #fff1f2;
+  vertical-align: middle;
+}
+.actual-pill::after,
+.actual-toggle::after {
+  border: 0;
+}
+.actual-pill.primary,
+.pack-actual-sheet .packing-search-btn,
+.pack-actual-sheet .mt-btn {
+  color: #fff;
+  background: #d81e06;
+  box-shadow: none;
+}
+.actual-pill[disabled],
+.actual-pill.muted {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.actual-strip {
+  margin-top: 16rpx;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+.actual-strip .actual-pill {
+  margin-right: 12rpx;
+  white-space: nowrap;
+}
+.pack-actual-card .actual-strip .actual-pill {
+  margin: 0 0 0 12rpx;
+  padding: 8rpx 18rpx;
+  min-height: 54rpx;
+  font-size: 23rpx;
+}
+.actual-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16rpx;
+  margin-top: 16rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx solid #edf1f5;
+}
+.actual-name {
+  font-size: 27rpx;
+  line-height: 1.5;
+  font-weight: 700;
+}
+.actual-row .packing-muted {
+  font-weight: 400;
+  font-size: 23rpx;
+  white-space: pre-wrap;
+}
+.actual-amount {
+  flex-shrink: 0;
+  max-width: 42%;
+  color: #d81e06;
+  font-size: 30rpx;
+  font-weight: 800;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.actual-revoke {
+  padding: 6rpx 0 6rpx 20rpx;
+  min-height: 52rpx;
+  background: transparent;
+}
+.actual-toggle {
+  padding: 12rpx 0;
+  background: transparent;
+}
+.pack-actual-card .actual-toggle {
+  width: 100%;
+  margin-top: 10rpx;
+}
+
+/* 底部面板固定标题、筛选和主操作，候选与长表单分别在面板内滚动。 */
+.packing-overlay.pack-actual-mask {
+  z-index: 80;
+  align-items: flex-end;
+  padding: 0;
+}
+.pack-actual-sheet {
+  max-width: 620px;
+  height: 84vh;
+  border-radius: 32rpx 32rpx 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.pack-actual-sheet.fill {
+  height: auto;
+}
+.pack-actual-sheet .packing-dialog-head {
+  align-items: center;
+}
+.pack-actual-sheet .packing-pager,
+.actual-filters {
+  flex-shrink: 0;
+}
+.actual-filters {
+  padding: 0 26rpx;
+}
+.pack-actual-sheet .packing-search-box {
+  margin: 16rpx 0 0;
+}
+.actual-body {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+  height: 0;
+  overflow-wrap: anywhere;
+}
+.pack-actual-sheet.fill .actual-body {
+  flex: 0 1 auto;
+  height: auto;
+  max-height: 58vh;
+}
+.actual-option {
+  margin: 0 26rpx;
+  padding: 18rpx 0;
+  border-bottom: 1rpx solid #edf1f5;
+}
+.actual-option.muted .actual-name {
+  color: #94a3b8;
+}
+.actual-stock {
+  font-size: 25rpx;
+  font-weight: 700;
+  color: #d81e06;
+  line-height: 1.5;
+}
+.actual-fields {
+  padding: 20rpx 28rpx;
+}
+.actual-qty {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: 0 22rpx;
+  margin: 16rpx 0;
+  border-radius: 20rpx;
+  border: 2rpx solid #d81e06;
+  color: #d81e06;
+  background: #fff5f5;
+  font-size: 28rpx;
+  font-weight: 700;
+}
+.actual-qty input {
+  height: 100rpx;
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  font-size: 42rpx;
+  color: #d81e06;
+}
+.actual-qty text {
+  max-width: 32%;
+}
+.actual-area-fields {
+  border-radius: 20rpx;
+  padding: 18rpx;
+  background: #f8fafc;
+}
+.actual-area-fields .packing-textarea {
+  background: #fff;
+}
+.pack-actual-sheet .actual-remark {
+  margin-top: 16rpx;
+  height: 126rpx;
+}
+.pack-actual-sheet .mt-btn {
+  margin: 0;
+}
+@media (max-width: 350px) {
+  .pack-actual-card .actual-heading,
+  .actual-row,
+  .actual-title,
+  .pack-actual-sheet .packing-search-box {
+    gap: 8rpx;
+  }
+  .pack-actual-card .actual-heading {
+    font-size: 26rpx;
+  }
+  .actual-pill,
+  .pack-actual-sheet .packing-search-btn {
+    padding-left: 16rpx;
+    padding-right: 16rpx;
+  }
+  .actual-filters,
+  .actual-fields,
+  .pack-actual-sheet .packing-dialog-head,
+  .pack-actual-sheet .packing-dialog-footer {
+    padding-left: 20rpx;
+    padding-right: 20rpx;
+  }
+  .pack-actual-sheet .packing-search-input {
+    font-size: 24rpx;
+  }
+  .actual-qty input {
+    font-size: 36rpx;
+  }
+}
+
+.station-detail .station-operation {
+  flex: 1 1 310rpx;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.station-detail .station-option.on {
+  background: #fff1f2;
+  border-color: #fecaca;
+  color: #d81e06;
 }

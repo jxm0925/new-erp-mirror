@@ -15,12 +15,20 @@ final class CuttingDecimal
         return bcadd((string) $value, '0', $scale);
     }
 
-    public static function share(string $remainingAmount, string $remainingQty, string $qty): string
+    /** 库存四位 × 换算因子八位。JSON 快照保留完整乘积，能按原八位表达时沿用原格式。 */
+    public static function measureProduct(string $quantity, string $factor): string
     {
-        if (bccomp($qty, '0', 8) <= 0 || bccomp($qty, $remainingQty, 8) > 0) self::fail('分配数量超过剩余数量。');
+        $measure = bcmul($quantity, $factor, 12);
+        $short = bcadd($measure, '0', 8);
+        return bccomp($measure, $short, 12) === 0 ? $short : $measure;
+    }
+
+    public static function share(string $remainingAmount, string $remainingQty, string $qty, int $scale = 8): string
+    {
+        if (bccomp($qty, '0', $scale) <= 0 || bccomp($qty, $remainingQty, $scale) > 0) self::fail('分配数量超过剩余数量。');
         // The final share takes the entire remainder, including the rounding tail.
-        return bccomp($qty, $remainingQty, 8) === 0
-            ? $remainingAmount : bcdiv(bcmul($remainingAmount, $qty, 12), $remainingQty, 4);
+        return bccomp($qty, $remainingQty, $scale) === 0
+            ? $remainingAmount : bcdiv(bcmul($remainingAmount, $qty, $scale + 4), $remainingQty, 4);
     }
 
     private static function fail(string $message): never

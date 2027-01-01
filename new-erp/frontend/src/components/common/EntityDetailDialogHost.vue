@@ -62,6 +62,10 @@ export default {
     entityComponents() { return entityComponents },
     dialogs() { return [{ key: 0, type: this.entity, root: true }, ...this.stack] }
   },
+  deactivated() {
+    this.stack = []
+    this.editingEntryKey = null
+  },
   methods: {
     instance(key) {
       const ref = this.$refs['dialog-' + key]
@@ -69,9 +73,10 @@ export default {
     },
     getCurrent() { return this.instance(0) },
     async open(...args) {
+      const route = this.$route.fullPath
       this.stack = []
       await this.$nextTick()
-      if (!this._isDestroyed) return this.getCurrent().open(...args)
+      if (!this._inactive && !this._isDestroyed && this.$route.fullPath === route) return this.getCurrent()?.open(...args)
     },
     close() { this.stack = []; this.getCurrent()?.close() },
     query() { return this.getCurrent()?.query() },
@@ -124,14 +129,16 @@ export default {
       if (index >= 0) this.stack = this.stack.slice(0, index)
     },
     async openEntity(request, parentKey = 0) {
-      if (!request || !entityComponents[request.type]) return
+      if (this._inactive || this._isDestroyed || !request || !entityComponents[request.type]) return
       if (parentKey !== 0 && !this.stack.some(entry => entry.key === parentKey)) return
+      const route = this.$route.fullPath
       this.closeChildren(parentKey)
       const entry = { key: ++this.nextKey, type: request.type, props: request.props || {}, onChanged: request.onChanged }
       this.stack.push(entry)
       try {
         await this.$nextTick()
         if (this._isDestroyed || !this.stack.includes(entry)) return
+        if (this._inactive || this.$route.fullPath !== route) return this.closeEntry(entry.key)
         await this.instance(entry.key).open(...(request.args || []))
       } catch (error) {
         this.closeEntry(entry.key)

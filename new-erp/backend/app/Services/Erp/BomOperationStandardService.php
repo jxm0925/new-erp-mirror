@@ -14,7 +14,7 @@ use Illuminate\Validation\ValidationException;
  *
  * 规则：
  * - 工时 NULL=未设、0=明确为 0，二者分开存，未设不阻止生产。
- * - 提成 inherit 沿用模板兜底（商品分类 → 默认模板）、override 指定比例、zero 明确不计且停止兜底。
+ * - 提成 inherit 沿用模板兜底（商品分类 → 默认模板）、override 指定比例或单价、zero 明确不计且停止兜底。
  * - 没有提成编辑权限时，服务端忽略提交里的 mode/rate 并保留原值，不把缺字段当作清空。
  */
 final class BomOperationStandardService
@@ -41,17 +41,24 @@ final class BomOperationStandardService
         $rows = [];
         foreach ($nodes as $node) {
             $row = $saved->get($node->id);
+            $production = ($node->execution_context ?: 'production') === 'production';
             $item = [
                 'routing_operation_id' => (int) $node->id, 'operation_id' => (int) $node->operation_id,
                 'operation_name' => $node->operation?->operation_name, 'sequence' => (int) $node->sequence,
-                'execution_context' => $node->execution_context ?: 'production', 'shipment_operation_type' => $node->shipment_operation_type,
+                ...OperationStageDisplay::describe($node), 'shipment_operation_type' => $node->shipment_operation_type,
+                'output_mode' => $node->output_mode ?: 'flow_only',
+                'default_enabled' => ! $production || ($node->parameters['default_enabled'] ?? true) !== false,
+                'is_default_material_operation' => $production && ! empty($node->parameters['is_default_material_operation']),
                 'setup_minutes' => $row && $row->setup_minutes !== null ? (float) $row->setup_minutes : null,
                 'unit_minutes' => $row && $row->unit_minutes !== null ? (float) $row->unit_minutes : null,
             ];
             if ($canView) {
                 $mode = $row?->performance_mode ?: 'inherit';
                 $item += ['performance_mode' => $mode, 'performance_rate' => $mode === 'override' && $row->performance_rate !== null ? (float) $row->performance_rate : null,
-                    'resolved' => $this->resolver->resolvePerformanceRate($mode, $row?->performance_rate, $fallback[(int) $node->operation_id] ?? null)];
+                    'pricing_mode' => $mode === 'override' ? ($row->pricing_mode ?? 'sales_ratio') : null,
+                    'fixed_unit_price' => $mode === 'override' ? $row->fixed_unit_price : null,
+                    'resolved' => $this->resolver->resolvePerformanceRate($mode, $row?->performance_rate,
+                        $fallback[(int) $node->operation_id] ?? null, $row?->pricing_mode, $row?->fixed_unit_price)];
             }
             $rows[] = $item;
         }
@@ -80,31 +87,25 @@ final class BomOperationStandardService
         // 换路线后旧节点设置不再适用，删除而不是猜测迁移到新节点。
         BomOperationStandard::query()->where('bom_id', $bom->id)->whereNotIn('routing_operation_id', $nodeIds ?: [0])->delete();
         $existing = BomOperationStandard::query()->where('bom_id', $bom->id)->get()->keyBy('routing_operation_id');
+        $projection = app(ProductionFinancialProjectionService::class);
+        $canEditPiecePrice = $canEditRate && $projection->canViewPiecePrices($actor);
         $seen = [];
         foreach (array_values($rows) as $index => $row) {
             $nodeId = (int) ($row['routing_operation_id'] ?? 0);
             $label = '第 '.($index + 1).' 道工序';
             if (! in_array($nodeId, $nodeIds, true) || isset($seen[$nodeId])) throw ValidationException::withMessages(["operation_standards.$index" => $label.'不属于所选工艺路线，请刷新后重试。']);
             $seen[$nodeId] = true;
-            $setup = $this->minutes($row['setup_minutes'] ?? null, "operation_standards.$index.setup_minutes", $label.'准备工时');
-            $unit = $this->minutes($row['unit_minutes'] ?? null, "operation_standards.$index.unit_minutes", $label.'单件工时');
             $old = $existing->get($nodeId);
-            $mode = $old?->performance_mode ?: 'inherit';
-            $rate = $old?->performance_rate;
-            if ($canEditRate && array_key_exists('performance_mode', $row)) {
-                $mode = (string) $row['performance_mode'];
-                if (! in_array($mode, BomOperationStandard::MODES, true)) throw ValidationException::withMessages(["operation_standards.$index.performance_mode" => $label.'提成方式不正确。']);
-                $rate = null;
-                if ($mode === 'override') {
-                    $value = $row['performance_rate'] ?? null;
-                    if ($value === null || $value === '' || ! is_numeric($value) || (float) $value <= 0 || (float) $value > 1) {
-                        throw ValidationException::withMessages(["operation_standards.$index.performance_rate" => $label.'指定比例必须大于 0% 且不超过 100%。']);
-                    }
-                    $rate = bcadd((string) $value, '0', 6);
-                }
+            if ($canEditRate && ! $canEditPiecePrice && isset($row['performance_mode'])) {
+                $row = $projection->preservePiecePrice($row, $old?->toArray());
             }
+            $values = $this->normalizeOverride($row, "operation_standards.$index", $label, $canEditRate);
             BomOperationStandard::query()->updateOrCreate(['bom_id' => $bom->id, 'routing_operation_id' => $nodeId], [
-                'setup_minutes' => $setup, 'unit_minutes' => $unit, 'performance_mode' => $mode, 'performance_rate' => $rate,
+                'setup_minutes' => $values['setup_minutes'] ?? null, 'unit_minutes' => $values['unit_minutes'] ?? null,
+                'performance_mode' => $values['performance_mode'] ?? $old?->performance_mode ?? 'inherit',
+                'performance_rate' => isset($values['performance_mode']) ? $values['performance_rate'] : $old?->performance_rate,
+                'pricing_mode' => isset($values['performance_mode']) ? $values['pricing_mode'] : $old?->pricing_mode,
+                'fixed_unit_price' => isset($values['performance_mode']) ? $values['fixed_unit_price'] : $old?->fixed_unit_price,
                 'updated_by_legacy_id' => (int) ($actor->legacy_id ?? 0) ?: null,
             ] + ($old ? [] : ['created_by_legacy_id' => (int) ($actor->legacy_id ?? 0) ?: null]));
         }
@@ -118,6 +119,7 @@ final class BomOperationStandardService
             BomOperationStandard::query()->create(['bom_id' => $to->id, 'routing_operation_id' => $row->routing_operation_id,
                 'setup_minutes' => $row->setup_minutes, 'unit_minutes' => $row->unit_minutes,
                 'performance_mode' => $row->performance_mode, 'performance_rate' => $row->performance_rate,
+                'pricing_mode' => $row->pricing_mode, 'fixed_unit_price' => $row->fixed_unit_price,
                 'created_by_legacy_id' => $row->created_by_legacy_id, 'updated_by_legacy_id' => $row->updated_by_legacy_id]);
         }
     }
@@ -125,39 +127,24 @@ final class BomOperationStandardService
     /**
      * 工单规划使用：按 routing_operation_id 返回工时与最终比例（含来源），供冻结到工单工序。
      * BOM 未选这条路线时，工时全部视为未设，比例只走模板兜底。
-     * @return array<int, array{setup_minutes: ?float, unit_minutes: ?float, performance_rate: ?string, performance_source: string}>
+     * @return array<int, array{setup_minutes: ?float, unit_minutes: ?float, pricing_mode: string, performance_rate: ?string, fixed_unit_price: ?string, performance_source: string}>
      */
     public function resolveForPlan(?int $bomId, int $routingId, ?int $itemId, ?int $productId, ?array $overrides = null): array
     {
         $bom = $bomId ? Bom::query()->find($bomId, ['id', 'routing_id']) : null;
         $saved = $bom && (int) $bom->routing_id === $routingId ? BomOperationStandard::query()->where('bom_id', $bom->id)->get()->keyBy('routing_operation_id') : collect();
         $fallback = $this->resolver->forItem($itemId, $productId);
-        // 本单覆盖值按 routing_operation_id 传入；JSON 对象键可能是数字字符串，统一按 int 归一。
-        $custom = collect($overrides ?? [])->keyBy(fn ($row, $key) => (int) $key);
         $result = [];
         foreach (ProductionRoutingOperation::query()->where('routing_id', $routingId)->get(['id', 'operation_id']) as $node) {
-            $row = $saved->get($node->id);
-            $entry = $custom->get((int) $node->id);
-            // 工时与提成可各自覆盖；缺少提成字段必须继续用 BOM，不能把仅改工时变成沿用模板。
-            $setup = is_array($entry) && array_key_exists('setup_minutes', $entry) ? $entry['setup_minutes'] : $row?->setup_minutes;
-            $unit = is_array($entry) && array_key_exists('unit_minutes', $entry) ? $entry['unit_minutes'] : $row?->unit_minutes;
-            $hasRate = is_array($entry) && array_key_exists('performance_mode', $entry);
-            $mode = $hasRate ? (string) $entry['performance_mode'] : ($row?->performance_mode ?: 'inherit');
-            $rate = $hasRate ? ($entry['performance_rate'] ?? null) : $row?->performance_rate;
-            $resolved = $this->resolver->resolvePerformanceRate($mode, $rate, $fallback[(int) $node->operation_id] ?? null);
-            $result[(int) $node->id] = [
-                'setup_minutes' => $setup !== null ? (float) $setup : null,
-                'unit_minutes' => $unit !== null ? (float) $unit : null,
-                'performance_rate' => $resolved['rate'], 'performance_source' => $resolved['source'],
-                'performance_template' => $resolved['template'] ?? null,
-            ];
+            $values = array_replace($saved->get($node->id)?->toArray() ?? [], $overrides[$node->id] ?? []);
+            $result[(int) $node->id] = $this->resolveNode($values, $fallback[$node->operation_id] ?? null);
         }
         return $result;
     }
 
     private function nodes(ProductionRouting $routing)
     {
-        return ProductionRoutingOperation::query()->with('operation')->where('routing_id', $routing->id)->orderBy('sequence')->get();
+        return ProductionRoutingOperation::query()->with(['operation', 'stage:id,name,code'])->where('routing_id', $routing->id)->orderBy('sequence')->get();
     }
 
     private function summary(array $rows, bool $canView): array
@@ -174,15 +161,70 @@ final class BomOperationStandardService
             $resolved = collect($rows)->pluck('resolved');
             $summary += ['performance_configured' => $resolved->where('source', '!=', 'missing')->count(),
                 'performance_missing' => $resolved->where('source', 'missing')->count(),
-                'performance_total_rate' => (float) $resolved->sum(fn ($r) => (float) ($r['rate'] ?? 0))];
+                'performance_total_rate' => (float) $resolved->reduce(fn ($sum, $r) => bcadd($sum, $r['rate'] ?? '0', 6), '0'),
+                'fixed_count' => $resolved->where('pricing_mode', 'fixed_piece_rate')->count(),
+                'total_fixed_unit_price' => $resolved->reduce(fn ($sum, $r) => bcadd($sum, $r['fixed_unit_price'] ?? '0', 4), '0')];
         }
         return $summary;
     }
 
-    private function minutes(mixed $value, string $field, string $label): ?string
+    public function resolveNode(array $values, ?array $fallback): array
     {
-        if ($value === null || $value === '') return null;
-        if (! is_numeric($value) || (float) $value < 0 || (float) $value > 999999) throw ValidationException::withMessages([$field => $label.'必须是 0 或正数。']);
-        return bcadd((string) $value, '0', 4);
+        $resolved = $this->resolver->resolvePerformanceRate($values['performance_mode'] ?? 'inherit', $values['performance_rate'] ?? null,
+            $fallback, $values['pricing_mode'] ?? null, $values['fixed_unit_price'] ?? null);
+        return [
+            'setup_minutes' => isset($values['setup_minutes']) ? (float) $values['setup_minutes'] : null,
+            'unit_minutes' => isset($values['unit_minutes']) ? (float) $values['unit_minutes'] : null,
+            'performance_rate' => $resolved['rate'], 'performance_source' => $resolved['source'],
+            'pricing_mode' => $resolved['pricing_mode'], 'fixed_unit_price' => $resolved['fixed_unit_price'],
+            'performance_template' => $resolved['template'] ?? null,
+        ];
+    }
+
+    /** 规则 inherit 回到 BOM 节点基准。技术定制按字段最后覆盖，不能因只改一个工时就丢掉规则比例。 */
+    public function mergeOverrides(array $rules, array $custom = []): array
+    {
+        foreach ($rules as $id => $row) {
+            if (($row['performance_mode'] ?? null) === 'inherit') {
+                unset($rules[$id]['performance_mode'], $rules[$id]['performance_rate'], $rules[$id]['pricing_mode'], $rules[$id]['fixed_unit_price']);
+            }
+        }
+        // 历史动作只有比例。把它按完整计酬组覆盖，避免把基准中的固定单价带入旧动作。
+        foreach ([$rules, $custom] as $layer) {
+            foreach ($layer as $id => $row) {
+                if (isset($row['performance_mode'])) {
+                    $row += ['pricing_mode' => 'sales_ratio', 'performance_rate' => null, 'fixed_unit_price' => null];
+                }
+                $rules[$id] = array_replace($rules[$id] ?? [], $row);
+            }
+        }
+        return $rules;
+    }
+
+    /** 空工时在条件动作中表示不改，不能用空值过滤把明确的 0 分钟一并丢掉。 */
+    public function normalizeOverride(array $row, string $path, string $label, bool $canEditRate = true): array
+    {
+        $values = [];
+        foreach (['setup_minutes' => '准备工时', 'unit_minutes' => '单件工时'] as $key => $name) {
+            $value = $row[$key] ?? null;
+            if ($value === null || $value === '') continue;
+            if (! $this->validDecimal($value, 4) || (float) $value < 0 || (float) $value > 999999) {
+                throw ValidationException::withMessages(["$path.$key" => $label.$name.'须在 0 至 999999 分钟之间，最多 4 位小数。']);
+            }
+            $values[$key] = number_format((float) $value, 4, '.', '');
+        }
+        if (! $canEditRate || ! isset($row['performance_mode'])) return $values;
+        $mode = $row['performance_mode'];
+        if (! in_array($mode, BomOperationStandard::MODES, true)) {
+            throw ValidationException::withMessages(["$path.performance_mode" => $label.'提成方式不正确。']);
+        }
+        return $values + ['performance_mode' => $mode] + $this->resolver::normalizePricing($row, $path, $label);
+    }
+
+    private function validDecimal(mixed $value, int $scale): bool
+    {
+        // JSON 数字可能被 PHP 转成科学计数法，字符串则在转浮点前核实精度。
+        if (is_string($value)) return is_numeric($value) && preg_match('/^\d*(?:\.\d{0,'.$scale.'}0*)?$/D', $value) === 1;
+        return is_int($value) || (is_float($value) && is_finite($value) && round($value, $scale) === $value);
     }
 }

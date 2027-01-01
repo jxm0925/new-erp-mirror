@@ -1,5 +1,5 @@
 <template>
-  <div class="prod-confirm-page" v-loading="loading">
+  <div class="prod-confirm-page" v-loading="loading || submitting">
     <!-- 顶部统一标头 (.page-head) -->
     <header class="page-head" v-if="order">
       <div class="head-left">
@@ -33,6 +33,9 @@
         </div>
       </div>
       <div v-if="editable || pending" class="head-actions">
+        <span v-if="submitIssue && !loading && !submitting" class="submit-issue" role="status">
+          <i class="el-icon-warning" /> {{ submitIssue }}
+        </span>
         <el-button v-if="editable" size="small" icon="el-icon-refresh" class="btn-refresh" :disabled="submitting" :loading="loading" @click="recalculate">
           重新计算
         </el-button>
@@ -45,7 +48,7 @@
           :loading="submitting"
           @click="submit"
         >
-          {{ pending ? '重试原确认' : '提交生产确认' }}
+          {{ submitting ? '正在提交' : pending ? '重试原确认' : '提交生产确认' }}
         </el-button>
       </div>
     </header>
@@ -53,7 +56,7 @@
     <div class="page-body">
       <!-- 提示警告横条 -->
       <el-alert
-        v-if="pending"
+        v-if="pending && !submitting && !loading"
         class="custom-alert"
         type="warning"
         :closable="false"
@@ -133,7 +136,7 @@
                         size="mini"
                         icon="el-icon-edit"
                         @click="openCurrentBom(row)"
-                      >调整本单 BOM ({{ row.bom_detail.items.length + (row.bom_draft && !bomConflict(row) ? row.bom_draft.additions.length : 0) }}项)</el-button>
+                      >调整本单 BOM ({{ currentBomCount(row) }}项)</el-button>
                       <span v-if="row.bom_draft && !bomConflict(row)" class="chip chip-adjusted">
                         已调整 {{ Object.keys(row.bom_draft.replacements).length + row.bom_draft.removals.length + row.bom_draft.additions.length }} 项
                       </span>
@@ -148,6 +151,13 @@
                     <span v-if="row.data_readiness && row.data_readiness.drawing === 'ready'" class="chip chip-ready">图纸就绪 ✓</span>
                     <span v-if="row.data_readiness && row.data_readiness.drawing === 'missing'" class="chip chip-warning">缺少定制图纸</span>
                   </div>
+                  <div v-if="needsMaterials(row)" class="material-warning" role="status">
+                    <strong><i class="el-icon-warning" /> {{ row.is_customized || row.is_special_customized ? '定制产品 · ' : '' }}无 BOM 明细</strong>
+                    <span>请先核对图纸并补齐本单用料。若继续建单，需在车间配料时补录用料。</span>
+                    <el-button v-if="bomEditable(row) && row.bom_detail && (row.bom_detail.available_operations || []).length && !bomConflict(row)"
+                      type="text" size="mini" icon="el-icon-plus" @click="addFirstMaterial(row)">添加本单物料</el-button>
+                    <span v-else-if="!hasProductionRoute(row)">请先维护车间工序，才能添加物料。</span>
+                  </div>
                   <div v-if="!row.routing_summary" class="text-muted small route-tip">
                     {{ row.production_qty > 0 ? '缺少工艺路线的工单将保持计划状态，待路线补齐后由生产主管下达' : '无独立发货作业，交付时随主机打包发货' }}
                   </div>
@@ -157,8 +167,14 @@
               <!-- 备货数量分配 -->
               <div class="line-qty-col">
                 <div v-if="row.is_customized || row.is_special_customized" class="custom-requirement">
-                  <span class="chip chip-warning">定制</span>
+                  <span class="chip chip-warning">{{ row.is_special_customized ? '特殊定制' : '定制' }}</span>
                   <p v-if="row.customization_description">{{ row.customization_description }}</p>
+                  <button v-for="file in (preview.production_files || {})[row.sales_order_line_id]" :key="file.id"
+                    type="button" class="sales-file" @click="$refs.filePreview.open({ file, src: file.url, downloadUrl: file.url })">
+                    <i class="el-icon-paperclip" /> {{ file.name }}
+                  </button>
+                  <router-link v-if="$can('sales_order.view') && !returnToProduction" class="action-link-theme"
+                    :to="`/sales/orders/${order.id}/detail`">查看销售订单与图纸</router-link>
                 </div>
                 <el-radio-group v-if="row.can_choose_custom_production" v-model="row.custom_fulfillment_choice" class="custom-fulfillment-choice" size="mini" :disabled="!editable || row.plan_locked" @change="changeCustomFulfillment(row)">
                   <el-radio label="purchase">供应商定制（转采购）</el-radio>
@@ -376,7 +392,7 @@
               <li>实物产品同步下达到发货端备货，实际发出时确定批次</li>
               <li>仓储部门依据工艺工序齐套发料，车间班组核实签收</li>
               <li>生产主管可在工单管理中调整负责人、完工交期与优先级</li>
-              <li>尾款未结清，暂不发货</li>
+              <li>{{ funding && funding.credit_shipment_enabled ? '达到约定的收款门槛即可账期发货，尾款继续跟进' : '发运前须收齐款项或确认平台付款' }}</li>
             </ul>
           </div>
 
@@ -395,6 +411,7 @@
 
       <el-empty v-if="!order && !loading" description="未找到订单生产确认数据" />
     </div>
+    <file-preview-dialog ref="filePreview" />
     <purchase-item-picker
       ref="bomPicker"
       @select="applyBomMaterial"
@@ -411,7 +428,8 @@ import cachedPageRoute from '@/utils/cachedPageRoute'
 import { confirmProduction, getProductionPreview, getProductionBomMaterials } from '@/api/erp/sales'
 import ProductionConfirmationBom from '@/components/sales/ProductionConfirmationBom.vue'
 import PurchaseItemPicker from '@/components/purchase/PurchaseItemPicker.vue'
-import { confirmationQuantityKeys, confirmationAllocationSum, currentConfirmationSuggestion, confirmationIsAdjusted, bomAdjustmentProblem, buildSalesProductionConfirmation, productionVersionLabel } from '../../../utils/sales-production-confirmation.mjs'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
+import { confirmationQuantityKeys, confirmationAllocationSum, currentConfirmationSuggestion, confirmationIsAdjusted, bomAdjustmentProblem, retainedBomIds, buildSalesProductionConfirmation, productionVersionLabel } from '../../../utils/sales-production-confirmation.mjs'
 
 function hasBomAdjustments (line) {
   return !!(line.bom_replacements?.length || line.bom_removals?.length || line.bom_additions?.length)
@@ -421,13 +439,27 @@ function sameAddition (addition, itemId, operationId) {
   return Number(addition.item.id) === Number(itemId) && Number(addition.operation_id || 0) === Number(operationId || 0)
 }
 
+// 保存的原请求供断网后重放。另一个标签可能已经开始了下一批，旧响应只能清理自己的命令。
+function readPending (key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null') } catch { return null }
+}
+
+function clearCommand (key, command, draftKey) {
+  try {
+    if (!command || readPending(key)?.client_command_id !== command.client_command_id) return
+    localStorage.removeItem(key)
+    if (draftKey) localStorage.removeItem(draftKey)
+  } catch { /* 服务端成功后即以回执为准，残留的本地记录下次预览再核对。 */ }
+}
+
 export default {
   mixins: [cachedPageRoute],
   name: 'SalesProductionConfirmation',
-  components: { ProductionConfirmationBom, PurchaseItemPicker },
+  components: { ProductionConfirmationBom, PurchaseItemPicker, FilePreviewDialog },
   data () { return {
     loading: false,
     submitting: false,
+    refreshRequired: false,
     preview: {},
     order: null,
     lines: [],
@@ -441,23 +473,34 @@ export default {
   computed: {
     confirmationOrderId () { return this.pageRoute.params.id },
     returnToProduction () {
-      return this.pageRoute.path.startsWith('/production/order-confirmations/') || this.$can('production.order_confirm') || !this.$can('sales_order.view')
+      const path = this.pageRoute.path || ''
+      if (path.startsWith('/production/order-confirmations/')) return true
+      if (path.startsWith('/sales/orders/')) return false
+      return this.$can('production.order_confirm') || !this.$can('sales_order.view')
     },
     confirmationLabel () {
       const status = { cancelled: '订单已取消', closed: '订单已关闭', draft: '订单草稿' }[this.order.order_status]
       return status || { confirmed: '已生产确认', blocked: '资料待补齐', not_required: '无需生产确认' }[this.order.production_confirm_status] || '待生产确认'
     },
     canConfirm () {
-      return this.$can('sales_order.production_confirm') && this.order?.order_status === 'confirmed'
+      return this.$can('sales_order.production_confirm') && this.order?.order_status === 'confirmed' && this.preview.can_confirm !== false
     },
     editable () {
       return !this.pending && this.canConfirm && ['pending', 'blocked'].includes(this.order.production_confirm_status)
     },
-    blocked () {
-      return this.lines.some(row => this.lineBlocked(row))
+    submitIssue () {
+      if (this.refreshRequired) return '已提交成功，请重新计算以获取最新批次'
+      if (this.pending) return ''
+      if (!this.lines.some(row => Number(row.confirm_qty) > 0)) return '请至少填写一行本次确认数量'
+      for (const row of this.lines) {
+        const issue = this.lineBlocked(row) ? this.blockingReason(row) : this.bomInputProblem(row)
+        if (issue) return `第 ${row.line_no} 行 · ${issue}`
+      }
+      return (this.hasManualAdjustment || this.hasExistingNoteChanges) && !this.adjustmentReason.trim()
+        ? '请在明细下方填写业务调整原因' : ''
     },
     canSubmit () {
-      return this.canConfirm && !this.loading && (!!this.pending || (this.editable && !this.blocked && this.lines.length > 0 && this.lines.some(row => Number(row.confirm_qty || 0) > 0) && this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && (!(this.hasManualAdjustment || this.hasExistingNoteChanges) || !!this.adjustmentReason.trim())))
+      return this.canConfirm && !this.loading && !this.submitIssue && (!!this.pending || this.editable)
     },
     hasManualAdjustment () {
       return this.lines.some(row => this.lineAdjusted(row))
@@ -494,8 +537,9 @@ export default {
       const f = this.funding
       if (f.platform_payment) return '平台已付，满足发货款项要求'
       if (f.platform_payment_required) return f.platform_payment_eligible ? '待录单人核对平台付款' : '待补齐平台订单信息'
-      if (f.shipment_funds_satisfied) return '已结清满足发货'
-      if (f.outstanding_amount === undefined) return '尾款未结清'
+      if (f.full_payment_settled ?? (f.payment_status === 'paid')) return '款项已结清'
+      if (f.shipment_funds_satisfied) return f.outstanding_amount == null ? '允许账期发货，待回款' : `允许账期发货，尚欠回款 ${this.money(f.outstanding_amount)}`
+      if (f.credit_shipment_enabled || f.outstanding_amount === undefined) return f.shipment_block_message || '未达到发货条件'
       // 未收金额包含尚未到账的定金时拆开显示，避免把全部未收款当成尾款。
       if (Number(f.deposit_outstanding_amount || 0) > 0 && f.balance_outstanding_amount !== undefined) {
         return `未收 ${this.money(f.outstanding_amount)}（定金 ${this.money(f.deposit_outstanding_amount)} + 尾款 ${this.money(f.balance_outstanding_amount)}）`
@@ -515,7 +559,8 @@ export default {
   },
   created () { this.load() },
   activated () {
-    if (this.loading || this.submitting || this.pending) return
+    if (this.loading || this.submitting) return
+    if (this.pending || this.refreshRequired) return this.load()
     // 另一位生产人员可能已办结。回切时更新预览，但不能重置尚未提交的分配或工序备注。
     if (this.editable && (this.adjustmentReason || this.lines.some((row, index) => {
       const original = this.preview.lines[index]
@@ -544,23 +589,32 @@ export default {
       const drafts = Object.fromEntries(this.lines.filter(row => row.bom_draft).map(row => [row.sales_order_line_id, row.bom_draft]))
       if (Number(this.order?.id) !== Number(orderId)) {
         this.order = null; this.lines = []; this.preview = {}; this.pending = null; this.storageKey = ''; this.bomDraftKey = ''
+        this.refreshRequired = false
       }
       this.loading = true
       try {
-        const { data } = await getProductionPreview(orderId)
-        if (sequence !== this.loadSequence) return
-        this.preview = data || {}; this.order = data.order || null
         let actor = 0
-        try { actor = JSON.parse(localStorage.getItem('erp_user') || '{}').legacy_id || 0 } catch (_) { /* Unavailable local profile. */ }
+        try {
+          const user = JSON.parse(localStorage.getItem('erp_user') || '{}')
+          actor = user.legacy_id || user.id || 0
+        } catch { /* Unavailable local profile. */ }
         const storageKey = `erp_pending_sales_production_${actor}_${orderId}`
         const draftKey = `erp_sales_production_bom_draft_${actor}_${orderId}`
+        const previous = readPending(storageKey)
+        const { data } = await getProductionPreview(orderId, previous?.client_command_id)
+        if (sequence !== this.loadSequence) return
+        this.preview = data || {}; this.order = data.order || null
+        const accepted = previous?.client_command_id && previous.client_command_id === data.confirmed_command_id
+        if (accepted || (this.confirmed && this.canConfirm)) clearCommand(storageKey, previous, draftKey)
+        const resetEdits = accepted || this.confirmed || this.refreshRequired
+        this.refreshRequired = false
         let storedDrafts = {}
-        try { storedDrafts = JSON.parse(localStorage.getItem(draftKey) || '{}') || {} } catch (_) { /* Unavailable draft storage. */ }
-        const availableDrafts = this.bomDraftKey === draftKey ? { ...storedDrafts, ...drafts } : storedDrafts
+        try { storedDrafts = JSON.parse(localStorage.getItem(draftKey) || '{}') || {} } catch { /* Unavailable draft storage. */ }
+        const availableDrafts = resetEdits ? {} : this.bomDraftKey === draftKey ? { ...storedDrafts, ...drafts } : storedDrafts
         this.storageKey = storageKey
         this.bomDraftKey = draftKey
-        // 角色移交后，旧销售账号的待核实请求和本地 BOM 草稿不能覆盖只读预览。
-        try { this.pending = this.canConfirm ? JSON.parse(localStorage.getItem(storageKey) || 'null') : null } catch (_) { this.pending = null }
+        // 共享只读或代班结束后，不用本地待重试请求、BOM 和备注草稿覆盖服务器预览。
+        this.pending = this.canConfirm && !this.confirmed && !accepted ? readPending(storageKey) : null
         // 原请求可能已经成功，只在相同订单版本上还原待核实数量，防止覆盖后续批次。
         const pendingLines = Number(this.pending?.expected_version) === Number(this.order?.business_version)
           ? Object.fromEntries((this.pending?.lines || []).map(row => [row.sales_order_line_id, row]))
@@ -583,9 +637,9 @@ export default {
           ...pendingLines[row.sales_order_line_id],
           custom_fulfillment_choice: Number((pendingLines[row.sales_order_line_id] || row).production_qty || 0) > 0 ? 'production' : 'purchase',
           bom_draft: !this.canConfirm || row.plan_locked ? null : this.restoreBomDraft(availableDrafts[row.sales_order_line_id]),
-          ...this.operationNotesDraft(row, pendingLines[row.sales_order_line_id], noteDrafts[row.sales_order_line_id])
+          ...this.operationNotesDraft(row, pendingLines[row.sales_order_line_id], this.canConfirm && !resetEdits ? noteDrafts[row.sales_order_line_id] : null)
         }))
-        this.adjustmentReason = this.pending?.adjustment_reason || noteReason
+        this.adjustmentReason = this.canConfirm && !resetEdits ? (this.pending?.adjustment_reason || noteReason) : ''
         if (notify) this.$message.success('已按当前真实可用库存重新计算备货方案')
       } catch (error) {
         if (sequence !== this.loadSequence) return
@@ -638,6 +692,17 @@ export default {
     },
     bomEditable (row) {
       return !!this.editable && !this.loading && !this.submitting && !row.plan_locked
+    },
+    currentBomCount (row) {
+      const draft = this.bomConflict(row) ? null : row.bom_draft
+      return (row.bom_detail?.items.length || 0) - (draft?.removals.length || 0) + (draft?.additions.length || 0)
+    },
+    needsMaterials (row) {
+      return this.editable && !row.plan_locked && this.isPhysical(row) && row.production_qty > 0 && !this.currentBomCount(row)
+    },
+    addFirstMaterial (row) {
+      this.openCurrentBom(row)
+      this.openBomAddCandidate(row)
     },
     openCurrentBom (row) {
       const [panel] = this.$refs['currentBom-' + row.sales_order_line_id] || []
@@ -729,7 +794,7 @@ export default {
       try {
         if (Object.keys(drafts).length) localStorage.setItem(this.bomDraftKey, JSON.stringify(drafts))
         else localStorage.removeItem(this.bomDraftKey)
-      } catch (_) { /* Keep the in-page draft when browser storage is unavailable. */ }
+      } catch { /* Keep the in-page draft when browser storage is unavailable. */ }
     },
     closeBomPicker () {
       this.bomTarget = null
@@ -765,9 +830,10 @@ export default {
       if (mode === 'add') {
         const additions = row.bom_draft?.additions || []
         if (additions.length >= 100) return this.$message.warning('每行本单 BOM 最多新增 100 项物料')
-        const existing = additions.find(a => sameAddition(a, item.id, null))
+        if (retainedBomIds(row).has(Number(item.id))) return this.$message.warning(`「${item.item_name}」已在本单 BOM 中，请勿重复添加`)
+        const existing = additions.find(a => Number(a.item.id) === Number(item.id))
         const key = existing?.key || `${Date.now()}-${Math.random().toString(36).slice(2)}`
-        if (existing) this.$message.warning('该物料已按路线默认工序添加，请修改已有用量或先指定工序')
+        if (existing) this.$message.warning('该物料已在本单中，请直接调整已有用量')
         else this.saveBomChange(row, { additions: [...additions, { key, item, qty: 1, operation_id: null, operation_name: '' }] })
         // 清单较长时，直接定位到表尾新增项或重复项，避免用户找不到刚选的物料。
         this.$nextTick(() => this.$refs['currentBom-' + row.sales_order_line_id]?.[0]?.focusAddition(key))
@@ -810,6 +876,10 @@ export default {
     setBomPosition (row, positionKey, { replacement, remove } = {}) {
       if (!this.bomEditable(row) || this.bomConflict(row)) return
       const previous = row.bom_draft
+      const materialId = replacement?.id || row.bom_detail.items.find(item => item.position_key === positionKey)?.component_item_id
+      if (!remove && previous?.additions.some(a => Number(a.item.id) === Number(materialId))) {
+        return this.$message.warning('该物料已在本单新增项中，请先移除重复的新增项')
+      }
       // 每个位置只保留一种调整。替换转为移除后，撤销移除恢复标准物料。
       const replacements = { ...previous?.replacements }
       const removals = (previous?.removals || []).filter(key => key !== positionKey)
@@ -882,24 +952,19 @@ export default {
       const prefix = currency === 'CNY' ? '¥' : currency + ' '
       return amount.startsWith('-') ? '-' + prefix + amount.slice(1) : prefix + amount
     },
-    validateAll (notify) {
-      const needsReason = this.hasManualAdjustment || this.hasExistingNoteChanges
-      const valid = this.lines.every(row => this.allocationValid(row) && !this.bomInputProblem(row)) && !this.blocked && (!needsReason || !!this.adjustmentReason.trim())
-      if (notify) this.$message[valid ? 'success' : 'warning'](valid ? '检查通过，可以提交确认' : (needsReason && !this.adjustmentReason.trim() ? '调整数量或修改既有工序备注后必须填写原因' : '存在分配数量不一致或库存不足的订单行'))
-      return valid
-    },
     async submit () {
-      if (this.submitting || this.loading || !this.$can('sales_order.production_confirm') || !this.order?.id
+      if (this.submitting || this.loading || !this.canConfirm || !this.order?.id
         || Number(this.confirmationOrderId) !== Number(this.order.id)) return
       const orderId = this.order.id
       const storageKey = this.storageKey
       const draftKey = this.bomDraftKey
       const contextSequence = this.loadSequence
+      let payload = this.pending
+      let posted = false
       this.submitting = true
       try {
-        let payload = this.pending
         if (!payload) {
-          if (!this.canSubmit || !this.validateAll(false)) return this.$message.warning('请先完成全部订单行的备货数量配置和资料检查')
+          if (!this.canSubmit) return this.$message.warning(this.submitIssue || '当前订单无法提交，请重新核对')
           payload = buildSalesProductionConfirmation(this.order, this.lines, this.adjustmentReason,
             `sales-production-${orderId}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`)
           payload.lines.forEach(line => {
@@ -910,22 +975,34 @@ export default {
             line.operation_note_reason = this.adjustmentReason.trim() || null
           })
           const actions = []
+          const emptyLines = this.lines.filter(row => this.needsMaterials(row)).map(row => row.line_no)
+          const warning = emptyLines.length
+            ? `第 ${emptyLines.join('、')} 行没有 BOM 明细。如需先维护用料，请返回添加物料。继续将按现场后续配料建单，路线齐备时会直接下达。` : ''
           const bomNotice = payload.lines.some(hasBomAdjustments) ? '本单调整将生成订单专属临时 BOM，不影响标准 BOM。' : ''
           if (this.summary.production) actions.push(`按订单生成 ${this.summary.production} 张生产工单`)
           if (this.summary.production || this.summary.inventory || this.summary.purchase) actions.push('通知发货端按订单备货')
           await this.$confirm(
-            actions.length ? `提交后将${actions.join('，并')}。${bomNotice}确认提交？` : '确认保存当前销售订单的备货分配方案？',
-            '提交生产备货确认',
-            { type: 'warning', confirmButtonText: '确认提交', cancelButtonText: '取消' }
+            actions.length ? `${warning}提交后将${actions.join('，并')}。${bomNotice}确认提交？` : '确认保存当前销售订单的备货分配方案？',
+            warning ? '确认按后续配料建单' : '提交生产备货确认',
+            { type: 'warning', confirmButtonText: warning ? '按后续配料建单' : '确认提交', cancelButtonText: warning ? '返回核对用料' : '取消' }
           )
-          if (contextSequence !== this.loadSequence || Number(this.confirmationOrderId) !== Number(orderId)) return
+          if (!this.isPageRouteActive || contextSequence !== this.loadSequence || Number(this.confirmationOrderId) !== Number(orderId)) return
+          if (readPending(storageKey)) {
+            await this.load()
+            return
+          }
+          // 请求在途时仅持久化用于恢复的副本，不能把正常提交展示为“上次结果待核实”。
           localStorage.setItem(storageKey, JSON.stringify(payload))
-          this.pending = payload
         }
+        posted = true
         const { data } = await confirmProduction(orderId, payload)
-        localStorage.removeItem(storageKey)
-        localStorage.removeItem(draftKey)
-        if (Number(this.confirmationOrderId) === Number(orderId)) {
+        posted = false
+        clearCommand(storageKey, payload, draftKey)
+        window.dispatchEvent(new Event('erp:production-confirmed'))
+        if (contextSequence === this.loadSequence && Number(this.confirmationOrderId) === Number(orderId)) {
+          this.pending = null
+          this.refreshRequired = true
+          this.adjustmentReason = ''
           this.lines.forEach(row => { row.bom_draft = null })
           const shipmentNo = data.data?.confirmation_command_result?.shipment_no
           this.$message.success(shipmentNo ? '订单已下达，待发单 ' + shipmentNo : '订单生产确认已成功提交')
@@ -934,15 +1011,21 @@ export default {
       } catch (error) {
         if (error === 'cancel' || error === 'close') return
         const status = Number(error.response?.status || 0)
-        if (status >= 400 && status < 500 && !['command_processing', 'command_recovery_required', 'recovery_required'].includes(error.errorCode)) {
-          localStorage.removeItem(storageKey)
-          if (Number(this.confirmationOrderId) === Number(orderId)) {
-            this.pending = null
-            if ([403, 404, 409].includes(status)) await this.load()
+        const rejected = [400, 403, 404, 409, 422].includes(status) && !['command_processing', 'command_recovery_required', 'recovery_required'].includes(error.errorCode)
+        if (posted && rejected) clearCommand(storageKey, payload)
+        if (contextSequence !== this.loadSequence || Number(this.confirmationOrderId) !== Number(orderId)) return
+        if (posted) {
+          this.pending = rejected ? null : payload
+          // 网关超时也可能已经落账。先只读核对命令，未确认前只允许使用原命令号重试。
+          if (!rejected || [403, 404, 409].includes(status)) await this.load()
+          if (!rejected && this.preview.confirmed_command_id === payload.client_command_id) {
+            window.dispatchEvent(new Event('erp:production-confirmed'))
+            return this.$message.success('已核实本次生产确认成功')
           }
         }
         if (Number(this.confirmationOrderId) === Number(orderId)) {
-          this.$message.error(error.userMessage || error.message || '订单生产确认提交失败，请重试原确认')
+          if (posted && !rejected && this.confirmed) return this.$message.info('订单已完成生产确认，请查看最新备货结果')
+          this.$message.error(error.userMessage || error.message || (this.pending ? '未收到确认结果，请重试原确认' : '订单生产确认未提交'))
         }
       } finally {
         this.submitting = false
@@ -1088,8 +1171,42 @@ export default {
   display: flex;
   flex-wrap: wrap;
   min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 10px;
+}
+.submit-issue, .material-warning {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 6px 10px;
+  color: #92400e;
+  background: #fffbeb;
+  font-size: 13px;
+  line-height: 1.6;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.submit-issue {
+  flex: 1 1 210px;
+}
+.material-warning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-top: 6px;
+}
+.material-warning .el-button, .sales-file {
+  color: #008b4b;
+}
+.sales-file {
+  display: block;
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: transparent;
+  border: 0;
+  padding: 3px 0;
+  cursor: pointer;
 }
 .btn-refresh {
   border-color: #cbd5e1 !important;
@@ -1530,8 +1647,14 @@ export default {
 }
 
 @media (min-width: 1181px) and (max-width: 1600px) {
-  .qty-grid-four {
+  .line-box {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .line-qty-col {
+    grid-column: 1 / -1;
+  }
+  .qty-grid-four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 @media (max-width: 1180px) {

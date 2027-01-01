@@ -205,6 +205,7 @@ final class WarehouseActionService
             'material_return.cancel' => ['expected_version' => 'required|integer|min:1'],
             'material_return.dispose' => ['expected_version' => 'required|integer|min:1', 'lines' => 'required|array|min:1|max:200', 'lines.*.line_id' => 'required|integer|min:1|distinct',
                 'lines.*.action' => 'required|in:release,rework,scrap,supplier_return', 'lines.*.qty' => 'required|numeric|gt:0|max:1000000|decimal:0,4',
+                'lines.*.issue_category' => 'sometimes|required|string|max:60', 'lines.*.responsible_party' => 'sometimes|required|string|max:40',
                 'lines.*.start_sequence' => 'required_if:lines.*.action,rework|integer|min:1',
                 'remark' => 'nullable|string|max:500'],
             'stocktake.create' => InventoryStocktakeService::CREATE_RULES,

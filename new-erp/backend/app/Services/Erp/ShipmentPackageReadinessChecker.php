@@ -3,8 +3,11 @@
 namespace App\Services\Erp;
 
 use App\Models\Erp\SalesShipment;
+use App\Models\Erp\SalesShipmentPackage;
+use App\Models\Erp\ShipmentPackingContent;
 use App\Models\Erp\ShipmentPackingOperation;
 use App\Models\Erp\ShipmentSerialResult;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -12,57 +15,110 @@ use Illuminate\Validation\ValidationException;
 final class ShipmentPackageReadinessChecker
 {
     private const MISSING_SHIPMENT_ROUTE = ShipmentPackingPolicy::MISSING_SHIPMENT_ROUTE;
+    private const UNFINISHED = '所选包裹的前置发货作业尚未完成，混装配件也须一并完成。';
 
     public function __construct(private readonly ShipmentPackingPolicy $policy) {}
 
     public function assertReady(SalesShipment $shipment, ?array $packageIds = null): void
     {
-        $contents = $shipment->packingContents()->current()->when($packageIds !== null, fn ($q) => $q->whereIn('package_id', $packageIds))->get();
+        $contents = $shipment->packingContents()->current()->when($packageIds !== null, fn ($q) => $q->whereIn('package_id', $packageIds))
+            ->with('shipmentLine')->get();
+        if ($contents->isEmpty() || ($packageIds !== null && array_diff($packageIds, $contents->pluck('package_id')->all()))) {
+            $this->fail('请先配置真实包裹及产品明细。');
+        }
         $this->assertProductionReady($shipment, $contents->pluck('shipment_line_id')->all());
+        $operations = $shipment->packingOperations()->whereIn('package_id', $contents->pluck('package_id')->unique())
+            ->where('status', '!=', 'CANCELLED')->get()->groupBy('package_id');
+        $results = $this->serialResults($operations->collapse()->pluck('id'));
         foreach ($contents as $content) {
-            $line = $shipment->lines()->findOrFail($content->shipment_line_id);
+            $line = $content->shipmentLine;
+            if (! $line || (int) $line->shipment_id !== (int) $shipment->id) $this->fail('包裹产品必须属于当前发货单。');
             if ($line->line_status !== 'prepared' && ! ($line->line_status === 'outbound_posted' && $this->policy->legacyPosted($shipment))) $this->fail('所选设备尚未在待发区就绪。');
             $route = $content->routing_snapshot ?? $line->packing_routing_snapshot;
             if ($route === null && $line->packing_source_snapshot === null) $route = app(ShipmentSourceResolver::class)->contextForShipmentLine($line)['routing_snapshot'] ?? null;
             if (! $this->policy->isDirectDispatchableAccessory($line) && $this->policy->shipmentNodes($route)->isEmpty()) $this->fail(self::MISSING_SHIPMENT_ROUTE);
-            // 2026-12-01 重设计：三类路线（车间试水→打包→发货、大件打包→发货、小件仅发货）均合法；
-            // 发运解绑末道 loading 作业（确认发运时自动完成并记参与人），此处只校验发运前的前置作业（试水、打包）已全部完成。
-            $preDispatchNodes = $this->policy->shipmentNodes($route)->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'loading');
-            if ($preDispatchNodes->isEmpty()) continue;
-            $operations = ShipmentPackingOperation::query()->where('package_id', $content->package_id)
-                ->where('status', '!=', 'CANCELLED')
-                ->where('shipment_operation_type_snapshot', '!=', 'loading')
-                ->whereJsonContains('packing_content_ids', (int) $content->id)->get();
-            if ($operations->isEmpty()) $this->fail('包裹缺少对应产品的前置发货作业（试水/打包）。');
-            if (! $this->coversPreDispatchNodes($preDispatchNodes, $operations, $route, $content->packaging_scheme_id))
-                $this->fail('包裹尚未生成完整的前置发货作业，请先完成现场打包。');
-            foreach ($operations as $operation) {
-                $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
-                if (count($serialIds) === 1 && ShipmentSerialResult::query()->where('operation_id', $operation->id)->where('shipment_line_id', $line->id)->exists()) {
-                    if (! ShipmentSerialResult::query()->where('operation_id', $operation->id)->where('shipment_line_id', $line->id)
-                        ->where('round', $line->quality_round)->where('status', 'completed')->exists()) $this->fail('所选设备的本轮前置发货作业尚未全部合格完成。');
-                }
-                if ($operation->status !== 'COMPLETED') $this->fail('所选包裹的前置发货作业尚未完成，混装配件也须一并完成。');
-            }
+            $blocker = $this->preDispatchBlocker($content, $route, $operations->get($content->package_id, collect()), $results);
+            if ($blocker) $this->fail($blocker);
         }
-        if ($contents->isEmpty()) $this->fail('请先配置真实包裹及产品明细。');
+        if ($operations->contains($this->hasUnfinishedOperations(...))) $this->fail(self::UNFINISHED);
     }
 
-    private function coversPreDispatchNodes(iterable $nodes, \Illuminate\Support\Collection $operations, array $route, ?int $schemeId): bool
+    /** 包裹可能只建了首个包装节点以前的作业，不能靠“已生成作业全部完成”提前标记完成。 */
+    public function preDispatchOperationsComplete(SalesShipmentPackage $package): bool
     {
+        $operations = $package->packingOperations()->where('status', '!=', 'CANCELLED')->get();
+        if ($operations->isEmpty() || $this->hasUnfinishedOperations($operations)) return false;
+        $contents = $package->packingContents()->current()->with('shipmentLine')->get();
+        $results = $this->serialResults($operations->pluck('id'));
+        return $contents->isNotEmpty() && $contents->every(fn ($content) => ! $this->preDispatchBlocker(
+            $content, $content->routing_snapshot ?? $content->shipmentLine->packing_routing_snapshot, $operations, $results));
+    }
+
+    /** 即使旧记录没有正确关联到当前明细，包内其他未取消的链也必须完成。 */
+    private function hasUnfinishedOperations(Collection $operations): bool
+    {
+        return $operations->contains(fn ($op) => ! ShipmentOperationCapabilities::isDispatchStep($op) && $op->status !== 'COMPLETED');
+    }
+
+    private function serialResults(Collection $ids): Collection
+    {
+        return ShipmentSerialResult::query()->whereIn('operation_id', $ids)->get()
+            ->groupBy(fn ($row) => $row->operation_id.':'.$row->shipment_line_id);
+    }
+
+    /** 正式发运、批量列表及状态推进使用同一条覆盖规则，发运能力节点由确认发运或提货命令收口。 */
+    private function preDispatchBlocker(ShipmentPackingContent $content, ?array $route, Collection $operations, Collection $results): ?string
+    {
+        $line = $content->shipmentLine;
+        $route ??= [];
+        $nodes = $this->policy->shipmentNodes($route)->reject(fn ($node) => ShipmentOperationCapabilities::isDispatchStep($node));
+        if (! empty($route['mixed_accessory']) && isset($route['shared_operations'])) {
+            // 主件已选过方案，不能用配件本身的空方案过滤其共享节点。
+            $nodes = collect($route['shared_operations'])->reject(fn ($node) => ShipmentOperationCapabilities::isDispatchStep($node));
+        }
+        $ops = $operations->filter(fn ($op) => ! ShipmentOperationCapabilities::isDispatchStep($op)
+            && in_array((int) $content->id, $op->packing_content_ids ?? [], true));
+        if ($nodes->isNotEmpty() && $ops->isEmpty()) return '包裹缺少对应产品的前置发货作业。';
+        if (! $this->coversPreDispatchNodes($nodes, $ops, $route, $content->packaging_scheme_id)) {
+            return '包裹尚未生成完整的前置发货作业，请先核对现场作业。';
+        }
+        foreach ($ops as $op) {
+            $rows = $results->get($op->id.':'.$line->id, collect());
+            if (count($line->serial_snapshot['inventory_serial_ids'] ?? []) === 1 && $rows->isNotEmpty()
+                && ! $rows->contains(fn ($row) => (int) $row->round === (int) $line->quality_round && $row->status === 'completed')) {
+                return '所选设备的本轮前置发货作业尚未全部合格完成。';
+            }
+            if ($op->status !== 'COMPLETED') return self::UNFINISHED;
+        }
+        return null;
+    }
+
+    private function coversPreDispatchNodes(Collection $nodes, Collection $operations, array $route, ?int $schemeId): bool
+    {
+        // 预包尚未选择方案时，仍需检查包装节点。错误的方案 ID 也不能让所有包装节点都被过滤。
+        if ($schemeId && empty($route['direct_accessory'])) {
+            $selected = $nodes->filter(fn ($node) => ShipmentPackingPolicy::matchesScheme($node, $schemeId));
+            if ($nodes->contains(ShipmentPackingPolicy::isPackagingNode(...)) && ! $selected->contains(ShipmentPackingPolicy::isPackagingNode(...))) {
+                return false;
+            }
+            $nodes = $selected;
+        }
+        $remaining = $operations->values();
         foreach ($nodes as $node) {
-            $type = $node['shipment_operation_type'] ?? 'packing';
-            if ($type === 'packing' && ! empty($node['packaging_scheme_id']) && $schemeId
-                && (int) $node['packaging_scheme_id'] !== $schemeId) continue;
-            // 合箱的兜底件共用主件的打包作业，仍须检查该作业确实覆盖当前明细。
-            if (! empty($route['direct_accessory']) && empty($node['routing_operation_id'])) {
-                if (! $operations->contains(fn ($op) => $op->shipment_operation_type_snapshot === $type)) return false;
-            } elseif (! $operations->contains('routing_operation_id', $node['routing_operation_id'] ?? null)) return false;
+            // 每项作业只匹配一次。新合箱快照可精确对应主件节点，旧兜底快照缺节点 ID 时按能力兼容。
+            $match = $remaining->search(function (ShipmentPackingOperation $op) use ($node, $route): bool {
+                if (ShipmentOperationCapabilities::requiresPackaging($node) !== ShipmentOperationCapabilities::requiresPackaging($op)) return false;
+                if (! empty($node['routing_operation_id'])) return (int) $node['routing_operation_id'] === (int) $op->routing_operation_id;
+                if (! empty($route['direct_accessory']) && ! empty($route['mixed_accessory'])) return true;
+                return ! $op->routing_operation_id && (int) $op->sequence === (int) $node['sequence'];
+            });
+            if ($match === false) return false;
+            $remaining->forget($match);
         }
         return true;
     }
 
-    public function packageReadiness(\Illuminate\Support\Collection $shipments, ?array $sourceContexts = null): array
+    public function packageReadiness(Collection $shipments, ?array $sourceContexts = null): array
     {
         $shipments = new \Illuminate\Database\Eloquent\Collection($shipments->all());
         $shipments->load(['packages', 'packingContents' => fn ($q) => $q->current()->with('shipmentLine.orderLine'),
@@ -71,12 +127,13 @@ final class ShipmentPackageReadinessChecker
         $sourceContexts ??= app(ShipmentSourceResolver::class)->contextsForShipmentLines($lines);
         $legacyIds = DB::table('erp_inventory_transactions')->whereIn('source_id', $shipments->pluck('id'))->where('source_type', 'sales_shipment')
             ->where('transaction_type', 'sales_shipment_outbound')->where('posting_status', 'posted')->pluck('source_id')->flip();
-        $results = ShipmentSerialResult::query()->whereIn('operation_id', $shipments->flatMap(fn ($shipment) => $shipment->packingOperations->pluck('id')))
-            ->get()->groupBy(fn ($row) => $row->operation_id.':'.$row->shipment_line_id);
+        $results = $this->serialResults($shipments->flatMap(fn ($shipment) => $shipment->packingOperations->pluck('id')));
         $readiness = [];
         foreach ($shipments as $shipment) {
+            $operations = $shipment->packingOperations->groupBy('package_id');
             foreach ($shipment->packages as $package) {
                 $contents = $shipment->packingContents->where('package_id', $package->id);
+                $packageOperations = $operations->get($package->id, collect());
                 $legacy = $legacyIds->has($shipment->id);
                 $blockers = [];
                 if (! $legacy) {
@@ -94,26 +151,11 @@ final class ShipmentPackageReadinessChecker
                     if ($route === null && $line->packing_source_snapshot === null) $route = $sourceContexts[$line->id]['routing_snapshot'] ?? null;
                     $nodes = $this->policy->shipmentNodes($route);
                     if (empty($sourceContexts[$line->id]['direct_accessory']) && $nodes->isEmpty()) { $blockers = [self::MISSING_SHIPMENT_ROUTE]; break; }
-                    $nodes = $nodes->filter(fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'loading');
-                    if ($nodes->isEmpty()) continue;
-                    $ops = $shipment->packingOperations->where('package_id', $package->id)->filter(fn ($op) => $op->status !== 'CANCELLED'
-                        && $op->shipment_operation_type_snapshot !== null && $op->shipment_operation_type_snapshot !== 'loading'
-                        && in_array((int) $content->id, $op->packing_content_ids ?? [], true));
-                    if ($ops->isEmpty()) { $blockers = ['包裹缺少对应产品的前置发货作业（试水/打包）。']; break; }
-                    if (! $this->coversPreDispatchNodes($nodes, $ops, $route, $content->packaging_scheme_id)) {
-                        $blockers = ['包裹尚未生成完整的前置发货作业，请先完成现场打包。']; break;
-                    }
-                    foreach ($ops as $op) {
-                        $rows = $results->get($op->id.':'.$line->id, collect());
-                        if (count($line->serial_snapshot['inventory_serial_ids'] ?? []) === 1 && $rows->isNotEmpty()
-                            && ! $rows->contains(fn ($row) => (int) $row->round === (int) $line->quality_round && $row->status === 'completed')) {
-                            $blockers = ['所选设备的本轮前置发货作业尚未全部合格完成。']; break;
-                        }
-                        if ($op->status !== 'COMPLETED') { $blockers = ['所选包裹的前置发货作业尚未完成，混装配件也须一并完成。']; break; }
-                    }
-                    if ($blockers !== []) break;
+                    $blocker = $this->preDispatchBlocker($content, $route, $packageOperations, $results);
+                    if ($blocker) { $blockers = [$blocker]; break; }
                 }
                 if ($blockers === [] && $contents->isEmpty()) $blockers = ['请先配置真实包裹及产品明细。'];
+                if ($blockers === [] && $this->hasUnfinishedOperations($packageOperations)) $blockers = [self::UNFINISHED];
                 $readiness[(int) $package->id] = $blockers;
             }
         }

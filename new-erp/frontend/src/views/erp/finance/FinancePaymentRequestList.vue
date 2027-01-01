@@ -27,7 +27,10 @@
       <button v-for="card in cards" :key="card.key" type="button" class="kpi" :class="[card.tone, { active: card.key !== 'paid' && view === card.view }]"
         :aria-pressed="card.key !== 'paid' && view === card.view" @click="switchView(card.view)">
         <span class="kpi-label">{{ card.label }}<b>{{ count(card.key) }} 笔</b></span>
-        <strong>{{ money(summary[card.key + '_amount']) }}</strong>
+        <strong v-for="group in amounts(card.key)" :key="group.currency">
+          {{ money(group[card.key + '_amount'], group.currency) }}
+        </strong>
+        <strong v-if="!count(card.key)">{{ money(0, meta.base_currency) }}</strong>
         <small>{{ card.hint }}</small>
       </button>
     </section>
@@ -45,11 +48,11 @@
         </el-select>
         <el-select v-model="filters.payment_entity" clearable filterable allow-create default-first-option
           placeholder="全部公司主体" @change="search">
-          <el-option v-for="item in meta.payment_entities" :key="item" :value="item" :label="item" />
+          <el-option v-for="item in entityFilters" :key="item" :value="item" :label="item" />
         </el-select>
         <el-select v-model="filters.expense_category" clearable filterable allow-create default-first-option
           placeholder="全部费用类别" @change="search">
-          <el-option v-for="item in meta.expense_categories" :key="item" :value="item" :label="item" />
+          <el-option v-for="item in categoryFilters" :key="item" :value="item" :label="item" />
         </el-select>
         <el-input v-model="filters.keyword" clearable maxlength="120" placeholder="搜单号 / 事项 / 申请人 / 关联业务 / 手机号"
           @clear="search" @input="scheduleSearch" />
@@ -80,7 +83,7 @@
 
     <template v-if="row">
       <payment-request-detail-dialog v-if="panel === 'detail'" :key="'detail' + row.id" v-bind="context"
-        @close="close" @action="act" />
+        @close="closeDetail" @action="act" />
       <payment-request-pay-dialog v-if="panel === 'pay'" :key="'pay' + row.id" v-bind="context"
         @close="close" @action="act" @saved="saved" @conflict="conflict" @navigate="navigate" />
       <payment-request-invoice-dialog v-if="action === 'invoice'" v-bind="context"
@@ -106,6 +109,8 @@ import PaymentRequestInvoiceDialog from './paymentRequest/PaymentRequestInvoiceD
 import PaymentRequestActionDialogs from './paymentRequest/PaymentRequestActionDialogs.vue'
 
 const blankFilters = () => ({ channel: '', payment_entity: '', expense_category: '', keyword: '', mine_only: false })
+// 历史单据和钉钉原文可能已不在可选范围内，仅筛选区补入当前页可见值，避免重新开放给新申请。
+const filterOptions = (options = [], rows, field) => [...new Set([...options, ...rows.map(row => row[field]).filter(Boolean)])]
 
 export default {
   name: 'FinancePaymentRequestList',
@@ -116,7 +121,7 @@ export default {
   },
   data: () => ({
     tabs: {
-      all: '全部申请', pending_pay: '待付款', need_fix: '待更新码/链', dingtalk: '钉钉同步',
+      all: '全部申请', pending_approval: '待审批', pending_pay: '待付款', need_fix: '待更新码/链', dingtalk: '钉钉同步',
       invoice: '已付待追票', refund: '退款记录', rejected: '已驳回', withdrawn: '已撤回'
     },
     cards: [
@@ -126,15 +131,25 @@ export default {
       { key: 'invoice', view: 'invoice', label: '已付待追票', tone: 'amber', hint: '提醒会计跟进专/普票' },
       { key: 'need_fix', view: 'need_fix', label: '码/链失效待补', tone: 'red', hint: '原地换码，无需重填' }
     ],
-    view: 'all', filters: blankFilters(), rows: [], meta: {}, summary: {}, total: 0, page: 1, size: 10,
+    view: 'all', filters: blankFilters(), rows: [], meta: {}, summary: {}, byCurrency: [], total: 0, page: 1, size: 10,
     active: false, loading: false, reading: false, failure: '', syncReady: false, legacyId: null,
     panel: '', row: null, action: '', autoNext: false, metaSeq: 0, listSeq: 0, detailSeq: 0
   }),
   computed: {
     permissions() { return this.meta.permissions || {} },
+    canRead() { return this.permissions.view || this.permissions.approval_view },
+    entityFilters() { return filterOptions(this.meta.payment_entities, this.rows, 'payment_entity') },
+    categoryFilters() { return filterOptions(this.meta.expense_categories, this.rows, 'expense_category') },
     canViewAll() { return this.permissions.pay || this.permissions.invoice || this.permissions.refund },
     context() {
       return { row: this.row, meta: this.meta, actions: availableActions(this.row, this.permissions, this.legacyId) }
+    }
+  },
+  watch: {
+    '$route.query.request_id'(id) {
+      if (!this.active || this.$route.path !== '/finance/payment-requests') return
+      if (id) this.openLinkedRequest()
+      else if (this.panel === 'detail' || this.reading) this.close()
     }
   },
   mounted() { this.activate() },
@@ -143,12 +158,26 @@ export default {
   beforeDestroy() { this.leave() },
   methods: {
     money,
+    amounts(key) { return this.byCurrency.filter(group => Number(group[key + '_count']) > 0) },
     count(key) { return Number(this.summary[key === 'all' ? 'total' : key + '_count'] || 0) },
-    activate() {
+    async activate() {
       if (this.active) return
       this.active = true
       this.legacyId = JSON.parse(localStorage.getItem('erp_user') || '{}')?.legacy_id
-      this.refresh()
+      if (await this.refresh()) this.openLinkedRequest()
+    },
+    openLinkedRequest() {
+      // 标签缓存期间也会收到路由变化。只在本页权限已就绪时按最新单号读取，避免跨标签串单。
+      if (!this.active || !this.canRead || this.$route.path !== '/finance/payment-requests') return
+      const id = this.$route.query.request_id
+      if (typeof id === 'string' && /^[1-9]\d*$/.test(id)) this.open('detail', id)
+    },
+    closeDetail() {
+      this.close()
+      if (this.$route.path !== '/finance/payment-requests' || !this.$route.query.request_id) return
+      const query = { ...this.$route.query }
+      delete query.request_id
+      this.$router.replace({ path: this.$route.path, query })
     },
     leave() {
       // 标签停用后保留筛选和页码，销毁挂到 body 的弹窗、凭证和付款明细，过期请求不得重新打开弹窗。
@@ -160,6 +189,7 @@ export default {
       this.rows = []
       this.total = 0
       this.summary = {}
+      this.byCurrency = []
       this.meta = {}
       this.syncReady = false
     },
@@ -192,10 +222,12 @@ export default {
     async refresh() {
       this.listSeq++
       this.loading = true
-      if (await this.loadMeta()) this.load()
+      if (!await this.loadMeta()) return false
+      this.load()
+      return true
     },
     async load() {
-      if (!this.active || !this.permissions.view) return
+      if (!this.active || !this.canRead) return
       clearTimeout(this.timer)
       const seq = ++this.listSeq
       this.loading = true
@@ -208,6 +240,7 @@ export default {
         const { data } = await listPaymentRequests(params)
         if (seq !== this.listSeq) return
         this.summary = data.summary
+        this.byCurrency = data.summary_by_currency || []
         this.total = data.total
         this.size = data.per_page || 10
         if (this.page > data.last_page && data.last_page) return this.goTo(data.last_page)
@@ -217,6 +250,7 @@ export default {
         this.failure = error.userMessage || '读取付款申请失败'
         this.rows = []
         this.summary = {}
+        this.byCurrency = []
         this.total = 0
         if (error.response?.status === 403) {
           this.close()

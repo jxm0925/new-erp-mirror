@@ -2,7 +2,7 @@
   <section class="auth-page">
     <div class="auth-shell">
       <div class="auth-visual">
-        <img :src="visual" alt="ERP系统登录视觉" />
+        <img :src="visual" :alt="$brand.system_name + '登录视觉'" />
       </div>
 
       <div class="auth-form-pane">
@@ -12,7 +12,7 @@
         </div>
 
         <el-form class="auth-form" autocomplete="off" @submit.native.prevent="submit">
-          <h1>欢迎登录ERP系统</h1>
+          <h1 :title="$brand.system_name">欢迎登录{{ $brand.system_name }}</h1>
           <p>请使用您的账号登录系统</p>
 
           <el-form-item label="用户名">
@@ -69,7 +69,7 @@
       </div>
     </div>
 
-    <footer>© {{ currentYear }} ERP系统 版权所有　|　版本：v1.0.0　|　今天是 {{ todayText }}</footer>
+    <footer>© {{ currentYear }} {{ $brand.company_name || $brand.system_name }} 版权所有 &nbsp;|&nbsp; 版本：v1.0.0 &nbsp;|&nbsp; 今天是 {{ todayText }}</footer>
   </section>
 </template>
 
@@ -117,7 +117,7 @@ export default {
             this.$refs.usernameInput?.focus()
           })
         }
-      } catch (e) {
+      } catch {
         // ignore storage error
       }
     },
@@ -126,7 +126,7 @@ export default {
         try {
           localStorage.removeItem(REMEMBER_KEY)
           localStorage.removeItem(REMEMBER_FLAG)
-        } catch (e) {
+        } catch {
           // ignore
         }
       }
@@ -146,7 +146,7 @@ export default {
             localStorage.removeItem(REMEMBER_KEY)
             localStorage.removeItem(REMEMBER_FLAG)
           }
-        } catch (e) {
+        } catch {
           // ignore storage error
         }
 
@@ -241,6 +241,9 @@ export default {
   margin-top: 0;
 }
 .auth-form h1 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin: 0 0 12px;
   text-align: center;
   font-size: 28px;
@@ -379,6 +382,9 @@ export default {
   line-height: 1.7;
 }
 footer {
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: #6f7b8b;
 }

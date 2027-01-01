@@ -13,8 +13,8 @@ class AdminAccountController extends Controller
 {
     public function show(Request $request, int $id, SystemAdministrationApplicationService $service)
     {
-        $this->context($request, ['system.admin.view', 'system.admin.edit']);
-        return response()->json($service->account($id));
+        [$actor] = $this->context($request, ['system.admin.view', 'system.admin.edit']);
+        return response()->json($service->account($id, $actor));
     }
 
     public function store(Request $request, SystemAdministrationApplicationService $service)

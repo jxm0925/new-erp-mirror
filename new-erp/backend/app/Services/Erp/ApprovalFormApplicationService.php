@@ -221,12 +221,12 @@ class ApprovalFormApplicationService
             $this->validateSubmission((array) $version->schema_snapshot, $data);
             $operator = (string) ($user->nickname ?: $user->username ?: '系统');
             $submission = ApprovalFormSubmission::create([
+                'submission_no' => app(DocumentNumberService::class)->next('approval_form_submission', 'AF'),
                 'form_template_id' => $form->id, 'form_version_id' => $version->id,
                 'subject' => $subject !== '' ? $subject : $form->form_name,
                 'submission_status' => 'submitted', 'form_data' => $data,
                 'submitted_by' => $user->legacy_id, 'submitted_by_name' => $operator, 'submitted_at' => now(),
             ]);
-            $submission->update(['submission_no' => 'AF'.now()->format('Ymd').str_pad((string) $submission->id, 6, '0', STR_PAD_LEFT)]);
 
             try {
                 $trigger = $this->triggers->dispatch('CUSTOM_FORM_SUBMISSION', $submission->id, 'submit_form', $user, [

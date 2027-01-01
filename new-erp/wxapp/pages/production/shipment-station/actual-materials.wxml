@@ -1,0 +1,121 @@
+<template name="packing-actual-card">
+  <view wx:if="{{report.enabled || report.records.length}}" class="mt-card pack-actual-card">
+    <view class="mt-card-title actual-heading">
+      <view class="actual-title">
+        <text>现场实耗材料</text>
+        <text wx:if="{{report.required_before_complete && !report.records.length}}" class="mt-tag amber">完工前须登记</text>
+        <text wx:else class="mt-tag red">已登记 {{report.records.length}} 条</text>
+      </view>
+      <button wx:if="{{report.can_record}}" class="actual-pill primary" disabled="{{busy || loading || pending}}" bindtap="openPackingActual">+ 登记材料</button>
+    </view>
+    <scroll-view wx:if="{{report.can_record && report.suggestions.length}}" class="actual-strip" scroll-x>
+      <text class="mt-muted">{{report.suggestion_source === 'reference' ? '工艺参考' : '常用材料'}}</text>
+      <text wx:for="{{report.suggestions}}" wx:key="id" class="actual-pill {{item.disabled ? 'muted' : ''}}" data-id="{{item.id}}" bindtap="openPackingActual">{{item.item_name}}{{item.specText ? ' · ' + item.specText : ''}}</text>
+    </scroll-view>
+    <view wx:if="{{!report.records.length && report.can_record}}" class="mt-muted station-section">点右上角“登记材料”，选择现场用到的材料并填写实际用量。</view>
+    <block wx:for="{{report.records}}" wx:key="id">
+      <view wx:if="{{!compact || expanded || index < 2}}" class="actual-row">
+        <view class="station-unit-main">
+          <view class="actual-name">{{item.item_name}}<text wx:if="{{item.specText}}" class="packing-muted"> · {{item.specText}}</text></view>
+          <view class="packing-muted">{{item.operator_name}} · {{item.timeText}}</view>
+          <view wx:if="{{!compact && item.areaText}}" class="packing-muted">{{item.areaText}}</view>
+          <view wx:if="{{!compact && item.remark}}" class="packing-muted">{{item.remark}}</view>
+        </view>
+        <view class="actual-amount">
+          <view>{{item.qtyText}} {{item.unit_name}}</view>
+          <button wx:if="{{item.can_revoke}}" class="actual-pill actual-revoke" disabled="{{busy || loading || pending}}" data-id="{{item.id}}" bindtap="revokePackingActual">撤销</button>
+        </view>
+      </view>
+    </block>
+    <view wx:if="{{compact && report.records.length > 2}}" class="actual-toggle" bindtap="togglePackingActualRecords">{{expanded ? '收起实耗明细 ▴' : '展开全部 ' + report.records.length + ' 条实耗 ▾'}}</view>
+  </view>
+</template>
+
+<template name="packing-actual-sheet">
+  <view class="packing-overlay pack-actual-mask" catchtouchmove="stop">
+    <view class="packing-dialog pack-actual-sheet {{form.item ? 'fill' : ''}}">
+      <view class="packing-dialog-head">
+        <view class="packing-dialog-title">{{form.item ? '登记实际用量' : '选择实耗材料'}}</view>
+        <view class="packing-close-btn" bindtap="closePackingActual" aria-role="button" aria-label="关闭">
+          <van-icon name="cross" size="30rpx" color="#64748b" />
+        </view>
+      </view>
+      <block wx:if="{{!form.item}}">
+        <view class="actual-filters">
+          <scroll-view class="actual-strip" scroll-x>
+            <text class="actual-pill {{!form.category ? 'primary' : ''}}" data-category="0" bindtap="searchPackingActual">全部</text>
+            <text wx:for="{{categories}}" wx:key="id" class="actual-pill {{form.category === item.id ? 'primary' : ''}}" data-category="{{item.id}}" bindtap="searchPackingActual">{{item.name}}</text>
+          </scroll-view>
+          <view class="packing-search-box">
+            <van-icon name="search" size="32rpx" color="#94a3b8" />
+            <input class="packing-search-input" value="{{form.keyword}}" data-field="keyword" bindinput="editPackingActual" placeholder="编码、名称、规格、型号或材质" confirm-type="search" bindconfirm="searchPackingActual" />
+            <view wx:if="{{form.keyword}}" class="packing-search-clear" data-clear="1" bindtap="searchPackingActual">
+              <van-icon name="clear" size="30rpx" color="#94a3b8" />
+            </view>
+            <view class="packing-search-btn" bindtap="searchPackingActual">查询</view>
+          </view>
+        </view>
+        <scroll-view scroll-y class="actual-body">
+          <view wx:if="{{form.searching}}" class="mt-empty">正在查询可用库存…</view>
+          <view wx:elif="{{form.error}}" class="mt-error" bindtap="searchPackingActual">{{form.error}} 点击重试</view>
+          <view wx:elif="{{!form.rows.length}}" class="mt-empty">当前分类下没有匹配的物料</view>
+          <view wx:for="{{form.rows}}" wx:key="id" class="actual-option {{item.disabled ? 'muted' : ''}}" data-id="{{item.id}}" bindtap="choosePackingActual">
+            <view class="actual-name">{{item.item_name}}</view>
+            <view class="packing-muted">{{item.item_code}}{{item.specText ? ' · ' + item.specText : ''}}</view>
+            <view wx:if="{{item.unavailable_reason}}" class="packing-muted">{{item.unavailable_reason}}</view>
+            <view wx:elif="{{item.disabled}}" class="packing-muted">无可用库存，请先联系仓库入库</view>
+            <view wx:else class="actual-stock">可用 {{item.availableText}} {{item.unit_name}} ›</view>
+          </view>
+        </scroll-view>
+        <view wx:if="{{!form.searching && !form.error}}" class="packing-pager">
+          <button class="actual-pill" disabled="{{form.page <= 1}}" data-page="{{form.page - 1}}" bindtap="searchPackingActual">上一页</button>
+          <text class="packing-page-num">{{form.page}} / {{form.last}}</text>
+          <button class="actual-pill" disabled="{{form.page >= form.last}}" data-page="{{form.page + 1}}" bindtap="searchPackingActual">下一页</button>
+        </view>
+      </block>
+      <block wx:else>
+        <scroll-view scroll-y class="actual-body">
+          <view class="actual-fields">
+            <view class="actual-title">
+              <view class="actual-name station-unit-main">{{form.item.item_name}}</view>
+              <button class="actual-pill" data-page="{{form.page}}" disabled="{{busy || loading}}" bindtap="searchPackingActual">换物料</button>
+            </view>
+            <view class="packing-muted">{{form.item.item_code}}{{form.item.specText ? ' · ' + form.item.specText : ''}}</view>
+            <view wx:if="{{form.item.unavailable_reason}}" class="mt-note">{{form.item.unavailable_reason}}</view>
+            <block wx:else>
+              <view class="actual-title station-section">
+                <text class="actual-stock">当前可用 {{form.item.availableText}} {{form.item.unit_name}}</text>
+                <text class="packing-muted">{{form.item.precisionText}}</text>
+              </view>
+              <view class="actual-qty">
+                <input type="{{form.item.places ? 'digit' : 'number'}}" placeholder="实耗数量" value="{{form.qty}}" data-field="qty" bindinput="editPackingActual" disabled="{{busy || loading || form.area.enabled}}" cursor-spacing="60" />
+                <text>{{form.item.unit_name}}</text>
+              </view>
+              <view wx:if="{{form.item.canUseArea}}" class="actual-area">
+                <button class="actual-toggle" data-field="enabled" bindtap="editPackingArea" disabled="{{busy || loading}}">按板材裁切面积换算 {{form.area.enabled ? '▴' : '▾'}}</button>
+                <view wx:if="{{form.area.enabled}}" class="actual-area-fields">
+                  <view class="packing-field-label">单片长 × 宽（mm）</view>
+                  <view class="packing-usage-dimensions">
+                    <input class="packing-box-input" type="digit" data-field="board_length_mm" value="{{form.area.board_length_mm}}" bindinput="editPackingArea" placeholder="单片长" disabled="{{busy || loading}}" cursor-spacing="60" />
+                    <input class="packing-box-input" type="digit" data-field="board_width_mm" value="{{form.area.board_width_mm}}" bindinput="editPackingArea" placeholder="单片宽" disabled="{{busy || loading}}" cursor-spacing="60" />
+                  </view>
+                  <view class="packing-field-label">裁切块（长*宽*块数，每行一项）</view>
+                  <textarea class="packing-textarea packing-area-text" data-field="pieces_text" value="{{form.area.pieces_text}}" bindinput="editPackingArea" placeholder="例如 1200*600*2" maxlength="1500" disabled="{{busy || loading}}" fixed cursor-spacing="60" />
+                  <view class="packing-usage-dimensions">
+                    <button class="actual-pill {{form.area.remnant === 'return' ? 'primary' : ''}}" data-field="remnant" data-value="return" bindtap="editPackingArea" disabled="{{busy || loading}}">余板回库</button>
+                    <button class="actual-pill {{form.area.remnant === 'loss' ? 'primary' : ''}}" data-field="remnant" data-value="loss" bindtap="editPackingArea" disabled="{{busy || loading}}">余板算损耗</button>
+                  </view>
+                  <view class="{{form.qty ? 'actual-stock' : 'packing-muted'}}">{{form.areaHint}}</view>
+                </view>
+              </view>
+              <textarea class="packing-textarea actual-remark" value="{{form.remark}}" data-field="remark" bindinput="editPackingActual" placeholder="备注（选填）" maxlength="500" disabled="{{busy || loading}}" fixed cursor-spacing="60" />
+            </block>
+          </view>
+        </scroll-view>
+        <view wx:if="{{!form.item.unavailable_reason}}" class="packing-dialog-footer">
+          <button class="mt-btn" disabled="{{busy || loading}}" bindtap="submitPackingActual">{{busy ? '登记中…' : '确认登记并扣库'}}</button>
+        </view>
+      </block>
+    </view>
+  </view>
+</template>

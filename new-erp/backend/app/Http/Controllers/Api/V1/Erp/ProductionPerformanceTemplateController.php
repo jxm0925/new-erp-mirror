@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\ProductionFinancialProjectionService;
 use App\Services\Erp\ProductionPerformanceTemplateService;
 use Illuminate\Http\Request;
 
@@ -33,19 +34,21 @@ class ProductionPerformanceTemplateController extends Controller
     public function store(Request $request, ProductionPerformanceTemplateService $service)
     {
         $user = $this->user($request);
-        return response()->json(['message' => '提成模板已保存。', 'data' => $service->save(null, $this->payload($request), (int) $user->legacy_id)]);
+        return response()->json(['message' => '提成模板已保存。', 'data' => $service->save(null, $this->payload($request), (int) $user->legacy_id,
+            app(ProductionFinancialProjectionService::class)->canViewPiecePrices($user))]);
     }
 
     public function update(Request $request, int $id, ProductionPerformanceTemplateService $service)
     {
         $user = $this->user($request);
-        return response()->json(['message' => '提成模板已保存。', 'data' => $service->save($id, $this->payload($request, true), (int) $user->legacy_id)]);
+        return response()->json(['message' => '提成模板已保存。', 'data' => $service->save($id, $this->payload($request, true), (int) $user->legacy_id,
+            app(ProductionFinancialProjectionService::class)->canViewPiecePrices($user))]);
     }
 
     public function destroy(Request $request, int $id, ProductionPerformanceTemplateService $service)
     {
-        $this->user($request);
-        $service->destroy($id);
+        $user = $this->user($request);
+        $service->destroy($id, app(ProductionFinancialProjectionService::class)->canViewPiecePrices($user));
         return response()->json(['message' => '提成模板已删除。']);
     }
 
@@ -53,7 +56,7 @@ class ProductionPerformanceTemplateController extends Controller
     {
         $user = $this->user($request);
         $data = $this->categoryPayload($request, false);
-        return response()->json(['message' => '已指定商品分类使用本模板；已生成的工单仍按原比例。', 'data' => $service->bindCategories($id, $data['category_ids'], $user, isset($data['expected_version']) ? (int) $data['expected_version'] : null)]);
+        return response()->json(['message' => '已指定商品分类使用本模板，已生成的工单沿用原计酬快照。', 'data' => $service->bindCategories($id, $data['category_ids'], $user, isset($data['expected_version']) ? (int) $data['expected_version'] : null)]);
     }
 
     public function unbindCategories(Request $request, int $id, ProductionPerformanceTemplateService $service)
@@ -67,7 +70,7 @@ class ProductionPerformanceTemplateController extends Controller
     {
         $user = $this->user($request);
         $data = $this->categoryPayload($request, true);
-        return response()->json(['message' => '商品分类适用范围已更新；已生成的工单仍按原比例。',
+        return response()->json(['message' => '商品分类适用范围已更新，已生成的工单沿用原计酬快照。',
             'data' => $service->syncCategories($id, $data['category_ids'], isset($data['expected_version']) ? (int) $data['expected_version'] : null, $user)]);
     }
 
@@ -80,7 +83,7 @@ class ProductionPerformanceTemplateController extends Controller
     public function setDefault(Request $request, int $id, ProductionPerformanceTemplateService $service)
     {
         $user = $this->user($request);
-        return response()->json(['message' => '已设为默认提成模板：BOM 未指定、商品分类也未指定模板的工序按它计提成；已生成的工单仍按原比例。', 'data' => $service->setDefault($id, $user)]);
+        return response()->json(['message' => '已设为默认提成模板。BOM 和商品分类未指定计酬方式的工序按此模板计算，已生成的工单沿用原计酬快照。', 'data' => $service->setDefault($id, $user)]);
     }
 
     private function payload(Request $request, bool $update = false): array
@@ -88,7 +91,9 @@ class ProductionPerformanceTemplateController extends Controller
         return $request->validate(['template_name' => 'required|string|max:120', 'remark' => 'nullable|string|max:500',
             'status' => 'nullable|in:enabled,disabled', 'expected_version' => ($update ? 'required' : 'nullable').'|integer|min:1',
             'lines' => 'required|array|min:1|max:100', 'lines.*.operation_id' => 'required|integer|min:1|distinct',
-            'lines.*.performance_rate' => 'required|numeric|min:0|max:1']);
+            'lines.*.pricing_mode' => 'sometimes|in:sales_ratio,fixed_piece_rate',
+            'lines.*.performance_rate' => 'nullable|numeric|min:0|max:1',
+            'lines.*.fixed_unit_price' => 'nullable|numeric|gt:0|max:99999999.9999']);
     }
 
     private function user(Request $request, bool $write = true): object

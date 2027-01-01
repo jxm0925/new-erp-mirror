@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Erp\DingTalk;
 
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\Attendance\AttendanceAccessService;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Validator;
 
@@ -12,7 +13,7 @@ final class DingTalkAttendanceService
 {
     public const DATE_RANGE_ERROR = '考勤查询须在今天及以前，起止日期按顺序且最多包含 31 天。';
 
-    private const RULE_NOTICE = '销售主副值及大促值班补休暂未接入排班表，不作早退/缺卡/旷工定性，请结合排班表核对';
+    private const RULE_NOTICE = '这里只展示原始考勤。请用 erp.attendance.rules 查询值班规则与补休余额，实际判定以考勤与排班页为准。';
     private const TIME_LABELS = [
         'Normal' => '正常', 'Early' => '提前打卡（未定性）', 'Late' => '晚于排班打卡（未定性）',
         'SeriousLate' => '明显晚于排班打卡（未定性）', 'Absenteeism' => '排班时间异常（未定性）',
@@ -39,7 +40,7 @@ final class DingTalkAttendanceService
         ])->validate();
         $from = $input['date_from'] ?? $today->subDays(6)->toDateString();
         $to = $input['date_to'] ?? $today->toDateString();
-        $limit = (int) ($input['limit'] ?? 50);
+        $limit = (int) ($input['limit'] ?? 10);
         $page = (int) ($input['page'] ?? 1);
         $start = CarbonImmutable::parse($from, DingTalkClient::TIMEZONE);
         abort_if($from > $to || $to > $today->toDateString() || $to > $start->addDays(30)->toDateString(),
@@ -135,15 +136,10 @@ final class DingTalkAttendanceService
 
     private function visibleStaff(object $actor, string $keyword): array
     {
-        // AuthContextService::dataScope 已将超级管理员归入 all，未知范围一律降到本人。
-        $scope = $this->auth->dataScope($actor);
-        $query = $this->bindings->staffQuery();
-        if ($scope === 'department') {
-            $query->whereIn('u.legacy_id', $this->auth->departmentUserIds($actor));
-        } elseif ($scope !== 'all') {
-            $scope = 'self';
-            $query->where('u.legacy_id', (int) $actor->legacy_id);
-        }
+        // 工作台与考勤页共用负责部门及子部门边界，兼任其他部门不能借此读取其员工打卡。
+        $access = app(AttendanceAccessService::class);
+        $scope = $access->dataScope($actor);
+        $query = $this->bindings->staffQuery()->whereIn('u.legacy_id', $access->staff($actor)->select('user_legacy_id'));
         $people = $unbound = [];
         foreach ($query->orderBy('u.legacy_id')->get([
             'u.nickname', 'u.username', 'u.department_names', 'b.dingtalk_userid', 'b.dingtalk_name', 'b.dingtalk_dept_names',
@@ -168,17 +164,22 @@ final class DingTalkAttendanceService
 
     private function schedule(CarbonImmutable $start, string $to): array
     {
-        $config = $this->config->scheduleConfig();
+        $config = $this->config->scheduleReference();
         $ranges = [];
         for ($day = $start; $day->toDateString() <= $to; $day = $day->addDay()) {
             $date = $day->toDateString();
             $reference = $this->config->seasonForDate($date, $config);
+            // 这是原始打卡的作息参考，不能把跨年度公司特例清单随每段作息交给模型。
+            unset($reference['company_holidays'], $reference['company_rest_days'], $reference['company_workdays']);
             $last = array_key_last($ranges);
             if ($last === null || $ranges[$last]['season'] !== $reference['season']) {
-                $ranges[] = ['date_from' => $date, 'date_to' => $date] + $reference;
+                $ranges[] = ['date_from' => $date, 'date_to' => $date, 'regular_rest_dates' => []] + $reference;
+                $last = array_key_last($ranges);
             } else {
                 $ranges[$last]['date_to'] = $date;
             }
+            // 原始打卡查询可能同时覆盖多个部门，只列公司常规排休，不推断部门调班和实际出勤。
+            if ($this->config->isRestDay($date, $config)) $ranges[$last]['regular_rest_dates'][] = $date;
         }
 
         return $ranges;

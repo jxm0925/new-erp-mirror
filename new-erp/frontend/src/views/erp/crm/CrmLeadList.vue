@@ -131,7 +131,7 @@
           <template slot-scope="{row}">{{ groupValue(row) }}</template>
         </el-table-column>
         <template v-for="column in viewColumns">
-          <el-table-column v-if="column.key === 'identity'" :key="column.key" label="客户与联系" min-width="160">
+          <el-table-column v-if="column.key === 'identity'" :key="column.key" label="客户与联系" min-width="113">
             <template slot-scope="{row}">
               <div class="cell-primary-line">
                 <el-button v-if="hasField('customer_name')" type="text" class="lead-name-link" @click="$refs.detail.open(row.id)">{{ row.customer_name || '未命名客户' }}</el-button>
@@ -163,7 +163,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column v-if="column.key === 'demand'" :key="column.key" label="需求摘要 / 业务" min-width="160">
+          <el-table-column v-if="column.key === 'demand'" :key="column.key" label="需求摘要 / 业务" min-width="96">
             <template slot-scope="{row}">
               <div v-if="hasField('demand_summary')" class="demand-text" :title="row.demand_summary || row.content || '暂未填写需求描述'">{{ row.demand_summary || row.content || '暂未填写需求描述' }}</div>
               <div class="cell-tags-line">
@@ -173,7 +173,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column v-if="column.key === 'state'" :key="column.key" :label="isPublicPool ? '回收时间 / 原因' : '推进状态'" min-width="130">
+          <el-table-column v-if="column.key === 'state'" :key="column.key" :label="isPublicPool ? '回收时间 / 原因' : '推进状态'" min-width="100">
             <template slot-scope="{row}">
               <template v-if="isPublicPool">
                 <div v-if="hasField('recycle_reason')" class="cell-primary-line">
@@ -189,7 +189,7 @@
               </template>
             </template>
           </el-table-column>
-          <el-table-column v-if="column.key === 'followup'" :key="column.key" :label="isPublicPool ? '原负责人 / 回收人' : '最近跟进与下次计划'" min-width="180">
+          <el-table-column v-if="column.key === 'followup'" :key="column.key" :label="isPublicPool ? '原负责人 / 回收人' : '最近跟进与下次计划'" min-width="114">
             <template slot-scope="{row}">
               <template v-if="isPublicPool">
                 <div v-if="hasField('previous_owner_name')" class="cell-sub-line">原负责：<span class="text-strong">{{ row.previous_owner_name || '—' }}</span>
@@ -218,7 +218,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column v-if="column.key === 'owner'" :key="column.key" :label="isPublicPool ? '所属部门 / 来源' : '负责人 / 来源'" min-width="125">
+          <el-table-column v-if="column.key === 'owner'" :key="column.key" :label="isPublicPool ? '所属部门 / 来源' : '负责人 / 来源'" min-width="78">
             <template slot-scope="{row}">
               <div v-if="(!isPublicPool && hasField('owner_name')) || hasField('department_name')" class="cell-primary-line">
                 <template v-if="!isPublicPool && hasField('owner_name')">
@@ -243,7 +243,7 @@
             </template>
           </el-table-column>
         </template>
-        <el-table-column label="操作" width="180">
+        <el-table-column label="操作" min-width="132">
           <template slot-scope="{row}">
             <div class="row-ops">
               <el-button v-for="action in inlineActions(row)" :key="action.key" :loading="quickActionId === row.id && ['accept', 'claim'].includes(action.key)" :disabled="quickActionId === row.id" type="text" size="mini" :class="action.cls" @click="handleAction(row, action.key)">{{ action.label }}</el-button>
@@ -455,7 +455,7 @@ const OVERFLOW_ACTION_KEYS = new Set(['recycle', 'invalidate', 'return'])
 const MINOR_TAB_KEYS = ['delegated', 'collaborating', 'draft']
 const readViewMode = () => {
   try { return localStorage.getItem('erp_crm_lead_view_mode') === 'card' ? 'card' : 'table' }
-  catch (error) { return 'table' }
+  catch { return 'table' }
 }
 
 const blankQuery = (perPage = 10, tab = 'mine') => ({
@@ -722,7 +722,7 @@ export default {
     setViewMode(mode) {
       this.viewMode = mode
       try { localStorage.setItem('erp_crm_lead_view_mode', mode) }
-      catch (error) { /* 浏览器禁用本地存储时仍允许本次切换。 */ }
+      catch { /* 浏览器禁用本地存储时仍允许本次切换。 */ }
     },
     selectPool(pool) { this.query.customer_pool = pool; this.search() },
     cardHasBody(row) {
@@ -763,7 +763,7 @@ export default {
     },
     formatMoney(value, currency) {
       if (value === null || value === undefined || value === '') return ''
-      return `${currency || 'CNY'} ${displayMoney(value)}`
+      return `${currency || this.metadata.base_currency || '—'} ${displayMoney(value)}`
     },
     isOverdue(row) {
       if (!row.next_contact_at || row.status !== 'active') return false
@@ -784,7 +784,11 @@ export default {
     rowActions(row) {
       const allowed = row.abilities || {}
       return ACTION_META.filter(action => action.key === 'opportunity' ? !!row.opportunity_id : (action.key === 'review' ? row.review && row.review.can_resolve : allowed[action.key]))
-        .map(action => action.key === 'recycle' && allowed.self_release ? { ...action, label: '释放公海' } : action)
+        .map(action => {
+          if (action.key === 'assign' && row.status === 'pending_acceptance') return { ...action, label: '改派' }
+          if (action.key === 'recycle' && allowed.self_release) return { ...action, label: '释放公海' }
+          return action
+        })
     },
     cardPrimaryKey(row) {
       const actions = this.rowActions(row)
@@ -1300,9 +1304,9 @@ export default {
   min-width: 0;
 }
 .filter-row .kw-input {
-  flex: 1 1 150px;
-  min-width: 140px;
-  width: 150px;
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
 }
 .department-filter {
   width: 112px;
@@ -1321,6 +1325,9 @@ export default {
 .filter-btns {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   flex-shrink: 0;
   gap: 4px;
 }
@@ -1351,6 +1358,7 @@ export default {
 }
 .filter-btns ::v-deep .el-button {
   padding: 9px 10px;
+  margin-left: 0;
 }
 .filter-count {
   margin: 0 4px;
@@ -1380,6 +1388,15 @@ export default {
 }
 .table-card {
   min-width: 0;
+}
+.lead-table ::v-deep .el-table__body-wrapper {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.lead-table ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
 }
 .lead-table ::v-deep .el-table__cell {
   vertical-align: top;
@@ -1648,6 +1665,7 @@ export default {
 }
 .row-ops ::v-deep .el-button {
   padding: 2px 0;
+  margin-left: 0;
   font-size: 12px;
 }
 .row-ops ::v-deep .el-button,
@@ -1835,6 +1853,14 @@ export default {
   gap: 12px;
   border-top: 1px solid #eef2f7;
 }
+.table-footer .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
 .is-card-view .table-footer {
   margin-top: 12px;
   border: 1px solid #e2e8f0;
@@ -1923,6 +1949,33 @@ export default {
   }
 }
 @media (max-width: 1100px) {
+  .lead-table ::v-deep .cell {
+    padding-inline: 5px;
+    overflow-wrap: anywhere;
+  }
+  .lead-table ::v-deep th .cell {
+    text-wrap: balance;
+  }
+  .latest-line {
+    flex-wrap: wrap;
+  }
+  .latest-line .latest-summary {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+  .row-ops {
+    column-gap: 6px;
+  }
+  .filter-row {
+    gap: 10px 8px;
+  }
+  .filter-row > .el-select {
+    flex: 1 1 126px;
+  }
+  .context-banner,
+  .kpi-num-row {
+    flex-wrap: wrap;
+  }
   .page-head-card {
     flex-wrap: wrap;
   }
@@ -1950,9 +2003,6 @@ export default {
   .filter-row > .el-select {
     flex: 1 1 130px;
     width: 100%;
-  }
-  .filter-btns {
-    flex-wrap: wrap;
   }
   .table-footer {
     justify-content: center;

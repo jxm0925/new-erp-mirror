@@ -56,7 +56,7 @@ final class MaterialPhysicalService
 
     public function assertReceiptReady(PurchaseReceipt $receipt): void
     {
-        $receipt->loadMissing(['items.item', 'items.allocations.physicalEntries']);
+        $receipt->loadMissing(['items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.allocations.physicalEntries']);
         foreach ($receipt->items as $line) {
             $item = $line->item;
             if (!$item || $item->materialManagementMode() !== 'physical') {
@@ -68,6 +68,7 @@ final class MaterialPhysicalService
                 continue;
             }
             $this->assertPhysicalItem($item);
+            $allocated = '0';
             foreach ($line->allocations as $allocation) {
                 $quantity = '0';
                 foreach ($allocation->physicalEntries as $entry) {
@@ -75,18 +76,27 @@ final class MaterialPhysicalService
                 }
                 if (bccomp($quantity, (string) $allocation->base_qty, 8) !== 0) {
                     throw ValidationException::withMessages([
-                        'physical_entries' => "物料 {$item->item_code} 在库位 #{$allocation->location_id} 的逐张实物实际库存数量 {$quantity} 与分配数量 {$allocation->base_qty} 不一致。",
+                        'physical_entries' => "物料 {$item->item_code} 在库位 #{$allocation->location_id} 的逐件实物实际库存数量 {$quantity} 与分配数量 {$allocation->base_qty} 不一致。",
                     ]);
                 }
+                $allocated = bcadd($allocated, $quantity, 8);
             }
-            $line->loadMissing('purchaseUnit.standardUnit');
+            // 按重量等采购时，确认服务已用冻结的采购换算、实收差异与质检结果计算可入库量。
+            // 这里只比对库存基本数量，不能把采购数量当成实物件数，也不能重读最新换算覆盖旧单。
+            if (bccomp($allocated, $this->qualifiedBaseQuantity($line), 8) !== 0) {
+                throw ValidationException::withMessages(['physical_entries' => "物料 {$item->item_code} 实物合计必须与到货换算后的可入库数量一致。"]);
+            }
             $purchaseUnit = app(UnitConversionDomainService::class)->canonicalUnit($line->purchaseUnit);
-            if (in_array(strtoupper((string) $purchaseUnit?->unit_code), ['SHEET', 'ROOT'], true)) {
+            $purchaseRole = $purchaseUnit?->cuttingSpec()['cutting_measure_role'] ?? null;
+            if (in_array($purchaseRole, ['area_piece', 'length_piece'], true)) {
+                if (($item->cuttingMode() === 'sheet') !== ($purchaseRole === 'area_piece')) {
+                    throw ValidationException::withMessages(['physical_entries' => "物料 {$item->item_code} 采购件数单位与下料方式不一致。"]);
+                }
                 $count = $line->allocations->sum(fn ($allocation) => $allocation->physicalEntries->count());
                 $unchangedQuality = bccomp($this->qualifiedBaseQuantity($line), (string) $line->qualified_base_qty, 8) === 0;
                 if (! $this->isWhole((string) $line->receipt_qty) || ! $this->isWhole((string) $line->qualified_qty)
                     || $count > (float) $line->receipt_qty || ($unchangedQuality && $count !== (int) $line->qualified_qty)) {
-                    throw ValidationException::withMessages(['physical_entries' => "物料 {$item->item_code} 按张或根采购，逐件实物数量必须与实际合格件数一致。"]);
+                    throw ValidationException::withMessages(['physical_entries' => "物料 {$item->item_code} 按{$purchaseUnit->unit_name}采购，逐件实物数量必须与实际合格件数一致。"]);
                 }
             }
         }
@@ -571,8 +581,8 @@ final class MaterialPhysicalService
             || (int) $sourceHolding->position_id !== (int) $batch->id || (int) $source->item_id !== (int) $balance->item_id) {
             throw ValidationException::withMessages(['remnants' => '原板不在当前开料批次，不能生成余料身份。']);
         }
-        $uncut = ! empty($remnant['uncut_return']) && bccomp((string) $remnant['consumed_measure'], '0', 8) === 0
-            && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 8) === 0;
+        $uncut = ! empty($remnant['uncut_return']) && bccomp((string) $remnant['consumed_measure'], '0', 12) === 0
+            && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 12) === 0;
         $holding = $this->warehouseHolding($balance, $uncut ? $source->material_form : 'REMNANT', (int) $balance->material_lot_id);
         if ($uncut) {
             if ($sourceHolding->status !== 'ACTIVE' || bccomp((string) $sourceHolding->total_cost, (string) $input['cost_amount'], 4) !== 0
@@ -585,7 +595,7 @@ final class MaterialPhysicalService
         }
         $length = $input['mode'] === 'length';
         $dimensions = $length ? ['length_mm' => bcmul((string) $remnant['measure_qty'], '1000', 2)]
-            : ['area_m2' => CuttingDecimal::value($remnant['measure_qty']), 'thickness_mm' => $input['dimensions']['thickness_mm'] ?? null];
+            : ['area_m2' => CuttingDecimal::value($remnant['measure_qty'], 12), 'thickness_mm' => $input['dimensions']['thickness_mm'] ?? null];
         if (isset($input['dimensions']['nominal_thickness_mm'])) $dimensions['nominal_thickness_mm'] = $input['dimensions']['nominal_thickness_mm'];
         $id = DB::table('erp_material_physicals')->insertGetId([
             'physical_no' => $this->numbers->next('material_physical', $length ? 'TUBE' : 'PLATE'), 'item_id' => $source->item_id,
@@ -702,11 +712,12 @@ final class MaterialPhysicalService
         $result = [];
         foreach ($value as $key => $number) {
             if ($key === 'nominal_thickness_mm' && $number === null) continue;
-            if ((!is_string($number) && !is_int($number)) || !preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', (string) $number)
-                || bccomp((string) $number, '0', 2) <= 0) {
-                throw ValidationException::withMessages(['dimensions' => '板材长、宽、厚必须使用大于 0 且最多两位小数的十进制值。']);
+            $scale = str_ends_with($key, 'thickness_mm') ? 3 : 2;
+            if ((!is_string($number) && !is_int($number)) || !preg_match('/^\d{1,10}(?:\.\d{1,'.$scale.'})?$/D', (string) $number)
+                || bccomp((string) $number, '0', $scale) <= 0) {
+                throw ValidationException::withMessages(['dimensions' => '尺寸必须大于 0，长宽最多两位小数，厚度最多三位小数。']);
             }
-            $result[$key] = bcadd((string) $number, '0', 2);
+            $result[$key] = bcadd((string) $number, '0', $scale);
         }
         return $result;
     }
@@ -740,15 +751,15 @@ final class MaterialPhysicalService
             if ((float) ($dimensions['length_mm'] ?? 0) > 0 && (float) ($dimensions['width_mm'] ?? 0) > 0) {
                 // 厚度不参与面积计算，缺厚度时仍按实际长宽记账。
                 if (! empty($dimensions['thickness_mm'])) return $this->inventoryQuantity($item, $physical);
-                $area = bcdiv(bcmul((string) $dimensions['length_mm'], (string) $dimensions['width_mm'], 4), '1000000', 8);
-                return $this->inventoryQuantity($item, ['shape' => 'AREA_ONLY', 'dimensions' => ['area_m2' => $area]]);
+                return $this->sheetInventoryQuantity(['shape' => 'RECTANGLE',
+                    'dimensions' => array_intersect_key($dimensions, array_flip(['length_mm', 'width_mm']))], $item->cuttingSpec(), true);
             }
         } elseif ((float) ($dimensions['length_mm'] ?? 0) > 0) {
             return $this->inventoryQuantity($item, $physical);
         }
         $this->assertPhysicalItem($item);
         $kind = app(StockMeasureService::class)->profile($item)['kind'] ?? null;
-        if (in_array($kind, ['sheet', 'root'], true)) return '1.00000000';
+        if ($kind === ($item->cuttingMode() === 'sheet' ? 'sheet' : 'root')) return '1.00000000';
         if ($kind !== ($item->cuttingMode() === 'sheet' ? 'm2' : 'm'))
             throw ValidationException::withMessages(['unit_id' => '开料实物的下料方式与库存单位不符。']);
         $shared = DB::table('erp_material_physicals as p')->join('erp_material_holdings as h', 'h.id', '=', 'p.current_holding_id')
@@ -757,11 +768,11 @@ final class MaterialPhysicalService
         return $shared ? '1.00000000' : bcadd((string) $balance->quantity_on_hand, '0', 8);
     }
 
-    /** 逐张身份与库存基本单位分开；面积库存只能使用实物真实面积。 */
+    /** 逐件身份与库存基本单位分开。实物以实际长宽或面积换算，不得用标准尺寸替代实测值。 */
     public function inventoryQuantity(Item $item, object|array $physical): string
     {
         $this->assertPhysicalItem($item);
-        $profile = app(\App\Services\Erp\Inventory\StockMeasureService::class)->profile($item->loadMissing('unit'));
+        $spec = $item->cuttingSpec();
         $row = $physical instanceof \Illuminate\Database\Eloquent\Model ? $physical->toArray() : (array) $physical;
         if ($item->cuttingMode() === 'length') {
             if (isset($row['shape']) && strtoupper((string) $row['shape']) !== 'LENGTH') throw ValidationException::withMessages(['dimensions' => '管材实物外形必须与长度下料类型一致。']);
@@ -769,22 +780,24 @@ final class MaterialPhysicalService
             if (is_string($dimensions)) $dimensions = json_decode($dimensions, true, 512, JSON_THROW_ON_ERROR);
             $dimensions = $this->dimensions($dimensions);
             if (isset($dimensions['width_mm'])) throw ValidationException::withMessages(['dimensions' => '管材逐根实物只登记实际长度，不能按矩形板材建档。']);
-            if (($profile['kind'] ?? null) === 'root') return '1.00000000';
-            if (($profile['kind'] ?? null) !== 'm') throw ValidationException::withMessages(['unit_id' => '实物管材库存单位必须为根或米。']);
-            $quantity = bcdiv($dimensions['length_mm'], '1000', 8);
-        } else {
-            $quantity = $this->areaQuantity($physical);
-            if (($profile['kind'] ?? null) === 'sheet') return '1.00000000';
-            if (($profile['kind'] ?? null) !== 'm2') throw ValidationException::withMessages(['unit_id' => '实物板材库存单位必须为张或平方米。']);
+            if ($spec['cutting_measure_role'] === 'length_piece') return '1.00000000';
+            if ($spec['cutting_measure_role'] !== 'length_measure') throw ValidationException::withMessages(['unit_id' => '管材库存单位必须为定长件数或长度计量。']);
+            return CuttingQuantityCalculator::inventoryFromMeasure(bcdiv($dimensions['length_mm'], '1000', 8), $spec);
         }
-        if (bccomp($quantity, bcadd($quantity, '0', 4), 8) !== 0) {
-            throw ValidationException::withMessages(['dimensions' => '实物对应数量超出库存基本单位的四位小数精度，不能舍入后入账。']);
-        }
-        if (bccomp($quantity, '9999999999.9999', 8) > 0) throw ValidationException::withMessages(['dimensions' => '实物对应数量超出库存可保存范围。']);
-        return $quantity;
+        return $this->sheetInventoryQuantity($physical, $spec);
     }
 
-    public function areaQuantity(object|array $physical): string
+    private function sheetInventoryQuantity(object|array $physical, array $spec, bool $legacy = false): string
+    {
+        if (! in_array($spec['cutting_measure_role'], ['area_piece', 'area_measure'], true))
+            throw ValidationException::withMessages(['unit_id' => '板材库存单位必须为定尺板片或面积计量。']);
+        $measured = $spec['cutting_measure_role'] === 'area_measure';
+        $area = $this->areaQuantity($physical, $measured ? $spec : null, $legacy);
+        return $measured ? $area : '1.00000000';
+    }
+
+    /** 未指定库存单位时返回真实平方米面积。两位小数的长宽相乘后，平方米最多需要十位小数。 */
+    public function areaQuantity(object|array $physical, ?array $spec = null, bool $legacy = false): string
     {
         $row = $physical instanceof \Illuminate\Database\Eloquent\Model ? $physical->toArray() : (array) $physical;
         $dimensions = $row['dimensions'] ?? [];
@@ -793,21 +806,21 @@ final class MaterialPhysicalService
         $shape = strtoupper((string) ($row['shape'] ?? (isset($dimensions['area_m2']) ? 'AREA_ONLY' : 'RECTANGLE')));
         if ($shape === 'AREA_ONLY') {
             $area = (string) ($dimensions['area_m2'] ?? '');
-            if (! preg_match('/^\d{1,10}(?:\.\d{1,8})?$/D', $area)) {
+            if (! preg_match('/^\d{1,10}(?:\.\d{1,12})?$/D', $area)) {
                 throw ValidationException::withMessages(['dimensions' => '余板必须保留真实平方米面积。']);
             }
+            if (bccomp($area, '0', 12) <= 0) throw ValidationException::withMessages(['dimensions' => '板材实际面积必须大于零。']);
+            if ($spec !== null) return CuttingQuantityCalculator::inventoryFromMeasure($area, $spec);
         } elseif ($shape === 'RECTANGLE') {
             $dimensions = $this->dimensions($dimensions);
-            if (! isset($dimensions['width_mm'], $dimensions['thickness_mm'])) throw ValidationException::withMessages(['dimensions' => '板材必须填写实际长、宽、厚。']);
-            $area = bcdiv(bcmul($dimensions['length_mm'], $dimensions['width_mm'], 4), '1000000', 10);
-            if (bccomp($area, bcadd($area, '0', 8), 10) !== 0) {
-                throw ValidationException::withMessages(['dimensions' => '板材实际面积超出可保存精度。']);
-            }
+            if (! isset($dimensions['width_mm']) || (! $legacy && ! isset($dimensions['thickness_mm']))) throw ValidationException::withMessages(['dimensions' => '板材必须填写实际长、宽、厚。']);
+            $squareMm = bcmul($dimensions['length_mm'], $dimensions['width_mm'], 4);
+            if ($spec !== null) return CuttingQuantityCalculator::inventoryFromMeasure($squareMm, $spec, 1000000);
+            $area = bcdiv($squareMm, '1000000', 10);
         } else {
             throw ValidationException::withMessages(['dimensions' => '板材外形不能确定真实面积。']);
         }
-        if (bccomp($area, '0', 8) <= 0) throw ValidationException::withMessages(['dimensions' => '板材实际面积必须大于零。']);
-        return bcadd($area, '0', 8);
+        return bccomp($area, bcadd($area, '0', 8), 12) === 0 ? bcadd($area, '0', 8) : $area;
     }
 
     private function isWhole(string $value): bool

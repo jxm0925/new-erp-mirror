@@ -5,7 +5,7 @@
         <div>
           <h1>{{ currentMenuTitle() || "审核工作台" }}</h1>
           <p>
-            统一发起、处理和追踪全部业务审核，不再为每种业务单独开发流程入口
+            查看待审任务、已处理记录和我的申请
           </p>
         </div>
         <div class="heading-actions">
@@ -44,6 +44,16 @@
           <span>{{ tab.label }}</span>
           <em v-if="tab.count !== null">{{ tab.count }}</em>
         </button>
+        <button
+          v-if="Number(summary.defect_approvals?.total || 0) > 0 && canApproveDefect($can)"
+          type="button"
+          class="defect-link"
+          @click="openDefectApprovals"
+        >
+          <span>待审批不合格品处置（让步接收 / 报废）</span>
+          <em>{{ summary.defect_approvals.total }}</em>
+          <i class="el-icon-arrow-right" />
+        </button>
       </nav>
 
       <div v-if="summaryCards.length" class="summary-grid">
@@ -70,10 +80,10 @@
             filterable
             placeholder="请选择审核业务"
             ><el-option
-              v-for="flow in launchOptions"
-              :key="flow.business_type"
-              :label="flow.flow_name"
-              :value="flow.business_type" /></el-select
+              v-for="item in businessOptions"
+              :key="item.code"
+              :label="item.label"
+              :value="item.code" /></el-select
         ></label>
         <label
           >审核类型<el-select
@@ -158,7 +168,7 @@
           </el-table-column>
           <el-table-column label="审核业务 / 单号" min-width="105">
             <template slot-scope="{ row }">
-              {{ row.business_object_name || businessTypeText(row.business_type) }}
+              {{ approvalBusinessName(row.business_object_code || row.business_type, row.business_object_name) }}
               <small class="subline">{{ row.business_no || "-" }}</small>
             </template>
           </el-table-column>
@@ -174,7 +184,7 @@
               <div><el-tag size="mini" :type="statusTag(row.task_status)">{{ statusText(row.task_status) }}</el-tag></div>
             </template>
           </el-table-column>
-          <el-table-column label="发起人 / 提交时间" min-width="108">
+          <el-table-column label="发起人 / 提交时间" min-width="118">
             <template slot-scope="{ row }">
               {{ row.initiator_name }}
               <small class="subline">{{ formatTime(row.submitted_at) }}</small>
@@ -239,7 +249,7 @@
           ><i class="el-icon-arrow-right" /></button
         ><button v-if="summary.near_timeout != null" @click="applyReminder('timeout')">
           <b class="orange">即将超时 {{ summary.near_timeout }} 条</b
-          ><small>请尽快处理临近 SLA 的任务。</small
+          ><small>请尽快处理即将超时的任务。</small
           ><i class="el-icon-arrow-right" /></button
         ><button v-if="summary.today_new != null" @click="applyReminder('today')">
           <b class="blue">今日新增 {{ summary.today_new }} 条</b
@@ -285,8 +295,8 @@
                 :label="flow.flow_name"
                 :value="flow.id"
                 ><span>{{ flow.flow_name }}</span
-                ><small class="flow-option-code">{{
-                  flow.flow_code
+                ><small v-if="flow.business_scene && flow.business_scene !== flow.flow_name" class="flow-option-scene">{{
+                  approvalBusinessName(flow.business_object_code || flow.business_type, flow.business_object?.label || flow.business_scene)
                 }}</small></el-option
               ></el-option-group
             >
@@ -339,12 +349,7 @@
         <header>
           <div>
             <h3>选择业务记录</h3>
-            <p>
-              数据直接读取
-              {{
-                selectedLaunchFlow.business_object.table
-              }}，不需要为该流程新增接口。
-            </p>
+            <p>请选择要发起审核的业务记录。</p>
           </div>
           <el-input
             v-model.trim="recordKeyword"
@@ -378,7 +383,7 @@
           <el-table-column prop="title" label="业务名称/主题" min-width="170" />
           <el-table-column prop="status" label="当前状态" width="110"
             ><template slot-scope="{ row }">{{
-              row.status || "-"
+              recordStatusText(row.status)
             }}</template></el-table-column
           >
           <el-table-column label="关键字段" min-width="270"
@@ -387,7 +392,7 @@
                 v-for="item in row.summary.slice(0, 3)"
                 :key="item.key"
                 class="summary-value"
-                >{{ item.label }}：{{ item.value }}</span
+                >{{ item.label }}：{{ recordFieldText(item.key, item.value) }}</span
               ></template
             ></el-table-column
           >
@@ -508,7 +513,10 @@
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import { canApproveDefect } from '@/utils/purchaseDocumentAccess'
+import { onSystemNotification } from '@/utils/notificationBus'
 import { erpDateTime } from '../../../utils/dateTime'
+import { approvalBusinessName, approvalStatusText, recordStatusText, recordFieldText } from './approvalDisplay'
 import { systemFormCommand } from "@/utils/systemManagement";
 import { approvalDecisionCommand, batchDecideApprovalTasks, decideApprovalTask, getApprovalLaunchOptions, getApprovalSummary, launchApprovalFlow, listApprovalLaunchRecords, listApprovalTasks } from "@/api/erp/approval";
 
@@ -564,6 +572,20 @@ export default {
     },
     canViewAll() {
       return this.$can("approval.all");
+    },
+    businessOptions() {
+      // 事件触发的业务和无手动发起权限的账号都要能筛选任务。登记目录优先，旧发起选项只补缺。
+      const options = new Map();
+      for (const item of this.summary.business_objects || []) {
+        options.set(item.code, item.label || approvalBusinessName(item.code));
+      }
+      for (const flow of this.launchOptions) {
+        const code = flow.business_object_code || flow.business_object?.code || flow.business_type;
+        if (code && !options.has(code)) {
+          options.set(code, flow.business_object?.label || flow.flow_name || approvalBusinessName(code));
+        }
+      }
+      return Array.from(options, ([code, label]) => ({ code, label }));
     },
     workbenchTabs() {
       return [
@@ -628,9 +650,27 @@ export default {
   },
   created() {
     this.activeScope = this.routeScope();
+    this.stopNotifications = ['pushed', 'resolved'].map(event => onSystemNotification(event, this.onDefectNotification));
     this.load();
   },
+  beforeDestroy() {
+    this.stopNotifications.forEach(stop => stop());
+  },
   methods: {
+    canApproveDefect,
+    openDefectApprovals() {
+      if (!canApproveDefect(this.$can)) return;
+      const id = this.summary.defect_approvals.single_id;
+      const query = id ? { handling_id: String(id) } : { handling_status: 'pending_approval' };
+      this.$router.push({ path: '/purchase/defects', query });
+    },
+    onDefectNotification(payload) {
+      if (this._inactive || !this.isPageRouteActive || !canApproveDefect(this.$can)) return;
+      const category = 'purchase_defect_approval';
+      if (payload?.category === category || payload?.categories?.includes(category)) {
+        this.loadSummary().catch(error => this.$message.error(error.userMessage || '待审批数量更新失败'));
+      }
+    },
     routeScope() {
       const legacyScope = this.pageRoute.path === "/approvals/processed"
         ? "processed"
@@ -682,8 +722,9 @@ export default {
       }
     },
     async loadSummary() {
+      const request = this._summaryRequest = {};
       const { data } = await getApprovalSummary();
-      this.summary = data.data || {};
+      if (request === this._summaryRequest) this.summary = data.data || {};
     },
     async loadLaunchOptions() {
       // 没有发起权限的岗位不需要发起选项；同时不能让 403 变成未处理异常拖垮整个工作台。
@@ -694,7 +735,7 @@ export default {
       try {
         const { data } = await getApprovalLaunchOptions();
         this.launchOptions = data.data || [];
-      } catch (error) {
+      } catch {
         this.launchOptions = [];
       }
     },
@@ -870,10 +911,9 @@ export default {
         String(d.getDate()).padStart(2, "0"),
       ].join("-");
     },
-    businessTypeText(v) {
-      const flow = this.launchOptions.find((row) => row.business_type === v);
-      return flow ? flow.flow_name : v;
-    },
+    approvalBusinessName,
+    recordStatusText,
+    recordFieldText,
     riskText(v) {
       return { high: "高风险", medium: "中风险", low: "低风险" }[v] || v;
     },
@@ -883,17 +923,7 @@ export default {
     riskTag(v) {
       return { high: "danger", medium: "warning", low: "success" }[v] || "info";
     },
-    statusText(v) {
-      return (
-        {
-          PENDING: "待审核",
-          APPROVED: "已通过",
-          REJECTED: "已驳回",
-          CONFLICTED: "版本冲突",
-          CANCELLED: "已取消",
-        }[v] || v
-      );
-    },
+    statusText: approvalStatusText,
     statusTag(v) {
       return (
         {
@@ -970,6 +1000,7 @@ export default {
 .workbench-tabs {
   min-height: 46px;
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 4px;
   padding: 0 8px;
@@ -1027,6 +1058,19 @@ export default {
 }
 .workbench-tabs button.active em {
   color: #008b4b;
+  background: #f0fdf4;
+}
+.workbench-tabs .defect-link {
+  min-width: 0;
+  max-width: 100%;
+  color: #008b4b;
+  white-space: normal;
+  line-height: 1.5;
+  text-align: left;
+}
+.workbench-tabs .defect-link em {
+  flex-shrink: 0;
+  color: #00763f;
   background: #f0fdf4;
 }
 .summary-grid {
@@ -1276,7 +1320,7 @@ export default {
   margin-left: 10px;
   color: #6e7c8c;
 }
-.flow-option-code {
+.flow-option-scene {
   float: right;
   margin-left: 24px;
   color: #9ba6b2;

@@ -8,7 +8,11 @@ use App\Models\Erp\FinanceInvoice;
 use App\Models\Erp\FinanceInvoiceAllocation;
 use App\Models\Erp\FinanceOperationLog;
 use App\Models\Erp\PurchaseSettlementSource;
+use App\Models\Erp\SalesInvoiceRequest;
+use App\Models\Erp\SalesOrder;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Read model for the invoice register. Invoice matching is deliberately
@@ -17,18 +21,36 @@ use Illuminate\Database\Eloquent\Builder;
  */
 class FinanceInvoiceQueryService
 {
+    public function __construct(
+        private readonly SalesFinanceSettlementService $settlements,
+        private readonly FinanceExchangeRateService $rates,
+    ) {}
+
     public function paginate(array $filters, int $perPage): array
     {
         $query = $this->baseQuery($filters);
-        $summary = $this->summary(clone $query);
-        $page = $query->latest('invoice_date')->latest('id')->paginate($perPage);
+        $groups = $this->summary(clone $query);
+        $page = $this->withRedUsage($query)->latest('invoice_date')->latest('id')->paginate($perPage);
         $matched = $this->matchedTotals($page->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all());
 
         return [
             ...$page->toArray(),
             'data' => $this->withSalesLinks($page->getCollection()->map(fn (FinanceInvoice $invoice) => $this->payload($invoice, $matched[(int) $invoice->id] ?? '0.0000'))->values()->all()),
-            'summary' => $summary,
+            'summary_by_currency' => $groups,
+            'summary' => count($groups) === 1 ? $groups[0] : [
+                'invoice_total_amount' => $groups ? null : '0.0000',
+                'confirmed_amount' => $groups ? null : '0.0000',
+                'unmatched_amount' => $groups ? null : '0.0000',
+                'pending_red_amount' => $groups ? null : '0.0000',
+            ],
         ];
+    }
+
+    /** 已确认红字和未完成的红字草稿都占用原票额度，列表与详情只在尚有剩余额度时允许新开。 */
+    private function withRedUsage(Builder $query): Builder
+    {
+        return $query->withSum(['redInvoices as red_used_amount' => fn ($red) => $red
+            ->whereIn('status', [FinanceConstants::STATUS_RED, FinanceConstants::STATUS_DRAFT])], 'amount_incl_tax');
     }
 
     /** 销项发票带出关联的销售订单和开票申请单号，便于在发票管理里直接追溯。 */
@@ -39,111 +61,96 @@ class FinanceInvoiceQueryService
         $orders = FinanceInvoiceAllocation::query()->whereIn('invoice_id', $ids)
             ->where('source_business_type', FinanceConstants::SOURCE_SALES_ORDER)->where('status', FinanceConstants::ALLOCATION_ACTIVE)
             ->get(['invoice_id', 'source_document_id', 'source_document_no'])->groupBy('invoice_id');
-        $requests = \App\Models\Erp\SalesInvoiceRequest::query()->whereIn('finance_invoice_id', $ids)->pluck('request_no', 'finance_invoice_id');
+        $requests = SalesInvoiceRequest::query()->whereIn('finance_invoice_id', $ids)->pluck('request_no', 'finance_invoice_id');
         foreach ($rows as &$row) {
             if (($row['invoice_direction'] ?? null) !== FinanceConstants::INVOICE_SALES) continue;
-            $row['sales_orders'] = ($orders[(int) $row['id']] ?? collect())->map(fn ($a) => ['id' => (int) $a->source_document_id, 'no' => $a->source_document_no])->values()->all();
+            $row['sales_orders'] = ($orders[(int) $row['id']] ?? collect())->unique('source_document_id')->map(fn ($a) => ['id' => (int) $a->source_document_id, 'no' => $a->source_document_no])->values()->all();
             $row['invoice_request_no'] = $requests[(int) $row['id']] ?? null;
         }
         return $rows;
     }
 
-    /**
-     * Paginated purchase-settlement facts available to a single input invoice.
-     * This is deliberately not the payment-source query: invoice coverage and
-     * cash settlement have independent remaining balances.
-     */
-    public function matchingSources(int $invoiceId, int $supplierId, array $filters, int $perPage): array
+    /** 只取同一往来单位、同币种来源。草稿预占和已确认红冲均参与计算，收付款核销不参与。 */
+    public function matchingSources(int $invoiceId, int $partyId, array $filters, int $perPage): array
     {
-        $currentInvoiceMatches = FinanceInvoiceAllocation::query()
-            ->where('invoice_id', $invoiceId)
-            ->where('source_business_type', FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE)
-            ->where('status', FinanceConstants::ALLOCATION_ACTIVE)
-            ->selectRaw('source_document_id, SUM(allocated_amount) as total')
-            ->groupBy('source_document_id')->pluck('total', 'source_document_id')
-            ->map(fn ($amount) => Money::normalize((string) $amount))->all();
+        $invoice = FinanceInvoice::query()->findOrFail($invoiceId);
+        $sales = $invoice->invoice_direction === FinanceConstants::INVOICE_SALES;
+        $type = $sales ? FinanceConstants::SOURCE_SALES_ORDER : FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE;
+        $partyType = $sales ? FinanceConstants::PARTY_CUSTOMER : FinanceConstants::PARTY_SUPPLIER;
+        if (!in_array($invoice->invoice_direction, [FinanceConstants::INVOICE_PURCHASE, FinanceConstants::INVOICE_SALES], true)
+            || $invoice->party_type !== $partyType || (int) $invoice->party_id !== $partyId
+            || $invoice->status !== FinanceConstants::STATUS_DRAFT || $invoice->red_invoice_of_id !== null) {
+            throw ValidationException::withMessages(['invoice_id' => '仅同一往来单位的蓝字发票草稿可以匹配来源。']);
+        }
+        $this->rates->assertEnabledCurrency($invoice->currency);
+        $matches = FinanceInvoiceAllocation::query()->from('erp_finance_invoice_allocations as a')
+            ->join('erp_finance_invoices as i', 'i.id', '=', 'a.invoice_id')
+            ->where('a.source_business_type', $type)->where('a.status', FinanceConstants::ALLOCATION_ACTIVE)
+            ->where('i.currency', $invoice->currency)
+            ->whereIn('i.status', [FinanceConstants::STATUS_CONFIRMED, FinanceConstants::STATUS_RED, FinanceConstants::STATUS_DRAFT])
+            ->groupBy('a.source_document_id')->select('a.source_document_id')
+            ->selectRaw('SUM(CASE WHEN i.status <> ? THEN a.allocated_amount ELSE 0 END) AS official', [FinanceConstants::STATUS_DRAFT])
+            ->selectRaw('SUM(CASE WHEN i.status = ? THEN a.allocated_amount ELSE 0 END) AS reserved', [FinanceConstants::STATUS_DRAFT])
+            ->selectRaw('SUM(CASE WHEN i.id = ? THEN a.allocated_amount ELSE 0 END) AS current_matched', [$invoiceId]);
 
-        // `invoice_unmatched_amount` on a purchase settlement source is a
-        // denormalized read field. It is useful for summaries, but must not
-        // decide whether an invoice can be matched: a delayed source refresh
-        // would otherwise make a valid source disappear from this page.
-        // Candidate eligibility is therefore derived from the immutable
-        // procurement fact plus invoice-allocation facts in this query.
-        $officialInvoiceMatchQuery = FinanceInvoiceAllocation::query()
-            ->join('erp_finance_invoices as matched_invoice', 'matched_invoice.id', '=', 'erp_finance_invoice_allocations.invoice_id')
-            ->where('erp_finance_invoice_allocations.source_business_type', FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE)
-            ->where('erp_finance_invoice_allocations.status', FinanceConstants::ALLOCATION_ACTIVE)
-            ->whereIn('matched_invoice.status', [FinanceConstants::STATUS_CONFIRMED, FinanceConstants::STATUS_RED])
-            ->selectRaw('erp_finance_invoice_allocations.source_document_id, SUM(erp_finance_invoice_allocations.allocated_amount) as total')
-            ->groupBy('erp_finance_invoice_allocations.source_document_id');
-        $officialInvoiceMatches = (clone $officialInvoiceMatchQuery)
-            ->pluck('total', 'source_document_id')
-            ->map(fn ($amount) => Money::normalize((string) $amount))->all();
+        if ($sales) {
+            $pending = SalesInvoiceRequest::query()->where('currency', $invoice->currency)
+                ->where('status', SalesInvoiceRequestService::PENDING)->selectRaw('sales_order_id, SUM(amount) AS pending')->groupBy('sales_order_id');
+            $query = SalesOrder::query()->from('erp_sales_orders as src')
+                ->where('src.customer_id', $partyId)->where('src.order_source', '<>', 'legacy')
+                ->whereIn('src.order_status', ['confirmed', 'closed'])
+                ->leftJoinSub($pending, 'requests', 'requests.sales_order_id', '=', 'src.id')
+                ->select('src.id', 'src.order_date', 'src.sales_order_no', 'src.funding_policy_snapshot', 'src.total_amount',
+                    'src.final_receivable_amount', 'src.short_closed_at', 'requests.pending');
+            $number = 'src.sales_order_no';
+            $date = 'src.order_date';
+        } else {
+            $query = PurchaseSettlementSource::query()->from('erp_purchase_settlement_sources as src')
+                ->where('src.supplier_id', $partyId)
+                ->leftJoin('erp_purchase_receipts as r', 'r.id', '=', 'src.source_receipt_id')
+                ->when($filters['purchase_order_no'] ?? null, fn ($q, $v) => $q->where('src.purchase_order_no_snapshot', 'like', '%'.trim($v).'%'))
+                ->select('src.id', 'src.business_date', 'src.source_document_no', 'src.eligible_amount', 'src.ap_offset_amount',
+                    'src.purchase_order_no_snapshot', 'r.receipt_no');
+            $number = 'src.source_document_no';
+            $date = 'src.business_date';
+        }
+        $query->leftJoinSub($matches, 'm', 'm.source_document_id', '=', 'src.id')
+            ->where('src.currency', $invoice->currency)
+            ->when($filters['settlement_source_no'] ?? null, fn ($q, $v) => $q->where($number, 'like', '%'.trim($v).'%'))
+            ->when($filters['business_date_start'] ?? null, fn ($q, $v) => $q->whereDate($date, '>=', $v))
+            ->when($filters['business_date_end'] ?? null, fn ($q, $v) => $q->whereDate($date, '<=', $v))
+            ->addSelect('m.official', 'm.reserved', 'm.current_matched')->latest($date)->latest('src.id');
 
-        $draftReservationQuery = FinanceInvoiceAllocation::query()
-            ->join('erp_finance_invoices as reservation_invoice', 'reservation_invoice.id', '=', 'erp_finance_invoice_allocations.invoice_id')
-            ->where('erp_finance_invoice_allocations.source_business_type', FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE)
-            ->where('erp_finance_invoice_allocations.status', FinanceConstants::ALLOCATION_ACTIVE)
-            ->where('reservation_invoice.status', FinanceConstants::STATUS_DRAFT)
-            ->selectRaw('erp_finance_invoice_allocations.source_document_id, SUM(erp_finance_invoice_allocations.allocated_amount) as total')
-            ->groupBy('erp_finance_invoice_allocations.source_document_id');
-        $draftReservations = (clone $draftReservationQuery)
-            ->pluck('total', 'source_document_id')
-            ->map(fn ($amount) => Money::maxZero(Money::normalize((string) $amount)))->all();
-
-        $query = PurchaseSettlementSource::query()
-            ->from('erp_purchase_settlement_sources as settlement_source')
-            ->with('receipt:id,receipt_no')
-            ->leftJoinSub($officialInvoiceMatchQuery, 'official_invoice_matches', fn ($join) => $join
-                ->on('official_invoice_matches.source_document_id', '=', 'settlement_source.id'))
-            ->leftJoinSub($draftReservationQuery, 'draft_invoice_reservations', fn ($join) => $join
-                ->on('draft_invoice_reservations.source_document_id', '=', 'settlement_source.id'))
-            ->where('settlement_source.supplier_id', $supplierId)
-            ->where('settlement_source.currency', 'CNY')
-            ->whereRaw('ROUND(settlement_source.eligible_amount - settlement_source.ap_offset_amount - COALESCE(official_invoice_matches.total, 0) - COALESCE(draft_invoice_reservations.total, 0), 2) > 0')
-            ->when($filters['settlement_source_no'] ?? null, fn (Builder $q, string $value) => $q->where('settlement_source.source_document_no', 'like', '%'.trim($value).'%'))
-            ->when($filters['purchase_order_no'] ?? null, fn (Builder $q, string $value) => $q->where('settlement_source.purchase_order_no_snapshot', 'like', '%'.trim($value).'%'))
-            ->when($filters['business_date_start'] ?? null, fn (Builder $q, string $value) => $q->whereDate('settlement_source.business_date', '>=', $value))
-            ->when($filters['business_date_end'] ?? null, fn (Builder $q, string $value) => $q->whereDate('settlement_source.business_date', '<=', $value))
-            ->select('settlement_source.*');
-
-        $summary = (clone $query)->get(['id', 'eligible_amount', 'ap_offset_amount', 'invoice_matched_amount', 'invoice_unmatched_amount'])
-            ->reduce(function (array $carry, PurchaseSettlementSource $source) use ($officialInvoiceMatches, $draftReservations): array {
-                $payable = Money::maxZero(Money::sub((string) $source->eligible_amount, (string) $source->ap_offset_amount));
-                $officialMatched = $officialInvoiceMatches[(int) $source->id] ?? '0.0000';
-                $reservedByDrafts = $draftReservations[(int) $source->id] ?? '0.0000';
-                $available = Money::maxZero(Money::sub(Money::sub($payable, $officialMatched), $reservedByDrafts));
-                $carry['payable_amount'] = Money::add($carry['payable_amount'], Money::normalize($payable, 2));
-                $carry['invoiced_amount'] = Money::add($carry['invoiced_amount'], Money::normalize($officialMatched, 2));
-                $carry['available_amount'] = Money::add($carry['available_amount'], Money::normalize($available, 2));
-                return $carry;
-            }, ['payable_amount' => '0.0000', 'invoiced_amount' => '0.0000', 'available_amount' => '0.0000']);
-        $page = $query->latest('business_date')->latest('id')->paginate($perPage);
-
-        return [
-            ...$page->toArray(),
-            'data' => $page->getCollection()->map(function (PurchaseSettlementSource $source) use ($currentInvoiceMatches, $officialInvoiceMatches, $draftReservations): array {
-                $current = $currentInvoiceMatches[(int) $source->id] ?? '0.0000';
-                $payable = Money::maxZero(Money::sub((string) $source->eligible_amount, (string) $source->ap_offset_amount));
-                $officialMatched = $officialInvoiceMatches[(int) $source->id] ?? '0.0000';
-                $reservedByDrafts = $draftReservations[(int) $source->id] ?? '0.0000';
-                $available = Money::maxZero(Money::sub(Money::sub($payable, $officialMatched), $reservedByDrafts));
-                return [
-                    'id' => $source->id,
-                    'source_business_type' => FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE,
-                    'settlement_source_no' => $source->source_document_no,
-                    'purchase_order_no' => $source->purchase_order_no_snapshot,
-                    'receipt_no' => $source->receipt?->receipt_no,
-                    'business_date' => $source->business_date?->toDateString(),
-                    'current_payable_amount' => Money::normalize($payable, 2),
-                    'invoiced_amount' => Money::normalize($officialMatched, 2),
-                    'current_invoice_matched_amount' => Money::normalize($current, 2),
-                    'available_amount' => Money::normalize($available, 2),
-                    'reserved_by_draft_amount' => Money::normalize($reservedByDrafts, 2),
-                ];
-            })->values(),
-            'summary' => $summary,
-        ];
+        // 销售应收优先取冻结快照。复用领域计算，逐行累计筛选汇总，仅保留当前分页的记录。
+        $summary = ['currency' => $invoice->currency, 'payable_amount' => '0.0000', 'invoiced_amount' => '0.0000', 'available_amount' => '0.0000'];
+        $page = LengthAwarePaginator::resolveCurrentPage();
+        $offset = ($page - 1) * $perPage;
+        $total = 0;
+        $rows = [];
+        foreach ($query->cursor() as $source) {
+            $gross = $sales ? $this->settlements->receivableAmount($source)
+                : Money::sub(Money::settle((string) $source->eligible_amount), Money::settle((string) $source->ap_offset_amount));
+            $official = Money::settle((string) ($source->official ?? '0'));
+            $draft = Money::settle((string) ($source->reserved ?? '0'));
+            $reserved = Money::add($draft, (string) ($source->pending ?? '0'));
+            $available = Money::settle(Money::sub(Money::sub($gross, $official), $reserved));
+            if (Money::compare($available, '0') <= 0) continue;
+            $summary['payable_amount'] = Money::add($summary['payable_amount'], $gross);
+            $summary['invoiced_amount'] = Money::add($summary['invoiced_amount'], $official);
+            $summary['available_amount'] = Money::add($summary['available_amount'], $available);
+            if ($total++ < $offset || count($rows) >= $perPage) continue;
+            $rows[] = [
+                'id' => $source->id, 'source_business_type' => $type, 'currency' => $invoice->currency,
+                'settlement_source_no' => $sales ? $source->sales_order_no : $source->source_document_no,
+                'purchase_order_no' => $source->purchase_order_no_snapshot, 'receipt_no' => $source->receipt_no,
+                'business_date' => ($sales ? $source->order_date : $source->business_date)?->toDateString(),
+                'current_payable_amount' => Money::settle($gross), 'invoiced_amount' => $official,
+                'current_invoice_matched_amount' => Money::settle((string) ($source->current_matched ?? '0')),
+                'available_amount' => $available, 'reserved_by_draft_amount' => $draft,
+            ];
+        }
+        $result = new LengthAwarePaginator($rows, $total, $perPage, $page, ['path' => LengthAwarePaginator::resolveCurrentPath()]);
+        return [...$result->toArray(), 'summary' => $summary, 'summary_by_currency' => [$summary]];
     }
 
     /**
@@ -152,7 +159,7 @@ class FinanceInvoiceQueryService
      */
     public function detail(int $invoiceId, int $matchPerPage, int $matchPage, int $logPerPage, int $logPage): array
     {
-        $invoice = FinanceInvoice::query()->findOrFail($invoiceId);
+        $invoice = $this->withRedUsage(FinanceInvoice::query())->findOrFail($invoiceId);
         $matched = $this->matchedTotals([$invoice->id])[$invoice->id] ?? '0.0000';
         $matches = FinanceInvoiceAllocation::query()
             ->where('invoice_id', $invoice->id)
@@ -164,6 +171,9 @@ class FinanceInvoiceQueryService
             ->pluck('source_document_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
         $sources = PurchaseSettlementSource::query()->with('receipt:id,receipt_no')
             ->whereIn('id', $sourceIds)->get()->keyBy('id');
+
+        $salesIds = $matches->getCollection()->where('source_business_type', FinanceConstants::SOURCE_SALES_ORDER)->pluck('source_document_id');
+        $salesOrders = SalesOrder::query()->whereIn('id', $salesIds)->get(['id', 'order_date'])->keyBy('id');
 
         $logs = FinanceOperationLog::query()
             ->where('document_type', 'finance_invoice')
@@ -183,16 +193,27 @@ class FinanceInvoiceQueryService
             ])->values(),
             'match_history' => [
                 ...$matches->toArray(),
-                'data' => $matches->getCollection()->map(function (FinanceInvoiceAllocation $allocation) use ($sources): array {
-                    $source = $sources->get((int) $allocation->source_document_id);
+                'data' => $matches->getCollection()->map(function (FinanceInvoiceAllocation $allocation) use ($sources, $salesOrders): array {
+                    $id = (int) $allocation->source_document_id;
+                    $source = $allocation->source_business_type === FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE ? $sources->get($id) : null;
+                    $order = $allocation->source_business_type === FinanceConstants::SOURCE_SALES_ORDER ? $salesOrders->get($id) : null;
                     return [
                         'id' => $allocation->id,
                         'source_business_type' => $allocation->source_business_type,
-                        'source_business_type_label' => $allocation->source_business_type === FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE ? '采购结算单' : $allocation->source_business_type,
+                        'source_business_type_label' => match ($allocation->source_business_type) {
+                            FinanceConstants::SOURCE_PURCHASE_SETTLEMENT_SOURCE => '采购结算单',
+                            FinanceConstants::SOURCE_SALES_ORDER => '销售订单',
+                            FinanceConstants::SOURCE_SALES_ORDER_REFUND => '销售退款',
+                            FinanceConstants::SOURCE_PURCHASE_RECEIPT => '采购到货单',
+                            FinanceConstants::SOURCE_PURCHASE_RETURN_AP_OFFSET => '采购退货抵扣',
+                            FinanceConstants::SOURCE_PURCHASE_RETURN_SUPPLIER_REFUND => '采购退款',
+                            FinanceConstants::SOURCE_PURCHASE_EXCHANGE => '采购换货',
+                            default => $allocation->source_business_type,
+                        },
                         'source_document_no' => $allocation->source_document_no,
                         'purchase_order_no' => $source?->purchase_order_no_snapshot,
                         'receipt_no' => $source?->receipt?->receipt_no,
-                        'business_date' => $source?->business_date?->toDateString(),
+                        'business_date' => $source?->business_date?->toDateString() ?? $order?->order_date?->toDateString(),
                         'source_amount_snapshot' => Money::normalize((string) $allocation->source_amount_snapshot),
                         'allocated_amount' => Money::normalize((string) $allocation->allocated_amount),
                         'tax_amount' => null,
@@ -218,17 +239,18 @@ class FinanceInvoiceQueryService
     public function redPreview(int $invoiceId, ?int $draftId = null): array
     {
         $invoice = FinanceInvoice::query()->findOrFail($invoiceId);
-        if ($invoice->invoice_direction !== FinanceConstants::INVOICE_PURCHASE
-            || $invoice->currency !== 'CNY'
+        if (!in_array($invoice->invoice_direction, [FinanceConstants::INVOICE_PURCHASE, FinanceConstants::INVOICE_SALES], true)
             || $invoice->status !== FinanceConstants::STATUS_CONFIRMED
             || $invoice->red_invoice_of_id !== null) {
-            throw \Illuminate\Validation\ValidationException::withMessages(['invoice_id' => '仅已确认的 CNY 采购蓝票可开具红字发票。']);
+            throw ValidationException::withMessages(['invoice_id' => '仅已确认的进项或销项蓝票可开具红字发票。']);
         }
+        $this->rates->assertEnabledCurrency($invoice->currency);
         $draft = null;
         if ($draftId !== null) {
             $draft = $invoice->redInvoices()->where('status', FinanceConstants::STATUS_DRAFT)->find($draftId);
-            if (!$draft) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['draft_id' => '红冲草稿不存在、已确认或不属于当前蓝票。']);
+            if (!$draft || $draft->currency !== $invoice->currency || $draft->invoice_direction !== $invoice->invoice_direction
+                || $draft->party_type !== $invoice->party_type || (int) $draft->party_id !== (int) $invoice->party_id) {
+                throw ValidationException::withMessages(['draft_id' => '红冲草稿不存在、已确认或不属于当前蓝票。']);
             }
         }
         // 其他草稿预占可红冲额度，但尚未入账。继续当前草稿时不能再减去自身金额。
@@ -240,7 +262,7 @@ class FinanceInvoiceQueryService
             ->first();
 
         return [
-            'invoice' => $this->payload($invoice, $this->matchedTotals([$invoice->id])[$invoice->id] ?? '0.0000'),
+            'invoice' => $this->payload($invoice->setAttribute('red_used_amount', $used->gross), $this->matchedTotals([$invoice->id])[$invoice->id] ?? '0.0000'),
             'draft' => $draft ? $this->redDraftPayload($draft) : null,
             'red_total_amount' => Money::normalize((string) ($used->confirmed_gross ?? '0')),
             'red_total_excl_tax' => Money::normalize((string) ($used->confirmed_net ?? '0')),
@@ -263,31 +285,36 @@ class FinanceInvoiceQueryService
     private function baseQuery(array $filters): Builder
     {
         $query = FinanceInvoice::query()
-            ->where('currency', 'CNY')
+            ->when($filters['currency'] ?? null, fn ($q, $v) => $q->where('currency', $v))
             ->when($filters['invoice_direction'] ?? null, fn (Builder $q, string $value) => $q->where('invoice_direction', $value))
             ->when($filters['supplier_keyword'] ?? null, function (Builder $q, string $value): void {
                 $q->where('party_name_snapshot', 'like', '%'.trim($value).'%');
             })
             ->when($filters['invoice_no'] ?? null, fn (Builder $q, string $value) => $q->where('invoice_no', 'like', '%'.trim($value).'%'))
             ->when($filters['invoice_code'] ?? null, fn (Builder $q, string $value) => $q->where('invoice_code', 'like', '%'.trim($value).'%'))
-            ->when($filters['status'] ?? null, fn (Builder $q, string $value) => $q->where('status', $value))
+            ->when($filters['status'] ?? null, function (Builder $q, string $value) {
+                if ($value === 'pending_red') {
+                    $q->where(fn ($rows) => $rows->where('status', 'pending_red')->orWhere(fn ($red) => $red
+                        ->where('status', FinanceConstants::STATUS_DRAFT)->whereNotNull('red_invoice_of_id')));
+                } else {
+                    $q->where('status', $value);
+                }
+            })
             ->when($filters['invoice_date_start'] ?? null, fn (Builder $q, string $value) => $q->whereDate('invoice_date', '>=', $value))
             ->when($filters['invoice_date_end'] ?? null, fn (Builder $q, string $value) => $q->whereDate('invoice_date', '<=', $value))
             ->when($filters['received_date_start'] ?? null, fn (Builder $q, string $value) => $q->whereDate('received_date', '>=', $value))
             ->when($filters['received_date_end'] ?? null, fn (Builder $q, string $value) => $q->whereDate('received_date', '<=', $value));
 
-        if (($filters['match_status'] ?? null) === 'unmatched') {
+        $match = $filters['match_status'] ?? null;
+        if (in_array($match, ['pending', 'unmatched', 'partial', 'matched'], true)) {
             $query->whereNull('red_invoice_of_id')->where('status', '!=', FinanceConstants::STATUS_RED);
-            $query->whereRaw('(amount_incl_tax - (select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)) > 0', [FinanceConstants::ALLOCATION_ACTIVE]);
-        }
-        if (($filters['match_status'] ?? null) === 'matched') {
-            $query->whereNull('red_invoice_of_id')->where('status', '!=', FinanceConstants::STATUS_RED);
-            $query->whereRaw('(amount_incl_tax - (select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)) <= 0', [FinanceConstants::ALLOCATION_ACTIVE]);
-        }
-        if (($filters['match_status'] ?? null) === 'partial') {
-            $query->whereNull('red_invoice_of_id')->where('status', '!=', FinanceConstants::STATUS_RED);
-            $query->whereRaw('(select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?) > 0', [FinanceConstants::ALLOCATION_ACTIVE]);
-            $query->whereRaw('(amount_incl_tax - (select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)) > 0', [FinanceConstants::ALLOCATION_ACTIVE]);
+            $allocated = '(select COALESCE(sum(allocated_amount), 0) from erp_finance_invoice_allocations where invoice_id = erp_finance_invoices.id and status = ?)';
+            $active = [FinanceConstants::ALLOCATION_ACTIVE];
+            // “待匹配”按剩余金额筛选。“未匹配”和“部分匹配”还要区分是否已有有效分摊。
+            if ($match === 'pending') $query->where('status', '!=', FinanceConstants::STATUS_VOIDED);
+            if ($match === 'unmatched') $query->whereRaw("$allocated <= 0", $active);
+            if ($match === 'partial') $query->whereRaw("$allocated > 0", $active);
+            $query->whereRaw("amount_incl_tax - $allocated ".($match === 'matched' ? '<= 0' : '> 0'), $active);
         }
 
         return $query;
@@ -295,29 +322,19 @@ class FinanceInvoiceQueryService
 
     private function summary(Builder $query): array
     {
-        $rows = $query->get(['id', 'amount_incl_tax', 'status', 'red_invoice_of_id']);
-        $ids = $rows->pluck('id')->all();
-        $matched = $this->matchedTotals($ids);
-        $total = '0.0000'; $confirmed = '0.0000'; $unmatched = '0.0000'; $pendingRed = '0.0000';
-        foreach ($rows as $invoice) {
-            $amount = Money::normalize((string) $invoice->amount_incl_tax);
-            if ($invoice->status === FinanceConstants::STATUS_DRAFT && $invoice->red_invoice_of_id !== null) {
-                $pendingRed = Money::add($pendingRed, $amount);
-                continue;
-            }
-            $isRed = $invoice->status === FinanceConstants::STATUS_RED;
-            $signedAmount = $isRed ? Money::negate($amount) : $amount;
-            $total = Money::add($total, $signedAmount);
-            if ($invoice->status === FinanceConstants::STATUS_CONFIRMED) $confirmed = Money::add($confirmed, $amount);
-            // A confirmed red invoice is an immutable reversal fact, never a
-            // new document waiting for source matching. Its negative match is
-            // intentionally excluded from the ordinary "待匹配" bucket.
-            if (! $isRed && Money::compare(Money::sub($amount, $matched[(int) $invoice->id] ?? '0.0000'), '0') > 0) {
-                $unmatched = Money::add($unmatched, $amount);
-            }
-            if ($invoice->status === 'pending_red') $pendingRed = Money::add($pendingRed, $amount);
-        }
-        return ['invoice_total_amount' => $total, 'confirmed_amount' => $confirmed, 'unmatched_amount' => $unmatched, 'pending_red_amount' => $pendingRed];
+        // 先对每张发票的有效匹配求和，再按币种分组，避免一票多行引起票面金额重复累计。
+        $matches = FinanceInvoiceAllocation::query()->where('status', FinanceConstants::ALLOCATION_ACTIVE)
+            ->selectRaw('invoice_id, SUM(allocated_amount) AS matched')->groupBy('invoice_id');
+        return $query->leftJoinSub($matches, 'm', 'm.invoice_id', '=', 'erp_finance_invoices.id')
+            ->select('currency')
+            ->selectRaw("SUM(CASE WHEN status = 'draft' AND red_invoice_of_id IS NOT NULL THEN 0
+                WHEN status = 'red' THEN -amount_incl_tax ELSE amount_incl_tax END) AS invoice_total_amount")
+            ->selectRaw("SUM(CASE WHEN status = 'confirmed' THEN amount_incl_tax ELSE 0 END) AS confirmed_amount")
+            ->selectRaw("SUM(CASE WHEN status NOT IN ('red', 'voided') AND red_invoice_of_id IS NULL
+                THEN GREATEST(0, amount_incl_tax - COALESCE(m.matched, 0)) ELSE 0 END) AS unmatched_amount")
+            ->selectRaw("SUM(CASE WHEN status = 'pending_red' OR (status = 'draft' AND red_invoice_of_id IS NOT NULL)
+                THEN amount_incl_tax ELSE 0 END) AS pending_red_amount")
+            ->groupBy('currency')->orderBy('currency')->get()->toArray();
     }
 
     private function payload(FinanceInvoice $invoice, string $matched): array
@@ -330,6 +347,8 @@ class FinanceInvoiceQueryService
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'received_date' => $invoice->received_date?->toDateString(),
             'matched_amount' => $matched,
+            'red_remaining_amount' => !$isRed && $invoice->status === FinanceConstants::STATUS_CONFIRMED
+                ? Money::maxZero(Money::sub($amount, (string) ($invoice->red_used_amount ?? '0'))) : '0.0000',
             'unmatched_amount' => $unmatched,
             'match_status' => $isRed ? 'red' : (Money::compare($matched, '0') <= 0 ? 'unmatched' : (Money::compare($unmatched, '0') <= 0 ? 'matched' : 'partial')),
         ];

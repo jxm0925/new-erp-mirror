@@ -8,7 +8,7 @@ export function priceCheckText(line, unitName = '') {
   const source = line.same_supplier ? '该供应商上次' : `其他供应商（${line.last_supplier_name || '-'}）最近`
   const diff = Number(line.diff_percent || 0)
   const trend = diff > 0 ? `高 ${diff}%` : diff < 0 ? `低 ${Math.abs(diff)}%` : '持平'
-  return `${line.item_name || line.item_code}：本次 ¥${formatPurchasePrice(line.current_base_price)}${unit}，比${source}（${line.last_date || '-'}，¥${formatPurchasePrice(line.last_base_price)}${unit}）${trend}`
+  return `${line.item_name || line.item_code}：本次 ${line.currency || 'CNY'} ${formatPurchasePrice(line.current_base_price)}${unit}，比${source}（${line.last_date || '-'}，${line.currency || 'CNY'} ${formatPurchasePrice(line.last_base_price)}${unit}）${trend}`
 }
 
 export function priceWarnings(result) {

@@ -18,11 +18,28 @@
         <div><span>本阶段停留</span><b>{{ opportunity.stage_age_days === undefined ? '—' : opportunity.stage_age_days + ' 天' }}</b></div>
       </div>
       <div class="crm-opportunity-section"><crm-progress-controls scope="opportunity" :subject="opportunity" :metadata="metadata" @changed="changed" @refresh="changed" /></div>
-      <el-tabs v-model="tab" @tab-click="loadTab"><el-tab-pane label="概览" name="overview" /><el-tab-pane label="图纸需求" name="drawing_requests" /><el-tab-pane label="业务附件" name="files" /><el-tab-pane v-if="canViewOrder" label="关联订单" name="orders" /><el-tab-pane label="跟进记录" name="followups" /><el-tab-pane label="阶段历史" name="logs" /></el-tabs>
-      <small class="crm-sub">在此发起技术图纸需求并完善产品方案。</small><slot v-if="tab === 'drawing_requests'" name="drawing-requests" :subject="{ type: 'opportunity', id: opportunity.id }" :editable="allowed.file" :session="session" :changed="changed" />
+      <el-tabs v-model="tab" @tab-click="loadTab()"><el-tab-pane label="概览" name="overview" /><el-tab-pane label="图纸需求" name="drawing_requests" /><el-tab-pane label="业务附件" name="files" /><el-tab-pane v-if="canViewOrder" label="关联订单" name="orders" /><el-tab-pane :label="followups.loaded ? `跟进记录 (${followups.total})` : '跟进记录'" name="followups" /><el-tab-pane label="阶段历史" name="logs" /></el-tabs>
+      <small class="crm-sub">在此发起技术图纸需求并完善产品方案。</small><slot v-if="visible && tab === 'drawing_requests'" name="drawing-requests" :subject="{ type: 'opportunity', id: opportunity.id }" :editable="allowed.file" :session="session" :changed="changed" />
       <section v-if="tab === 'overview'" class="crm-box">
         <h3 class="crm-section-title">商机概览</h3>
-        <el-descriptions :column="2" border size="small"><el-descriptions-item label="商机编号">{{ opportunity.opportunity_no }}</el-descriptions-item><el-descriptions-item label="业务线">{{ opportunity.business_line || '—' }}</el-descriptions-item><el-descriptions-item label="对接人">{{ opportunity.contact_name || '—' }}</el-descriptions-item><el-descriptions-item label="当前状态">{{ opportunity.status_label }} · {{ opportunity.stage_label }}</el-descriptions-item><el-descriptions-item label="采购需求" :span="2">{{ opportunity.demand_summary || '—' }}</el-descriptions-item><el-descriptions-item label="最近跟进">{{ date(opportunity.last_contact_at) }}</el-descriptions-item><el-descriptions-item label="下次跟进">{{ date(opportunity.next_contact_at) }}</el-descriptions-item><el-descriptions-item label="下次计划" :span="2">{{ opportunity.next_plan || '—' }}</el-descriptions-item><template v-if="opportunity.status === 'lost'"><el-descriptions-item label="丢单原因">{{ opportunity.lost_reason }}</el-descriptions-item><el-descriptions-item label="竞品 / 去向">{{ opportunity.lost_destination }}</el-descriptions-item><el-descriptions-item label="丢单说明" :span="2">{{ opportunity.lost_note }}</el-descriptions-item></template></el-descriptions>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="商机编号">{{ opportunity.opportunity_no }}</el-descriptions-item>
+          <el-descriptions-item label="业务线">{{ opportunity.business_line || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="对接人">{{ opportunity.contact_name || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="当前状态">{{ opportunity.status_label }} · {{ opportunity.stage_label }}</el-descriptions-item>
+          <el-descriptions-item label="采购需求" :span="2">{{ opportunity.demand_summary || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="最近跟进" :span="2">
+            {{ date(opportunity.latest_followup_at || opportunity.last_contact_at) }}
+            <span v-if="opportunity.latest_followup_summary" class="crm-opportunity-content"> · {{ opportunity.latest_followup_summary }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="下次跟进">{{ date(opportunity.next_contact_at) }}</el-descriptions-item>
+          <el-descriptions-item label="下次计划">{{ opportunity.next_plan || '—' }}</el-descriptions-item>
+          <template v-if="opportunity.status === 'lost'">
+            <el-descriptions-item label="丢单原因">{{ opportunity.lost_reason }}</el-descriptions-item>
+            <el-descriptions-item label="竞品 / 去向">{{ opportunity.lost_destination }}</el-descriptions-item>
+            <el-descriptions-item label="丢单说明" :span="2">{{ opportunity.lost_note }}</el-descriptions-item>
+          </template>
+        </el-descriptions>
       </section>
       <section v-if="tab === 'files'" v-loading="files.loading">
         <div class="crm-inline crm-opportunity-section"><h3 class="crm-section-title">客户来图与业务附件</h3><el-button v-if="allowed.file" class="crm-actions" size="mini" @click="openAction('file')">上传业务附件</el-button></div>
@@ -37,14 +54,31 @@
       </section>
       <section v-if="tab === 'followups'" v-loading="followups.loading">
         <div class="crm-inline crm-opportunity-section"><h3 class="crm-section-title">跟进记录</h3><el-button v-if="allowed.follow" class="crm-actions" type="success" size="mini" @click="openFollowup()">记录跟进</el-button></div>
-        <el-timeline><el-timeline-item v-for="row in followups.rows" :key="row.id" :timestamp="date(row.contacted_at) + ' · ' + (row.operator_name || row.created_by_name || '')" color="#008b4b"><div class="crm-box"><div class="crm-inline"><b>{{ row.method }} · {{ row.contact_name }}</b><el-tag size="mini" type="success">{{ row.result }}</el-tag><el-button v-if="row.can_edit" type="text" size="mini" class="crm-actions" @click="openFollowup(row)">修改</el-button></div><p class="crm-opportunity-content">{{ row.content }}</p><span class="crm-sub">下次联系 {{ date(row.next_contact_at) }} · {{ row.next_plan }}</span><crm-attachments v-if="(row.attachments || []).length" :value="row.attachments" readonly /></div></el-timeline-item></el-timeline><el-empty v-if="!followups.loading && !followups.rows.length" description="暂无跟进记录" :image-size="65" />
+        <el-timeline class="followup-timeline">
+          <el-timeline-item v-for="row in followups.rows" :key="row.id" :timestamp="date(row.contacted_at) + ' · ' + (row.operator_name || row.created_by_name || '')" color="#008b4b">
+            <div class="crm-box">
+              <div class="crm-inline followup-head">
+                <span class="stage-badge" :class="{ 'is-opportunity': row.subject_type === 'opportunity' }">
+                  {{ row.subject_type_label || (row.subject_type === 'lead' ? '线索阶段' : '商机阶段') }}
+                </span>
+                <b>{{ row.method }} · {{ row.contact_name }}</b>
+                <el-tag size="mini" type="success">{{ row.result }}</el-tag>
+                <el-button v-if="row.can_edit" type="text" size="mini" class="crm-actions" @click="openFollowup(row)">修改</el-button>
+              </div>
+              <p class="crm-opportunity-content">{{ row.content }}</p>
+              <span class="crm-sub">下次联系 {{ date(row.next_contact_at) }} · {{ row.next_plan }}</span>
+              <crm-attachments v-if="(row.attachments || []).length" :value="row.attachments" readonly />
+            </div>
+          </el-timeline-item>
+        </el-timeline>
+        <el-empty v-if="!followups.loading && !followups.rows.length" description="暂无跟进记录" :image-size="65" />
         <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="followups.total" :current-page.sync="followups.page" :page-size="10" @current-change="loadFollowups" /></div>
       </section>
       <section v-if="tab === 'logs'" v-loading="logs.loading"><el-timeline><el-timeline-item v-for="row in logs.rows" :key="row.id" :timestamp="date(row.created_at) + ' · ' + (row.operator_name || '系统')" color="#008b4b"><b class="crm-opportunity-content">{{ row.summary || row.action }}</b><span v-if="row.reason" class="crm-sub crm-opportunity-content">{{ row.reason }}</span><span v-if="row.from_stage || row.to_stage" class="crm-sub">{{ historicalStage(row.from_stage, row.from_stage_label) }} → {{ historicalStage(row.to_stage, row.to_stage_label) }}</span></el-timeline-item></el-timeline><el-empty v-if="!logs.loading && !logs.rows.length" description="暂无阶段历史" :image-size="65" /><div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="logs.total" :current-page.sync="logs.page" :page-size="10" @current-change="loadLogs" /></div></section>
     </div>
     <div slot="footer" class="crm-footer"><el-button v-if="allowed.edit" size="small" :disabled="loading" @click="$refs.form.open({id: opportunity.id})">编辑</el-button><el-button v-if="allowed.lose" size="small" type="danger" plain :disabled="loading" @click="openAction('lose')">丢单</el-button><el-button v-if="allowed.follow" size="small" :disabled="loading" @click="openFollowup()">记录跟进</el-button><el-button v-if="allowed.stage" size="small" type="success" :disabled="loading" @click="openAction('stage')">推进阶段</el-button><el-button size="small" @click="close">关闭</el-button></div>
     <template v-if="visible"><crm-opportunity-form-dialog :key="'form-' + session" ref="form" @saved="changed" /><crm-followup-dialog :key="'follow-' + session" ref="follow" @saved="changed" /><sales-order-attachment-preview-dialog :key="'preview-' + session" :visible.sync="previewVisible" :file="previewFile" :preview-request="downloadAttachment" :download-request="downloadAttachment" /></template>
-    <el-dialog class="crm-dialog" :title="actionTitle" :visible.sync="action.visible" :width="action.mode === 'stage' ? '660px' : '620px'" append-to-body :close-on-click-modal="false" :before-close="closeAction">
+    <el-dialog v-if="visible" class="crm-dialog" :title="actionTitle" :visible.sync="action.visible" :width="action.mode === 'stage' ? '660px' : '620px'" append-to-body :close-on-click-modal="false" :before-close="closeAction">
       <el-descriptions :column="1" border size="small"><el-descriptions-item label="商机">{{ action.subject.name }}</el-descriptions-item><el-descriptions-item label="当前阶段">{{ action.subject.stage_label }}</el-descriptions-item></el-descriptions>
       <el-form label-width="100px" size="small" :disabled="action.saving">
         <template v-if="action.mode === 'stage'">
@@ -119,7 +153,7 @@ import CrmOpportunityFormDialog from './CrmOpportunityFormDialog.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import '@/styles/crm.css'
-const page = () => ({ rows: [], total: 0, page: 1, loading: false, sequence: 0 })
+const page = () => ({ rows: [], total: 0, page: 1, loading: false, loaded: false, sequence: 0 })
 const blankAction = () => ({ visible: false, mode: '', saving: false, uploading: false, subject: {}, file: null, form: {}, attachments: [] })
 export default {
   name: 'CrmOpportunityDetailDialog',
@@ -142,6 +176,10 @@ export default {
     },
     drawingRequestRefs() { return { pending_removal: [], retained_history: [], ...((this.action.file || {}).drawing_request_refs || {}) } },
   },
+  watch: {
+    '$route.fullPath': 'dismissDetail'
+  },
+  deactivated() { this.dismissDetail() },
   beforeDestroy() { this.session += 1; this.actionSession += 1 },
   methods: {
     openAi(agent) {
@@ -163,7 +201,7 @@ export default {
     statusText,
     downloadAttachment: downloadCrmAttachment,
     shortDate(value) { return erpDateTime(value,10) || '—' },
-    money(value,currency) { return value === null || value === undefined || value === '' ? '—' : `${currency || 'CNY'} ${displayMoney(value)}` },
+    money(value,currency) { return value === null || value === undefined || value === '' ? '—' : `${currency || this.metadata.base_currency || '—'} ${displayMoney(value)}` },
     stageIndex(key) { const index = this.stageKeys.indexOf(key); return index >= 0 ? index : Object.values(this.stages).indexOf(stageLabel(this.metadata, 'opportunity', this.opportunity, key)) },
     historicalStage(value, label) { return stageLabel(this.metadata, 'opportunity', this.opportunity, value, label) || '—' },
     stageClass(key) { const index = this.stageIndex(key); const current = this.stageIndex(this.opportunity.stage); return { current: this.opportunity.status === 'open' && index === current, done: index < current || this.opportunity.status === 'won' } },
@@ -178,11 +216,23 @@ export default {
       this.tab = 'overview'
       this.files = page(); this.orders = page(); this.followups = page(); this.logs = page()
       this.action = blankAction(); this.actionSession += 1
-      try { const { data } = await getCrmOpportunityMetadata(); if (session !== this.session || !this.visible) return; this.metadata = data.data || data; await this.load(); if (session === this.session && this.visible && !this.error) this.loadTab() }
+      try { const { data } = await getCrmOpportunityMetadata(); if (session !== this.session || !this.visible) return; this.metadata = data.data || data; await this.load(); if (session === this.session && this.visible && !this.error) this.loadTab(true) }
       catch (error) { if (session === this.session) this.error = crmError(error,'商机加载失败') }
       finally { if (session === this.session) this.loading = false }
     },
-    close() { if (this.action.saving) return; this.session += 1; this.actionSession += 1; this.visible = false; this.action.visible = false; this.previewVisible = false },
+    close() {
+      if (!this.action.saving) this.dismissDetail()
+    },
+    // 全局切页只暂挂带 before-close 的弹窗。离页必须结束本次详情，避免恢复时重开或旧请求回写。
+    dismissDetail() {
+      if (!this.visible) return
+      this.session += 1
+      this.actionSession += 1
+      this.visible = false
+      this.action = blankAction()
+      this.previewVisible = false
+      this.previewFile = null
+    },
     async load() {
       const id = this.opportunity.id; const session = this.session; const sequence = ++this.sequence
       this.loading = true
@@ -190,7 +240,17 @@ export default {
       catch (error) { if (session === this.session && sequence === this.sequence) this.error = crmError(error,'商机加载失败') }
       finally { if (session === this.session && sequence === this.sequence) this.loading = false }
     },
-    loadTab() { if (this.tab === 'files') return this.loadFiles(); if (this.tab === 'orders') return this.loadOrders(); if (this.tab === 'followups') return this.loadFollowups(); if (this.tab === 'logs') return this.loadLogs() },
+    loadTab(refresh = false) {
+      // 详情打开和保存后同时更新跟进总数，切到时间轴时复用已预载的分页。
+      if (this.tab === 'followups') {
+        if (refresh || (!this.followups.loading && !this.followups.loaded)) return this.loadFollowups()
+        return
+      }
+      if (refresh) this.loadFollowups()
+      if (this.tab === 'files') return this.loadFiles()
+      if (this.tab === 'orders') return this.loadOrders()
+      if (this.tab === 'logs') return this.loadLogs()
+    },
     loadFiles() { return this.loadPage('files', listCrmOpportunityFiles) },
     loadOrders() { return this.loadPage('orders', listCrmOpportunityOrders) },
     loadLogs() { return this.loadPage('logs', listCrmOpportunityLogs) },
@@ -201,15 +261,34 @@ export default {
       state.loading = true
       try {
         const {data} = await request(id,{page:currentPage,per_page:10}); if (session !== this.session || sequence !== this[key].sequence || !this.visible) return
-        state.rows = data.data || []; state.total = data.total || 0
+        state.rows = data.data || []; state.total = data.total || 0; state.loaded = true
         const lastPage = Math.max(1,Math.ceil(state.total / 10))
         if (key === 'files' && currentPage > lastPage) { state.page = lastPage; await this.loadFiles() }
       }
-      catch (error) { if (session === this.session && sequence === this[key].sequence) this.$message.error(crmError(error,'记录加载失败')) }
+      catch (error) {
+        if (session !== this.session || sequence !== this[key].sequence) return
+        state.loaded = false
+        if (key === 'followups') { state.rows = []; state.total = 0 }
+        this.$message.error(crmError(error,'记录加载失败'))
+      }
       finally { if (session === this.session && sequence === this[key].sequence) state.loading = false }
     },
-    async changed() { const session = this.session; await this.load(); if (session !== this.session || !this.visible) return; await this.loadTab(); if (session === this.session && this.visible) this.$emit('changed',this.opportunity) },
-    openFollowup(row) { this.$refs.follow.open({subject_type:'opportunity',subject_id:this.opportunity.id,customer_id:this.opportunity.customer_id,customer_name:this.opportunity.customer_name,opportunity_name:this.opportunity.name,contact_name:this.opportunity.contact_name,delegated:this.opportunity.delegated,contacts:this.opportunity.contacts || []},row) },
+    async changed() { const session = this.session; await this.load(); if (session !== this.session || !this.visible) return; await this.loadTab(true); if (session === this.session && this.visible) this.$emit('changed',this.opportunity) },
+    openFollowup(row) {
+      // 跟进弹窗按原所属对象重新取进度和业务版本，跨阶段修改不能借用当前商机的联系人范围。
+      const type = row ? row.subject_type : 'opportunity'
+      this.$refs.follow.open({
+        subject_type: type,
+        subject_id: row ? row.subject_id : this.opportunity.id,
+        customer_id: this.opportunity.customer_id,
+        customer_name: this.opportunity.customer_name,
+        lead_no: this.opportunity.source_lead_no,
+        opportunity_name: this.opportunity.name,
+        contact_name: row ? row.contact_name : this.opportunity.contact_name,
+        delegated: row ? row.delegated : this.opportunity.delegated,
+        contacts: type === 'opportunity' ? this.opportunity.contacts || [] : []
+      }, row)
+    },
     createOrder() { this.$router.push({path:'/sales/orders/create',query:{opportunity_id:this.opportunity.id}}); this.close() },
     viewOrder(row) { this.$router.push(`/sales/orders/${row.id}/detail`); this.close() },
     preview(row) { const file = row.attachment || {}; this.previewFile = { ...file, attachment_id:file.id, file_name:file.name, can_preview:['application/pdf','image/jpeg','image/png','image/webp'].includes(file.mime_type), can_download:true }; this.previewVisible = true },
@@ -277,6 +356,34 @@ export default {
 </script>
 
 <style scoped>
+.followup-timeline {
+  padding-left: 4px;
+  overflow-wrap: anywhere;
+}
+.followup-head > * {
+  min-width: 0;
+}
+.followup-head .el-tag {
+  height: auto;
+  white-space: normal;
+}
+.followup-head .stage-badge,
+.followup-head .el-button {
+  flex: none;
+}
+.stage-badge {
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+}
+.stage-badge.is-opportunity {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #00763f;
+}
 .file-limit-warning {
   margin-bottom: 8px;
   line-height: 1.5;

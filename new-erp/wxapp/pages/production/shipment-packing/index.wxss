@@ -15,8 +15,6 @@
   border-radius: 0 0 44rpx 44rpx;
 }
 
-.station-search,
-.station-quality,
 .station-product,
 .station-action,
 .station-labor,
@@ -26,35 +24,9 @@
   gap: 14rpx;
 }
 
-.station-search,
-.station-quality,
 .mt-error,
 .mt-empty {
   position: relative;
-}
-
-.station-search {
-  margin-bottom: 22rpx;
-  padding: 8rpx 10rpx 8rpx 26rpx;
-  border-radius: 999rpx;
-  background: #fff;
-  line-height: 1;
-}
-
-.station-search-input {
-  flex: 1;
-  height: 58rpx;
-  font-size: 26rpx;
-}
-
-.search-placeholder {
-  color: #94a3b8;
-}
-
-.station-search-clear {
-  display: flex;
-  align-items: center;
-  height: 58rpx;
 }
 
 .station-button {
@@ -71,13 +43,9 @@
   font-size: 25rpx;
   font-weight: 700;
   line-height: 1.2;
-  box-shadow: 0 7rpx 18rpx rgba(216, 30, 6, .18);
-}
-
-.station-button,
-.station-tab.on {
   color: #fff;
   background: linear-gradient(135deg, #d81e06, #ef1008);
+  box-shadow: 0 7rpx 18rpx rgba(216, 30, 6, .18);
 }
 
 .station-button::after {
@@ -111,17 +79,6 @@
   box-shadow: none;
 }
 
-.station-quality {
-  justify-content: space-between;
-  padding: 12rpx 24rpx;
-  margin: -6rpx 0 18rpx;
-  color: #d81e06;
-  background: #fff1f2;
-  font-size: 24rpx;
-  font-weight: 600;
-  border-radius: 16rpx;
-}
-
 .wo-main-card {
   margin-bottom: 24rpx;
   color: #0f172a;
@@ -131,11 +88,18 @@
 .order-copy,
 .station-labor {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wo-mc-wo-no {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .detail-pill,
 .deadline {
   flex: none;
+  white-space: nowrap;
   font-size: 23rpx;
   font-weight: 700;
 }
@@ -150,6 +114,7 @@
 
 .wo-main-card .wo-mc-product {
   display: block;
+  margin-top: 14rpx;
 }
 
 .station-summary {
@@ -193,7 +158,6 @@
   line-height: 1.42;
 }
 
-.wo-main-card .f-tag.purple,
 .wo-main-card .f-tag.amber {
   color: #b45309;
   background: #fffbeb;
@@ -256,6 +220,7 @@
 }
 
 .station-action {
+  flex-wrap: wrap;
   margin-top: 18rpx;
   padding-top: 18rpx;
   border-top: 1rpx solid #edf1f5;
@@ -264,6 +229,7 @@
 .station-labor {
   color: #64748b;
   font-size: 23rpx;
+  flex: 1 1 164rpx;
 }
 
 .status-dot {
@@ -308,12 +274,36 @@
   }
 
   .station-action,
-  .order-line,
-  .station-search {
+  .order-line {
     gap: 10rpx;
   }
 
   .wo-mc-head .f-tag {
     padding: 2rpx 10rpx;
   }
+}
+
+.station-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6rpx 18rpx;
+  margin-top: 16rpx;
+  overflow-wrap: anywhere;
+}
+.station-operation {
+  font-weight: 800;
+  font-size: 25rpx;
+  color: #d81e06;
+}
+.station-next {
+  color: #64748b;
+  font-size: 23rpx;
+}
+.station-action .station-button {
+  margin-left: auto;
+  padding-top: 10rpx;
+  padding-bottom: 10rpx;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

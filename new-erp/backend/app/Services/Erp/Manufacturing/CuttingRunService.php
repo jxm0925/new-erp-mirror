@@ -18,6 +18,7 @@ use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Inventory\ProductionInventoryPosting;
 use App\Services\Erp\CuttingDecimal;
+use App\Services\Erp\CuttingQuantityCalculator;
 use App\Services\Erp\DocumentNumberService;
 use Illuminate\Support\Facades\DB;
 
@@ -406,8 +407,8 @@ final class CuttingRunService
         $batches = MfgCuttingBatch::query()->where('cutting_run_id', $run->id)->orderBy('id')->lockForUpdate()->get();
         $inputs = []; $remnants = []; $outputs = [];
         foreach ($batches as $batch) {
-            foreach ($batch->input_lines as $input) $inputs[$input['item_id']] = bcadd($inputs[$input['item_id']] ?? '0', (string) $input['input_measure'], 8);
-            foreach ($batch->remnants ?? [] as $line) $remnants[$line['item_id']] = bcadd($remnants[$line['item_id']] ?? '0', (string) $line['measure_qty'], 8);
+            foreach ($batch->input_lines as $input) $inputs[$input['item_id']] = bcadd($inputs[$input['item_id']] ?? '0', (string) $input['input_measure'], 12);
+            foreach ($batch->remnants ?? [] as $line) $remnants[$line['item_id']] = bcadd($remnants[$line['item_id']] ?? '0', (string) $line['measure_qty'], 12);
         }
         foreach ($lines as $line) {
             if ((empty($line['physical']) && empty($line['source_tracked'])) || (int) $line['actual_pieces'] <= 0) continue;
@@ -416,7 +417,7 @@ final class CuttingRunService
         }
         foreach ($lines as &$line) {
             $itemId = $line['component_item_id'];
-            $line['output_warnings'] = bccomp(bcadd($outputs[$itemId] ?? '0', $remnants[$itemId] ?? '0', 8), $inputs[$itemId] ?? '0', 8) > 0
+            $line['output_warnings'] = bccomp(bcadd($outputs[$itemId] ?? '0', $remnants[$itemId] ?? '0', 12), $inputs[$itemId] ?? '0', 12) > 0
                 ? [$line['component_item_name'].' 的理论用量与已登记余料之和超过领入量，成本按实际净耗分摊。'] : [];
         }
         unset($line);
@@ -435,7 +436,7 @@ final class CuttingRunService
                 || count($batch->remnants ?? []) !== count($batch->input_lines)
                 || ! collect($batch->remnants)->every(fn ($line) => ! empty($line['self_recorded'])))
                 $this->fail('cutting_remnants_required', '零产出结束或作废前，请先逐项登记批次 '.$batch->batch_no.' 的实际余料；误领未切请登记全额原料退回。');
-            $consumed = collect($batch->remnants)->contains(fn ($line) => bccomp((string) $line['consumed_measure'], '0', 8) > 0);
+            $consumed = collect($batch->remnants)->contains(fn ($line) => bccomp((string) $line['consumed_measure'], '0', 12) > 0);
             if (! $hasOutput && $consumed && trim($reason) === '' && trim((string) $batch->remark) === '')
                 $this->fail('cutting_loss_reason_required', '批次 '.$batch->batch_no.' 零合格产出但存在净耗，请填写切废或损耗原因。');
         }
@@ -448,7 +449,10 @@ final class CuttingRunService
         $length = $line['total_length_mm'] ?? $line['length_mm'] ?? null;
         if ((float) $length <= 0 || (($line['mode'] ?? null) === 'sheet' && (float) ($line['width_mm'] ?? 0) <= 0)) {
             $qty = (float) ($line['qty_per_set'] ?? 0);
-            return bcdiv(bcmul($qty > 0 ? sprintf('%.8F', $qty) : '1', (string) $line['actual_pieces'], 12), (string) max(1, (int) ($line['per_set'] ?? 1)), 8);
+            $weight = $qty > 0 ? sprintf('%.8F', $qty) : '1';
+            // 按用量填写的行以库存单位表达。只有本批冻结过换算时，才折回与几何行相同的基准量。
+            $factor = CuttingQuantityCalculator::snapshotMeasure($line) ?? '1';
+            return bcdiv(bcmul(bcmul($weight, $factor, 16), (string) $line['actual_pieces'], 16), (string) max(1, (int) ($line['per_set'] ?? 1)), 8);
         }
         if (($line['mode'] ?? null) === 'length') {
             return bcdiv(bcmul((string) $length, (string) $line['actual_pieces'], 12), '1000', 8);
@@ -683,7 +687,7 @@ final class CuttingRunService
             ->whereNotNull('bi.cutting_quantity_snapshot')->orderBy('bi.line_no')->orderBy('bi.id')
             ->leftJoin('erp_units as u', 'u.id', '=', 'i.unit_id')
             ->get(['bi.id', 'bi.line_no', 'bi.component_item_id', 'bi.component_item_name', 'bi.remark', 'bi.cutting_quantity_snapshot', 'bi.qty', 'bi.loss_rate',
-                'i.material_management_mode', 'i.spec', 'i.model', 'u.unit_name']);
+                'i.material_management_mode', 'i.spec', 'i.model', 'u.unit_name', 'u.unit_code']);
         $out = [];
         foreach ($rows as $r) {
             $snapshot = json_decode((string) $r->cutting_quantity_snapshot, true);
@@ -698,7 +702,9 @@ final class CuttingRunService
                 'stock_dimensions' => array_replace(['thickness_mm' => $d['thickness_mm'] ?? null], $snapshot['stock_dimensions'] ?? []), 'stock_unit_id' => data_get($snapshot, 'unit.id'),
                 'length_mm' => $d['length_mm'] ?? null, 'width_mm' => $d['width_mm'] ?? null, 'thickness_mm' => $d['thickness_mm'] ?? null,
                 'total_length_mm' => $snapshot['total_length_mm'] ?? null, 'name' => $r->component_item_name.' '.self::sizeText($snapshot), 'per_set' => 0,
-                'unit_name' => $r->unit_name, 'qty_per_set' => 0.0, 'warnings' => []];
+                'unit_name' => $snapshot['unit']['name'] ?? $r->unit_name, 'unit_code' => $snapshot['unit']['code'] ?? $r->unit_code,
+                'cutting_measure_role' => $snapshot['cutting_measure_role'] ?? null, 'unit_metric_factor' => $snapshot['unit_metric_factor'] ?? null,
+                'qty_per_set' => 0.0, 'warnings' => []];
             $out[$key]['warnings'] = array_values(array_unique(array_merge($out[$key]['warnings'], $snapshot['warnings'] ?? [])));
             $out[$key]['per_set'] += $per;
             // 每套用量和工单定额同一口径：理论用量（没有就用 BOM 用量）× (1 + 损耗率)，固定用量按工单加，不算进开料。
@@ -866,7 +872,9 @@ final class CuttingRunService
         $row['sheet_items'] = array_values(array_map(fn ($l) => ['item_id' => $l['component_item_id'], 'item_name' => $l['component_item_name']],
             collect($run->lines)->filter(fn ($l) => $l['mode'] === 'sheet' && ! empty($l['physical']))->unique('component_item_id')->all()));
         $row['material_items'] = array_values(array_map(fn ($l) => ['item_id' => $l['component_item_id'], 'item_name' => $l['component_item_name'], 'mode' => $l['mode'],
-            'physical' => (bool) $l['physical'], 'unit_name' => $l['unit_name'] ?? null, 'measure_unit' => $l['mode'] === 'sheet' ? 'm2' : 'm'],
+            'physical' => (bool) $l['physical'], 'unit_name' => $l['unit_name'] ?? null, 'unit_code' => $l['unit_code'] ?? null,
+            'cutting_measure_role' => $l['cutting_measure_role'] ?? null, 'cutting_metric_factor' => $l['unit_metric_factor'] ?? null,
+            'measure_unit' => $l['mode'] === 'sheet' ? 'm2' : 'm'],
             collect($run->lines)->filter(fn ($l) => $run->status === 'running' || ! empty($l['source_tracked']) || ! empty($l['physical']))->unique('component_item_id')->all()));
         return $row;
     }

@@ -1,5 +1,6 @@
 const util = require('../../../../utils/util.js');
 const api = require('../../../../config/api.js');
+const erp = require('../../../../utils/erp-request.js');
 
 const ITEM_HEIGHT = 115; 
 const sysInfo = wx.getSystemInfoSync();
@@ -36,8 +37,6 @@ Page({
     tempIcon: '',
     colorList: ['#ff4d4d', '#ff9500', '#34c759', '#007AFF', '#5856D6', '#8e8e93'],
     iconList: [
-      'https://media.sdjiantan.com/wechat/daily_report.png',
-      'https://media.sdjiantan.com/wechat/sale_daily_report.png',
       'https://dummyimage.com/100/ffffff/34c759&text=报'
     ]
   },
@@ -47,6 +46,14 @@ Page({
   },
 
   onLoad(options) {
+    // 只加载可选图标，品牌服务不可用时保留当前模板图标与通用选项。
+    erp.request({ path: 'system/brand-profile', authToken: '', loading: false }).then(({ data }) => {
+      const host = data.media_domain || data.legacy_media_host;
+      if (!host) return;
+      const origin = /^https?:\/\//i.test(host) ? host : 'https://' + host;
+      const icons = ['daily_report.png', 'sale_daily_report.png'].map(name => origin + '/wechat/' + name);
+      this.setData({ iconList: icons.concat(this.data.iconList) });
+    }).catch(() => {});
     if (options.id) {
       this.setData({ templateId: options.id });
       wx.setNavigationBarTitle({ title: '编辑表单' });
@@ -147,7 +154,7 @@ Page({
   uploadCustomIcon() {
     wx.chooseMedia({
       count: 1, mediaType: ['image'],
-      success: (res) => {
+      success: () => {
         wx.showLoading({ title: '上传中...' });
         setTimeout(() => { wx.hideLoading(); const newOssUrl = 'https://dummyimage.com/100/ffffff/111111&text=新'; this.setData({ iconList: [newOssUrl, ...this.data.iconList], tempIcon: newOssUrl }); }, 1000);
       }
@@ -245,7 +252,7 @@ Page({
     }
   },
 
-  dragEnd(e) {
+  dragEnd() {
     this.stopAutoScroll(); 
     if (this.data.dragIndex === -1) return;
     
@@ -267,7 +274,10 @@ Page({
     if (that.data.formConfig.length === 0) return wx.showToast({ title: '请至少添加一个控件', icon: 'none' });
 
     let cleanConfig = that.data.formConfig.map(item => {
-      let { uniqueId, tempIndex, top, ...pureData } = item;
+      const pureData = { ...item };
+      delete pureData.uniqueId;
+      delete pureData.tempIndex;
+      delete pureData.top;
       return pureData;
     });
 
@@ -277,7 +287,6 @@ Page({
       form_config: JSON.stringify(cleanConfig), flow_config: JSON.stringify([]), advanced_config: JSON.stringify(that.data.advancedConfig || {}) 
     };
 
-    console.log('【准备发射给后端的超级 JSON】:', payload);
     wx.showLoading({ title: '正在发布...', mask: true });
     util.request(api.saveTemplate, payload, 'POST').then(function(res) {
       wx.hideLoading();

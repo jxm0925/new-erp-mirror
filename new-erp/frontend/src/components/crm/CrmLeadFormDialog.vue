@@ -156,7 +156,7 @@
             <el-form-item label="预计成交额">
               <div class="lead-money">
                 <el-select popper-class="crm-select-popper" v-model="form.currency">
-                  <el-option v-for="item in ['CNY','USD','EUR','HKD']" :key="item" :value="item" :label="item" />
+                  <el-option v-for="item in currencies" :key="item" :value="item" :label="item" />
                 </el-select>
                 <el-input-number v-model="form.expected_amount" :min="0" :precision="2" :controls="false" placeholder="预估金额" />
               </div>
@@ -331,7 +331,7 @@
 <script>
 import { getCrmLeadMetadata, getCrmLead, listCrmLeads, saveCrmLead, crmDate, crmError } from '@/api/erp/crm'
 import { checkCustomerDuplicates } from '@/api/erp/sales'
-import { poolNames, sourceChannelOptions, isOnlineSourceChannel, businessLineOptions, inferTradeType } from '@/utils/crmProgress'
+import { poolNames, defaultCustomerPool, crmCurrencyOptions, sourceChannelOptions, isOnlineSourceChannel, businessLineOptions, inferTradeType } from '@/utils/crmProgress'
 import { erpDateTime } from '@/utils/dateTime'
 import { customerProfileOptions } from '@/utils/customerProfileOptions'
 import { crmDepartmentTree } from '@/utils/crmDepartmentTree'
@@ -392,7 +392,7 @@ const blank = () => ({
   customer_business_lines: [],
   customer_pool: '',
   expected_amount: null,
-  currency: 'CNY',
+  currency: '',
   content: '',
   demand_summary: '',
   next_contact_at: '',
@@ -446,7 +446,8 @@ export default {
       return this.isFormal && this.form.department_legacy_id !== this.initialDepartmentId ? {} : this.savedSelection
     },
     pools() { return poolNames(this.metadata, 'lead', this.preservedSelection.customer_pool, this.form) },
-    profileOptions() { return this.metadata.customer_profile_options || customerProfileOptions },
+    currencies() { return crmCurrencyOptions(this.metadata, this.savedSelection.currency) },
+    profileOptions() { return this.metadata.customer_profile_options || customerProfileOptions() },
     sourceChannelOptions() { return sourceChannelOptions(this.metadata, this.form, this.preservedSelection.source_channel) },
     customerProfileFilledCount() {
       const filled = value => value !== null && value !== undefined && String(value).trim() !== ''
@@ -514,14 +515,14 @@ export default {
         this.form.source_channel = ''
         this.sourceChanged()
       }
-      if (!this.pools.includes(this.form.customer_pool)) {
-        this.form.customer_pool = !this.form.id && !this.poolEdited && this.pools.includes('新线索4小时快转池') ? '新线索4小时快转池' : ''
-      }
+      if (!this.form.id && !this.poolEdited) {
+        this.form.customer_pool = defaultCustomerPool(this.metadata, 'lead', this.form.department_legacy_id, this.pools)
+      } else if (!this.pools.includes(this.form.customer_pool)) this.form.customer_pool = ''
       this.form.customer_business_lines = (this.form.customer_business_lines || []).filter(name => this.businessLineOptions.includes(name))
     },
     inferTrade() {
       const department = this.departmentOptions.find(item => item.id === Number(this.form.department_legacy_id)) || {}
-      const value = inferTradeType(department, this.metadata.trade_types || [])
+      const value = inferTradeType(department, this.metadata)
       if (value) this.form.trade_type = value
     },
     scheduleDuplicate() {
@@ -610,7 +611,9 @@ export default {
         this.platforms = this.metadata.platforms || []
         if (lead) {
           this.form = { ...blank(), ...(lead.data.data || lead.data) }
+          this.form.currency = this.form.currency || this.metadata.base_currency
           this.savedSelection = {
+            currency: this.form.currency,
             source_channel: this.form.source_channel,
             customer_pool: this.form.customer_pool,
             customer_business_lines: [...(this.form.customer_business_lines || [])]
@@ -623,6 +626,7 @@ export default {
           this.form.next_contact_at = erpDateTime(this.form.next_contact_at)
           this.attachments = [...(this.form.attachments || [])]
         } else {
+          this.form.currency = this.metadata.base_currency
           this.form.department_legacy_id = this.currentUser.department_legacy_id
           if (this.fromPrefill) {
             const department = Number(prefill.department_legacy_id)
@@ -652,6 +656,10 @@ export default {
       }
     },
     applyPrefill(prefill) {
+      if (prefill.currency && !this.currencies.includes(prefill.currency)) {
+        this.loadError = '预填币种已停用，请返回对话重新选择。'
+        return
+      }
       // 历史卡片打开前字典可能被停用。不能把失效项当作历史值保留，或悄悄改成其他默认值。
       if ((prefill.source_channel && !this.sourceChannelOptions.includes(prefill.source_channel))
         || (prefill.customer_pool && !this.pools.includes(prefill.customer_pool))
@@ -820,7 +828,7 @@ export default {
             cancelButtonText: '返回'
           })
           confirmation = { duplicate_confirmed: true, duplicate_reason: result.value.trim() }
-        } catch (error) {
+        } catch {
           return
         }
       }

@@ -56,7 +56,7 @@
   ],
   "window": {
     "navigationBarTextStyle": "white",
-    "navigationBarTitleText": "山东简谈",
+    "navigationBarTitleText": "智能ERP",
     "navigationBarBackgroundColor": "#d81e06"
   },
   "usingComponents": {

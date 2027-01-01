@@ -6,6 +6,7 @@ use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\ShortageService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Http\Request;
 
 /** 生产缺料：查看（purchase.production_shortage），转采购需求（purchase.production_shortage.convert）。 */
@@ -20,7 +21,11 @@ class MfgShortageController extends Controller
         $filters = $request->validate(['keyword' => 'nullable|string|max:120', 'work_order_id' => 'nullable|integer|min:1',
             'only_short' => 'nullable|boolean', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
         $filters['only_short'] = $request->has('only_short') ? $request->boolean('only_short') : true;
-        return response()->json($shortages->paginate($filters) + ['can_convert' => $canConvert]);
+        // 采购仅需了解分配顺序，不要求采购员额外拥有销售或系统配置权限。
+        return response()->json($shortages->paginate($filters) + [
+            'can_convert' => $canConvert,
+            'order_priorities' => app(SystemSettingService::class)->salesRules()['order_priorities'],
+        ]);
     }
 
     public function store(Request $request, ShortageService $shortages)

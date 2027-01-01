@@ -10,6 +10,7 @@
 <script>
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { getItemCategoryTree, listEntity } from '@/api/erp/master'
+import { recordPickerPage } from '@/utils/systemManagement'
 import emitter from 'element-ui/src/mixins/emitter'
 
 export default {
@@ -44,6 +45,7 @@ export default {
     eligibleRows() { return this.values.map(value => this.localRows.find(row => String(row[this.valueKey]) === String(value)) || this.cache[value]).filter(Boolean) },
     queryParams() { return this.managementScope ? { management_scope: this.managementScope, ...this.params } : this.params },
     requestContext() { return JSON.stringify([this.entity, this.valueKey, this.queryParams]) },
+    selectionContext() { return JSON.stringify([this.requestContext, this.values]) },
     recordFields() { return ({ products: ['product_code', 'product_name'], skus: ['sku_code', 'sku_name'], items: ['item_code', 'item_name'], units: ['unit_code', 'unit_name'], categories: ['category_code', 'category_name'], suppliers: ['supplier_code', 'supplier_name'], warehouses: ['warehouse_code', 'warehouse_name'], locations: ['location_code', 'location_name'] })[this.entity] || ['code', 'name'] },
     recordColumns() {
       if (this.columns.length) return this.columns
@@ -53,16 +55,30 @@ export default {
         { prop: 'spec', label: '规格型号', format: row => row.spec || '—' },
         { prop: 'unit', label: '单位', format: row => (row.unit && (row.unit.unit_name || row.unit.symbol)) || row.unit_name || '—' }
       ]
-      return [{ prop: this.recordFields[0], label: '编码' }, { prop: this.recordFields[1], label: '名称' }]
+      const columns = [{ prop: this.recordFields[0], label: '编码' }, { prop: this.recordFields[1], label: '名称' }]
+      if (!this.request && this.entity === 'warehouses') columns.push({ prop: 'warehouse_type_label', label: '仓库类型', format: row => row.warehouse_type_label || row.warehouse_type || '—' })
+      if (!this.request && this.entity === 'locations') columns.push({ prop: 'location_purpose_label', label: '库位用途', format: row => row.location_purpose_label || row.location_purpose || '—' })
+      return columns
     },
-    displayText() { return this.currentRows.map(row => Object.keys(row).length > 1 ? this.recordLabel(row) : this.resolveLoading ? '正在加载已选记录' : '已选记录不可用').join('、') }
+    displayText() {
+      return this.currentRows.map(row => {
+        if (Object.keys(row).length > 1) return this.recordLabel(row)
+        return this.resolveLoading ? '正在加载已选记录' : String(row[this.valueKey]) + '（不可用）'
+      }).join('、')
+    }
   },
   watch: {
-    value: { immediate: true, handler() { this.resolveSelected() } },
-    requestContext() { this.openSerial += 1; this.visible = false; this.cache = {}; this.resolveSelected() },
+    requestContext() {
+      this.openSerial += 1
+      this.visible = false
+      this.cache = {}
+    },
+    // 父表单可能在每次重绘时生成等值数组。只按真实值和范围变化回显，避免请求互相作废。
+    selectionContext: { immediate: true, handler() { this.resolveSelected() } },
     visible(value) { if (!value) this.openSerial += 1 }
   },
-  beforeDestroy() { this.openSerial += 1; this.resolveSerial += 1 },
+  deactivated() { this.openSerial += 1; this.visible = false },
+  beforeDestroy() { this.openSerial += 1; this.resolveSerial += 1; this.resolveLoading = false },
   methods: {
     loadRecords(params) { return this.request ? this.request(params) : listEntity(this.entity, params) },
     recordLabel(row) { return this.label ? this.label(row) : [row[this.recordFields[0]], row[this.recordFields[1]]].filter(Boolean).join(' / ') || row[this.valueKey] },
@@ -72,28 +88,46 @@ export default {
       fresh.forEach(row => { this.$set(this.cache, row[this.valueKey], row) })
       this.$emit('update:selectedRows', Array.from(new Map([...this.selectedRows, ...fresh].map(row => [row[this.valueKey], row])).values()))
     },
-    async resolveSelected() {
+    resolveSelected() {
+      if (this.resolveLoading && this._resolving === this.selectionContext) return this._resolvePromise
+      this._resolving = this.selectionContext
+      this._resolvePromise = this.fetchSelected()
+      return this._resolvePromise
+    },
+    async fetchSelected() {
       const serial = ++this.resolveSerial
-      const ids = this.values.filter(value => !this.cache[value] && !this.localRows.some(row => String(row[this.valueKey]) === String(value)))
+      const ids = [...new Set(this.values.filter(value => !this.cache[value] && !this.localRows.some(row => String(row[this.valueKey]) === String(value))))]
       this.resolveError = ''
       if (!ids.length) { this.resolveLoading = false; return }
       this.resolveLoading = true
       try {
-        const { data } = await this.loadRecords({ ...this.queryParams, ids, page: 1, per_page: ids.length })
+        const response = await this.loadRecords({ ...this.queryParams, ids, page: 1, per_page: ids.length })
         if (serial !== this.resolveSerial) return
-        const result = Array.isArray(data.data) ? data : data.data || data
-        this.remember(result.data || [])
+        const keys = new Set(ids.map(String))
+        const { rows } = recordPickerPage(response)
+        this.remember(rows.filter(row => row && keys.has(String(row[this.valueKey]))))
         if (ids.some(value => !this.cache[value] && ![...this.selectedRows, ...this.localRows].some(row => String(row[this.valueKey]) === String(value)))) this.resolveError = '部分已选记录当前不可用，请重新选择'
       } catch (error) {
         if (serial === this.resolveSerial) this.resolveError = error.userMessage || '已选记录加载失败'
       } finally {
-        if (serial === this.resolveSerial) { this.resolveLoading = false; if (this.resolveError) this.$message.error(this.resolveError) }
+        if (serial === this.resolveSerial) {
+          this.resolveLoading = false
+          if (this.resolveError && !this._inactive) this.$message.error(this.resolveError)
+        }
       }
     },
     async open() {
-      if (this.disabled) return
+      if (this.disabled || this.visible || this._inactive) return
       const serial = ++this.openSerial
-      await this.resolveSelected()
+      // 单选可立即查询和替换（例如默认 CNY）。多选先还原已有勾选，避免确认时丢掉其他页的值。
+      if (this.multiple) {
+        const context = this.selectionContext
+        await this.resolveSelected()
+        if (this.resolveError || context !== this.selectionContext || serial !== this.openSerial) return
+        if (this.eligibleRows.length !== this.values.length) {
+          return this.$message.warning('部分已选记录当前不可用，请刷新或清空后重新选择')
+        }
+      }
       if (serial !== this.openSerial || this.disabled) return
       this.categories = []
       this.visible = true
@@ -111,6 +145,9 @@ export default {
       }
     },
     confirm(rows) {
+      this.resolveSerial += 1
+      this.resolveLoading = false
+      this.resolveError = ''
       this.remember(rows)
       const value = this.multiple ? rows.map(row => row[this.valueKey]) : rows[0] && rows[0][this.valueKey]
       this.$emit('input', value)

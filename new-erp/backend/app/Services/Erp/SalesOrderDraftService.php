@@ -77,8 +77,14 @@ class SalesOrderDraftService
                 'response' => json_encode(['id' => $order->id], JSON_THROW_ON_ERROR),
             ]);
 
-            return $order->fresh($this->relations());
+            return $this->draftResponse($order->fresh($this->relations()));
         }, 5);
+    }
+
+    private function draftResponse(SalesOrder $response): SalesOrder
+    {
+        app(SalesOrderOptionService::class)->decorateLines($response->lines);
+        return $response;
     }
 
     /** 与建单共用事务。先占唯一键，再取号、处理附件和商机，避免重试消费两次或被已消费的预占号拦截。 */
@@ -110,7 +116,7 @@ class SalesOrderDraftService
             $order = $query->sharedLock()->first();
             abort_unless($order && $order->order_status === 'draft', 409, '原草稿已变更或不可访问，请在订单列表核对。');
             app(CrmOpportunityOrderService::class)->assertDraftWrite($order, $actor);
-            return $order->load($this->relations());
+            return $this->draftResponse($order->load($this->relations()));
         }
     }
 
@@ -162,7 +168,7 @@ class SalesOrderDraftService
             $this->recordVersion($order, 'update', $before, $after, $operator);
             $this->recordLog($order, 'update', 'draft', 'draft', '编辑销售订单草稿', $operator);
 
-            return $order->fresh($this->relations());
+            return $this->draftResponse($order->fresh($this->relations()));
         });
     }
 
@@ -232,7 +238,10 @@ class SalesOrderDraftService
                 'field' => $field,
             ], static fn ($value) => $value !== null);
         };
-        $requirements = SalesOrderFulfillmentPolicy::confirmationRequirements($order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all());
+        $requirements = SalesOrderFulfillmentPolicy::confirmationRequirements(
+            $order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all(),
+            $order->shipping_address_snapshot['region_id'] ?? null
+        );
         $add('DRAFT_STATUS', $order->order_status === 'draft', '订单处于草稿状态', '订单状态不是草稿，不能执行确认前检查', 'order_status');
         $add('CUSTOMER_COMPLETE', $requirements['customer_complete'], '客户及联系信息完整', '订单确认前必须填写客户名称及联系电话。', 'customer');
         if ($requirements['requires_delivery']) {

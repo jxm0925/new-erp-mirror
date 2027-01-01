@@ -604,7 +604,7 @@ export default {
         if (this.createForm.scope === 'warehouse') {
           try {
             await this.$confirm('整仓盘点期间，该仓库所有出入库（含生产领料、发货）都会被拦住，建议按库位分批盘点。确认开始整仓盘点？', '确认整仓盘点', { type: 'warning' })
-          } catch (e) {
+          } catch {
             return
           }
         }
@@ -661,6 +661,9 @@ export default {
     },
     openFoundLine() {
       this.captureEdits()
+      if (this.draftCount) {
+        return this.$message.warning('当前有未保存的盘点修改，请先点击“保存盘点草稿”后再补录账外物料')
+      }
       this.foundLineOpen = true
     },
     async foundLineAdded(result) {
@@ -714,7 +717,7 @@ export default {
       if (Object.keys(this.draftCounts).length) {
         try {
           await this.$confirm('有尚未保存的数量、单价或备注，关闭将放弃这些修改。确认关闭？', '未保存修改', { type: 'warning' })
-        } catch (e) {
+        } catch {
           return
         }
       }
@@ -792,7 +795,7 @@ export default {
       if (this.saving || this.detailLoading) return
       try {
         await this.$confirm('完成后差异将生成“盘点差异”调整单并立即过账，同时解除冻结。确认完成？', '完成盘点', { type: 'warning' })
-      } catch (e) {
+      } catch {
         return
       }
       this.saving = true
@@ -812,7 +815,7 @@ export default {
       if (this.saving || this.detailLoading) return
       try {
         await this.$confirm('取消后本次实盘作废，仓库/库位立即解除冻结。确认取消？', '取消盘点', { type: 'warning' })
-      } catch (e) {
+      } catch {
         return
       }
       this.saving = true

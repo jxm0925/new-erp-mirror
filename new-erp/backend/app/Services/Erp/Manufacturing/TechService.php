@@ -14,11 +14,14 @@ use App\Models\Erp\SalesOrderAttachment;
 use App\Models\Erp\SalesOrderLine;
 use App\Services\Erp\BomOperationStandardService;
 use App\Services\Erp\InventoryAvailabilityService;
+use App\Services\Erp\OperationStageDisplay;
+use App\Services\Erp\ProductionFinancialProjectionService;
+use App\Services\Erp\ProductionPerformanceRateResolver;
 use App\Services\Erp\TechnicalDrawingSourceService;
 use Illuminate\Support\Facades\DB;
 
 /**
- * 定制技术：定制产品的订单工单先停在“计划”，技术上传设计图、确认定制 BOM 后直接下发车间（不走审核）。
+ * 历史定制技术单在计划阶段确认图纸和 BOM 后下发。新订单由生产确认直接建单，不补建技术待办。
  * 定制 BOM 只给这张工单用，不改 BOM 主档；下发后改图只提示车间“图纸已更新”。
  */
 final class TechService
@@ -76,7 +79,8 @@ final class TechService
             MfgWorkOrder::query()->with(['operations', 'materials'])->findOrFail($workOrderId),
             MfgWorkOrderTech::query()->where('work_order_id', $workOrderId)->first(),
         ]);
-        if (! $tech) $this->fail('not_custom', '这张工单不是定制工单。', 404);
+        if (! $tech) $this->fail('not_custom', $wo->customizedLine
+            ? '该定制工单由订单生产确认直接建单，请在工单详情查看定制要求和图纸。' : '这张工单不是定制工单。', 404);
         $base = $this->baseItems($tech, $wo);
         $lines = $this->currentLines($tech, $wo, $base);
         $ops = $wo->operations->where('execution_context', 'production')->values();
@@ -121,11 +125,13 @@ final class TechService
         unset($row);
         $drawings = MfgDrawing::query()->where('work_order_id', $wo->id)->whereIn('status', ['active', 'replaced'])->orderByDesc('id')->get();
         $line = $wo->sales_order_line_id ? SalesOrderLine::query()->find($wo->sales_order_line_id) : null;
-        $attachments = SalesOrderAttachment::query()->where('status', 'active')
-            ->where(fn ($q) => $q->when($wo->sales_order_line_id, fn ($w) => $w->where('sales_order_line_id', $wo->sales_order_line_id))
-                ->orWhere(fn ($w) => $w->where('sales_order_id', $wo->sales_order_id ?: 0)->where('attachment_scope', 'order')
+        $attachments = SalesOrderAttachment::query()->where('status', 'active')->whereNull('deleted_at')
+            ->where('sales_order_id', $wo->sales_order_id ?: 0)
+            ->where(fn ($q) => $q->when($line && $line->line_status !== 'removed' && (int) $line->sales_order_id === (int) $wo->sales_order_id,
+                fn ($w) => $w->where('attachment_scope', 'line')->where('sales_order_line_id', $line->id))
+                ->orWhere(fn ($w) => $w->where('attachment_scope', 'order')->whereNull('sales_order_line_id')
                     ->whereIn('attachment_type', ['design_drawing', 'customer_drawing', 'technical_agreement', 'configuration_note'])))
-            ->orderBy('id')->get(['id', 'original_name', 'url', 'attachment_type', 'mime_type', 'uploaded_by', 'uploaded_at']);
+            ->orderBy('id')->get(['id', 'original_name', 'sales_order_id', 'sales_order_line_id', 'attachment_type', 'mime_type', 'uploaded_by', 'uploaded_at']);
         $activeDrawings = $drawings->where('status', 'active')->values();
         $drawingCount = app(TechnicalDrawingSourceService::class)->workOrderDrawingCount($wo);
         $shortages = collect($rows)->where('change', '!=', 'removed')->unique('component_item_id')
@@ -134,10 +140,10 @@ final class TechService
         $hasShipment = $wo->operations->contains('execution_context', 'shipment');
         $routingOptions = $tech->status === 'pending' && $wo->status === 'planned'
             ? ProductionRouting::query()->where('status', 'active')
-                ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production'))->with('operations.operation')
+                ->whereHas('operations', fn ($q) => $q->where('execution_context', 'production'))->with(['operations.operation', 'operations.stage:id,name'])
                 ->get(['id', 'routing_no', 'routing_name', 'version'])->map(fn ($r) => [
                     'id' => (int) $r->id, 'routing_no' => $r->routing_no, 'routing_name' => $r->routing_name, 'version' => (int) $r->version,
-                    'path' => $r->operations->pluck('operation.operation_name')->filter()->implode(' › '),
+                    'path' => $r->operations->map(fn ($op) => implode(' · ', array_filter([$op->stage?->name, $op->operation?->operation_name])))->filter()->implode(' › '),
                     'has_shipment_operation' => $r->operations->contains('execution_context', 'shipment'),
                 ])->sortBy([['has_shipment_operation', 'desc'], ['routing_no', 'asc']])->values()->all() : [];
         // 底版物料绑定异常也会提到“路线”。技术已纠正分配后，不能让旧阻断文案永久禁用下发。
@@ -164,8 +170,8 @@ final class TechService
             'custom_description' => $this->customDescription($wo, $line),
             ...$config,
             'configuration' => array_values(array_unique($configuration)),
-            'reference_attachments' => $attachments->map(fn ($a) => ['id' => $a->id, 'name' => $a->original_name, 'url' => $a->url, 'type' => $a->attachment_type,
-                'mime_type' => $a->mime_type, 'uploaded_by' => $a->uploaded_by, 'uploaded_at' => $a->uploaded_at?->toDateTimeString()])->values()->all(),
+            'reference_attachments' => $attachments->map(fn ($a) => ['id' => $a->id, 'name' => $a->original_name, 'url' => WorkshopReferenceService::salesAttachmentUrl($a), 'type' => $a->attachment_type,
+                'mime_type' => $a->mime_type, 'uploaded_by' => $a->uploaded_by, 'uploaded_at' => $a->uploaded_at?->toDateTimeString()])->filter(fn ($a) => $a['url'])->values()->all(),
             'drawings' => $activeDrawings->map(fn ($d) => $this->drawingRow($d))->filter()->values()->all(),
             'drawing_history' => $drawings->where('status', 'replaced')->map(fn ($d) => $this->drawingRow($d))->filter()->values()->all(),
             'base_bom' => $wo->bom_id ? ['id' => $wo->bom_id, 'bom_no' => $wo->bom_no, 'version' => $wo->bom_version,
@@ -177,7 +183,8 @@ final class TechService
             'bom_changes' => ['changed' => collect($rows)->where('change', 'changed')->count(), 'added' => collect($rows)->where('change', 'added')->count(),
                 'removed' => collect($rows)->where('change', 'removed')->count(), 'same' => collect($rows)->where('change', 'same')->count()],
             'operation_standards' => $this->operationStandards($wo, $tech, $canViewPerformance, $canEditPerformance),
-            'operations' => $ops->map(fn ($op) => ['routing_operation_id' => $op->routing_operation_id, 'operation_name' => $op->operation_name, 'sequence' => $op->sequence])->values()->all(),
+            'operations' => $ops->map(fn ($op) => ['routing_operation_id' => $op->routing_operation_id, 'operation_name' => $op->operation_name,
+                'stage_name' => $op->stage_name, 'production_stage_id' => $op->production_stage_id, 'sequence' => $op->sequence])->values()->all(),
             'routing' => $wo->routing_id ? ['id' => $wo->routing_id, 'routing_no' => $wo->routing_no, 'routing_name' => $wo->routing_name, 'version' => $wo->routing_version,
                 'path' => $wo->operations->pluck('operation_name')->implode(' › ')] : null,
             'routing_options' => $routingOptions,
@@ -240,12 +247,15 @@ final class TechService
         $productId = $wo->product_id ? (int) $wo->product_id : null;
         $bomId = $wo->bom_id ? (int) $wo->bom_id : null;
         $released = $tech->status === 'released';
-        $base = $service->resolveForPlan($bomId, (int) $wo->routing_id, $itemId, $productId);
-        $resolved = $released ? collect((array) data_get($wo->routing_snapshot, 'operations', []))->mapWithKeys(fn ($op) => [
+        $rules = $wo->bom_snapshot['routing_plan']['operation_standards'] ?? [];
+        $base = $service->resolveForPlan($bomId, (int) $wo->routing_id, $itemId, $productId, $service->mergeOverrides($rules));
+        $frozen = collect((array) data_get($wo->routing_snapshot, 'operations', []))->keyBy('routing_operation_id');
+        $resolved = $released ? $frozen->mapWithKeys(fn ($op) => [
             (int) $op['routing_operation_id'] => ['setup_minutes' => $op['setup_standard_minutes'] ?? null,
                 'unit_minutes' => $op['unit_standard_minutes'] ?? null, 'performance_rate' => $op['performance_rate'] ?? null,
+                'pricing_mode' => $op['pricing_mode'] ?? 'sales_ratio', 'fixed_unit_price' => $op['fixed_unit_price'] ?? null,
                 'performance_source' => $op['performance_source'] ?? 'missing', 'performance_template' => $op['performance_template'] ?? null],
-        ])->all() : $service->resolveForPlan($bomId, (int) $wo->routing_id, $itemId, $productId, $custom ?: null);
+        ])->all() : $service->resolveForPlan($bomId, (int) $wo->routing_id, $itemId, $productId, $service->mergeOverrides($rules, $custom));
         // 节点身份和名称取本单实际工序，已下发工单不能随路线主档变动增减明细。
         foreach ($wo->operations as $node) {
             $nodeId = (int) $node->routing_operation_id;
@@ -259,7 +269,7 @@ final class TechService
                 'routing_operation_id' => $nodeId,
                 'operation_name' => $node->operation_name,
                 'sequence' => (int) $node->sequence,
-                'execution_context' => $node->execution_context ?: 'production',
+                ...OperationStageDisplay::describe($node, $frozen->get($nodeId)),
                 'base_setup_minutes' => $b['setup_minutes'] ?? null,
                 'base_unit_minutes' => $b['unit_minutes'] ?? null,
                 'setup_minutes' => $r['setup_minutes'] ?? null,
@@ -273,12 +283,16 @@ final class TechService
                 $mode = $hasRate && in_array($entry['performance_mode'], BomOperationStandard::MODES, true) ? $entry['performance_mode'] : 'inherit';
                 $row += [
                     'base_performance_rate' => $b['performance_rate'] ?? null,
+                    'base_pricing_mode' => $b['pricing_mode'] ?? 'sales_ratio', 'base_fixed_unit_price' => $b['fixed_unit_price'] ?? null,
                     'base_performance_source' => $b['performance_source'] ?? 'missing',
                     'base_performance_template' => $b['performance_template'] ?? null,
                     'performance_mode' => $mode,
                     'performance_rate' => $mode === 'override' && $hasRate ? ($entry['performance_rate'] ?? null) : null,
+                    'pricing_mode' => $mode === 'override' ? ($entry['pricing_mode'] ?? 'sales_ratio') : null,
+                    'fixed_unit_price' => $mode === 'override' ? ($entry['fixed_unit_price'] ?? null) : null,
                     'performance_customized' => $hasRate,
-                    'resolved' => ['rate' => $r['performance_rate'] ?? null, 'source' => $r['performance_source'] ?? 'missing', 'template' => $r['performance_template'] ?? null],
+                    'resolved' => ['pricing_mode' => $r['pricing_mode'] ?? 'sales_ratio', 'fixed_unit_price' => $r['fixed_unit_price'] ?? null,
+                        'rate' => $r['performance_rate'] ?? null, 'source' => $r['performance_source'] ?? 'missing', 'template' => $r['performance_template'] ?? null],
                 ];
             }
             $block['nodes'][] = $row;
@@ -367,6 +381,8 @@ final class TechService
             $prev = is_array($tech->custom_bom) && is_array($tech->custom_bom['operation_standards'] ?? null) ? $tech->custom_bom['operation_standards'] : [];
             $nodeIds = $wo->operations()->lockForUpdate()->pluck('routing_operation_id')->map(fn ($v) => (int) $v)->all();
             $customStandards = [];
+            $projection = app(ProductionFinancialProjectionService::class);
+            $canEditPiecePrice = $canEditRate && $projection->canViewPiecePrices($actor);
             $seenNodes = [];
             foreach (array_values($standards) as $i => $row) {
                 $n = $i + 1;
@@ -382,24 +398,23 @@ final class TechService
                     $minutes[$key] = (float) $v;
                 }
                 $old = $prev[$nodeId] ?? $prev[(string) $nodeId] ?? null;
-                $performance = ! $canEditRate && is_array($old) ? array_intersect_key($old, array_flip(['performance_mode', 'performance_rate'])) : [];
+                $keepFixed = ! $canEditPiecePrice && ($old['pricing_mode'] ?? null) === 'fixed_piece_rate';
+                $performance = (! $canEditRate || $keepFixed) && is_array($old)
+                    ? array_intersect_key($old, array_flip(['performance_mode', 'performance_rate', 'pricing_mode', 'fixed_unit_price'])) : [];
                 if ($canEditRate && array_key_exists('performance_mode', $row)) {
+                    if (! $canEditPiecePrice) $row = $projection->preservePiecePrice($row, $old);
                     $mode = (string) $row['performance_mode'];
                     if (! in_array($mode, BomOperationStandard::MODES, true)) $this->fail('standards_invalid', "第 {$n} 道工序提成方式不正确。");
-                    $rate = null;
-                    if ($mode === 'override') {
-                        $v = $row['performance_rate'] ?? null;
-                        if (! is_numeric($v) || (float) $v <= 0 || (float) $v > 1) $this->fail('standards_invalid', "第 {$n} 道工序指定比例必须大于 0% 且不超过 100%。");
-                        $rate = (string) $v;
-                    }
-                    $performance = ['performance_mode' => $mode, 'performance_rate' => $rate];
+                    $performance = ['performance_mode' => $mode]
+                        + ProductionPerformanceRateResolver::normalizePricing($row, "operation_standards.$i", "第 {$n} 道工序");
                 }
                 if ($minutes || $performance) $customStandards[$nodeId] = $minutes + $performance;
             }
             // 无提成编辑权限时，恢复工时或省略整行都不能删除本单已有的提成覆盖。
-            if (! $canEditRate) foreach ($prev as $nodeId => $old) {
+            if (! $canEditPiecePrice) foreach ($prev as $nodeId => $old) {
                 if (! in_array((int) $nodeId, $nodeIds, true) || isset($seenNodes[(int) $nodeId]) || ! is_array($old)) continue;
-                $performance = array_intersect_key($old, array_flip(['performance_mode', 'performance_rate']));
+                if ($canEditRate && ($old['pricing_mode'] ?? null) !== 'fixed_piece_rate') continue;
+                $performance = array_intersect_key($old, array_flip(['performance_mode', 'performance_rate', 'pricing_mode', 'fixed_unit_price']));
                 if ($performance) $customStandards[(int) $nodeId] = $performance;
             }
             // 标准与用料共用一个 JSON 列，只写标准子路径。尚未编辑用料时不能顺手固化当前底版或改变签认。

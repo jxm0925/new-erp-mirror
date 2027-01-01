@@ -157,6 +157,18 @@
             "created_at": "2026-12-28 00:00:00",
             "updated_at": "2026-12-28 00:00:00",
             "business_version": 1
+        },
+        {
+            "id": 14,
+            "code": "sales_advisor",
+            "name": "销售辅导顾问",
+            "data_scope": "all",
+            "enabled": 1,
+            "is_system": 0,
+            "remark": null,
+            "created_at": "2026-12-29 00:00:00",
+            "updated_at": "2026-12-29 00:00:00",
+            "business_version": 1
         }
     ],
     "permissions": [
@@ -6143,6 +6155,118 @@
             "remark": null,
             "created_at": "2026-11-14 02:34:24",
             "updated_at": "2026-11-14 02:34:24"
+        },
+        {
+            "id": 429,
+            "parent_id": null,
+            "code": "attendance",
+            "name": "考勤与排班",
+            "type": "menu",
+            "path": "/hr/attendance",
+            "component": "Attendance",
+            "icon": "el-icon-date",
+            "sort": 650,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
+        },
+        {
+            "id": 430,
+            "parent_id": 429,
+            "code": "attendance.view",
+            "name": "查看考勤与排班",
+            "type": "button",
+            "path": null,
+            "component": null,
+            "icon": "el-icon-view",
+            "sort": 1,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
+        },
+        {
+            "id": 431,
+            "parent_id": 429,
+            "code": "attendance.sync",
+            "name": "同步钉钉考勤",
+            "type": "button",
+            "path": null,
+            "component": null,
+            "icon": "el-icon-refresh",
+            "sort": 2,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
+        },
+        {
+            "id": 432,
+            "parent_id": 429,
+            "code": "attendance.rule.manage",
+            "name": "调整部门值班与补休规则",
+            "type": "button",
+            "path": null,
+            "component": null,
+            "icon": "el-icon-setting",
+            "sort": 3,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
+        },
+        {
+            "id": 433,
+            "parent_id": 429,
+            "code": "attendance.schedule.manage",
+            "name": "编排部门值班与大促排班",
+            "type": "button",
+            "path": null,
+            "component": null,
+            "icon": "el-icon-date",
+            "sort": 4,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
+        },
+        {
+            "id": 434,
+            "parent_id": 429,
+            "code": "attendance.verify",
+            "name": "核验考勤与调整补休",
+            "type": "button",
+            "path": null,
+            "component": null,
+            "icon": "el-icon-finished",
+            "sort": 5,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
+        },
+        {
+            "id": 435,
+            "parent_id": 429,
+            "code": "attendance.export",
+            "name": "导出月度考勤算薪报表",
+            "type": "button",
+            "path": null,
+            "component": null,
+            "icon": "el-icon-download",
+            "sort": 6,
+            "enabled": 1,
+            "is_system": 1,
+            "remark": null,
+            "created_at": "2026-12-29 12:54:29",
+            "updated_at": "2026-12-29 12:54:29"
         }
     ],
     "role_permissions": [
@@ -10217,11 +10341,363 @@
         {
             "role_code": "wenzheng",
             "permission_code": "approval.processed"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.workbench"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.workbench.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.dashboard"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.dashboard.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.lead"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.lead.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.opportunity"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "crm.opportunity.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.customer"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.customer.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.customer.view_all"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.order"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales_order.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales_order.amount.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales_order.view_attachment"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.shipment"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales_order.shipment.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.return"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales_return.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "sales.aftersales"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "aftersales.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "master"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "master.product"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "master.product.view"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "master.sku"
+        },
+        {
+            "role_code": "sales_advisor",
+            "permission_code": "master.sku.view"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "admin",
+            "permission_code": "attendance.export"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "department_principal",
+            "permission_code": "attendance.export"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "sales_manager",
+            "permission_code": "attendance.export"
+        },
+        {
+            "role_code": "sales_user",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "sales_user",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "production_manager",
+            "permission_code": "attendance.export"
+        },
+        {
+            "role_code": "production_operator",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "production_operator",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "warehouse_manager",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "warehouse_manager",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "finance_manager",
+            "permission_code": "attendance.export"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "fulfillment_manager",
+            "permission_code": "attendance.export"
+        },
+        {
+            "role_code": "purchaser",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "purchaser",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "technology_user",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "technology_user",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "crm_operator",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance.view"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance.sync"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance.rule.manage"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance.schedule.manage"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance.verify"
+        },
+        {
+            "role_code": "wenzheng",
+            "permission_code": "attendance.export"
         }
     ],
     "table_counts": {
-        "roles": 13,
-        "permissions": 374,
-        "role_permissions": 1018
+        "roles": 14,
+        "permissions": 381,
+        "role_permissions": 1106
     }
 }

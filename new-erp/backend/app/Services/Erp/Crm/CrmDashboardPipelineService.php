@@ -53,8 +53,7 @@ final class CrmDashboardPipelineService
             ])->all() : [];
         return ['can' => $base !== null, 'current_stages' => $stages, 'stage_dwell' => $dwell,
             'summary' => $summary, 'lost_reasons' => $lost, 'stalled_days' => (int) ($filters['stalled_days'] ?? 30),
-            'funnel' => $this->funnel($actor, $filters), 'sales_funnels' => $this->salesFunnels($actor, $filters)->toArray(),
-            'conversion' => $this->conversion($actor, $filters)];
+        ] + $this->cohortReport($actor, $filters);
     }
 
     /** 阶段与币种一次分组，模板增多也不能逐阶段重新扫描商机。 */
@@ -117,35 +116,83 @@ final class CrmDashboardPipelineService
     public function followups(object $actor, array $filters): array
     {
         $can = $this->canContact($actor, $filters);
+        $leads = $this->scope->leads($actor, $filters);
+        $queue = $leads?->toBase()->whereIn('status', ['pending_acceptance', 'active', 'pending_review'])
+            ->selectRaw("SUM(status = 'pending_acceptance') AS pending_accept,
+                SUM(status = 'active' AND first_contact_at IS NULL) AS uncontacted, SUM(status = 'pending_review') AS unverified")->first();
+        $report = $this->planReport($actor, $filters);
         $summary = [];
         foreach (['due', 'completed', 'overdue', 'due_soon', 'pending_accept', 'uncontacted', 'unverified', 'unknown_history'] as $key) {
-            $kind = 'contact_'.$key;
-            $queueCan = in_array($key, ['pending_accept', 'uncontacted', 'unverified'], true)
-                ? $this->scope->leads($actor, $filters) !== null : $can;
-            $summary[$key] = $this->metric($queueCan ? $this->contactQuery($actor, $filters, $kind)->count() : null, $kind);
+            $isQueue = in_array($key, ['pending_accept', 'uncontacted', 'unverified'], true);
+            $count = $isQueue ? ($queue ? (int) $queue->{$key} : null) : ($can ? (int) ($report['totals']->{$key} ?? 0) : null);
+            $summary[$key] = $this->metric($count, 'contact_'.$key);
         }
-        $due = $this->contactQuery($actor, $filters, 'contact_due');
-        $trend = (clone $due)->selectRaw('DATE(planned_at) AS day, COUNT(*) AS due_count, SUM(completed_at IS NOT NULL) AS completed_count')
-            ->groupByRaw('DATE(planned_at)')->orderBy('day')->get()->map(fn ($row) => [
-                'date' => $row->day, 'due_count' => (int) $row->due_count, 'completed_count' => (int) $row->completed_count,
-            ])->all();
-        $operators = $this->contactQuery($actor, $filters, 'contact_completed')
-            ->selectRaw('completed_by_legacy_id, completed_by_name, COUNT(*) AS total')
-            ->groupBy('completed_by_legacy_id', 'completed_by_name')->orderByDesc('total')->get()->map(fn ($row) => [
-                'operator_legacy_id' => $row->completed_by_legacy_id === null ? null : (int) $row->completed_by_legacy_id,
-                'operator_name' => $row->completed_by_name, 'count' => (int) $row->total,
-            ])->all();
-        return ['can' => $can, 'summary' => $summary, 'trend' => $trend,
-            'sales' => $this->contactSales($actor, $filters)->toArray(), 'completed_by_operator' => $operators,
+        return ['can' => $can, 'summary' => $summary, 'trend' => $report['trend'],
+            'sales' => $report['sales']->toArray(), 'completed_by_operator' => $report['operators'],
             'observed_on' => $this->observedOn($filters)->toDateString(),
             'completion_attribution' => '计划按对象负责销售归属，完成按后续实际联系记录的操作者标注'];
+    }
+
+    /** 到期/完成按观察日计算；逾期、即将到期和缺少历史的计划始终反映当前值。 */
+    private function planReport(object $actor, array $filters): array
+    {
+        $now = now();
+        $historical = !$this->observedOn($filters)->isToday();
+        $cutoff = $historical ? $this->cutoff($filters) : $now->toDateTimeString();
+        $facts = $this->plans($actor, $filters, $now->toDateTimeString());
+        $pending = "is_active = 1 AND completed_at IS NULL AND (target_type = 'customer' OR current_planned_at = planned_at)";
+        $facts->select('owner_legacy_id', 'owner_name', 'planned_at', 'completed_at', 'completed_by_legacy_id', 'completed_by_name')
+            ->selectRaw("IF($pending AND planned_at < ?, 1, 0) AS is_overdue,
+                IF($pending AND planned_at >= ? AND planned_at < ?, 1, 0) AS is_soon, evidence != 'history' AS is_unknown",
+                [$now, $now, $now->copy()->addDays(7)]);
+        if ($historical) {
+            $due = $this->plans($actor, $filters, $cutoff, true)->where('evidence', 'history')
+                ->select('owner_legacy_id', 'owner_name', 'planned_at', 'completed_at', 'completed_by_legacy_id', 'completed_by_name')
+                ->selectRaw('0 AS is_overdue, 0 AS is_soon, 0 AS is_unknown, 1 AS is_due');
+            $facts->selectRaw('0 AS is_due')->unionAll($due);
+        } else {
+            $facts->selectRaw("evidence = 'history' AND planned_at < ? AND planned_at >= ? AND planned_at < ? AS is_due",
+                [$cutoff, $filters['date_from'], Carbon::parse($filters['date_to'])->addDay()]);
+        }
+
+        // 同一批计划一次按总数、日期、销售和完成人汇总，保留 MySQL 的姓名比较规则与 MAX 取值。
+        $buckets = DB::query()->selectRaw('1 AS bucket');
+        foreach ([2, 3, 4] as $bucket) $buckets->unionAll(DB::query()->selectRaw("$bucket AS bucket"));
+        $rows = DB::query()->fromSub($facts, 'facts')->crossJoinSub($buckets, 'buckets')
+            ->whereRaw('bucket = 1 OR (bucket = 2 AND is_due) OR (bucket = 3 AND (is_due OR is_overdue))
+                OR (bucket = 4 AND is_due AND completed_at IS NOT NULL)')
+            ->selectRaw('bucket, IF(bucket = 2, DATE(planned_at), NULL) AS planned_day,
+                IF(bucket = 3, owner_legacy_id, NULL) AS sales_id, MAX(owner_name) AS sales_name,
+                IF(bucket = 4, completed_by_legacy_id, NULL) AS operator_id, IF(bucket = 4, completed_by_name, NULL) AS operator_name,
+                SUM(is_due) AS due, SUM(is_due AND completed_at IS NOT NULL) AS completed, SUM(is_overdue) AS overdue,
+                SUM(is_soon) AS due_soon, SUM(is_unknown) AS unknown_history')
+            ->groupBy('bucket', 'planned_day', 'sales_id', 'operator_id', 'operator_name')
+            ->orderBy('planned_day')->orderByRaw('sales_id IS NULL')->orderBy('sales_id')->orderByDesc('completed')->get();
+        $totals = null;
+        $trend = $sales = $operators = [];
+        foreach ($rows as $row) {
+            if ($row->bucket == 1) $totals = $row;
+            elseif ($row->bucket == 2) $trend[] = ['date' => $row->planned_day, 'due_count' => (int) $row->due, 'completed_count' => (int) $row->completed];
+            elseif ($row->bucket == 3) $sales[] = [
+                'sales_user_legacy_id' => $row->sales_id === null ? null : (int) $row->sales_id, 'sales_user_name' => $row->sales_name,
+                'due_count' => (int) $row->due, 'completed_count' => (int) $row->completed, 'overdue_count' => (int) $row->overdue,
+                'query' => ['kind' => 'contact_due'] + ($row->sales_id === null ? ['sales_user_unassigned' => true] : ['sales_user_legacy_id' => (int) $row->sales_id]),
+            ];
+            else $operators[] = ['operator_legacy_id' => $row->operator_id === null ? null : (int) $row->operator_id,
+                'operator_name' => $row->operator_name, 'count' => (int) $row->completed];
+        }
+        $page = (int) ($filters['page'] ?? 1);
+        $perPage = $this->perPage($filters);
+        $sales = new LengthAwarePaginator(array_slice($sales, ($page - 1) * $perPage, $perPage), count($sales),
+            $perPage, $page, ['path' => LengthAwarePaginator::resolveCurrentPath()]);
+        return compact('totals', 'trend', 'sales', 'operators');
     }
 
     public function drilldown(object $actor, array $filters): LengthAwarePaginator
     {
         $kind = $filters['kind'] ?? '';
         abort_unless($this->handles($kind), 422, '请选择有效的经营统计名单。');
-        if ($kind === 'contact_sales') return $this->contactSales($actor, $filters);
+        if ($kind === 'contact_sales') return $this->planReport($actor, $filters)['sales'];
         if (in_array($kind, ['cohort_stage', 'cohort_conversion'], true)) {
             abort_unless($this->scope->leads($actor, $filters), 403, '没有查看线索的权限。');
             $stage = (string) ($filters['stage'] ?? 'recorded');
@@ -186,10 +233,35 @@ final class CrmDashboardPipelineService
             ->groupBy('owner_legacy_id')->get()->mapWithKeys(fn ($row) => [$row->owner_legacy_id ?? '' => (int) $row->total])->all();
     }
 
-    private function salesFunnels(object $actor, array $filters): LengthAwarePaginator
+    /** 同一批线索只算一次阶段与转化；ROLLUP 的总计和未归属销售须用 GROUPING 区分。 */
+    private function cohortReport(object $actor, array $filters): array
     {
-        return $this->funnelGroups($actor, $filters)->orderByRaw('owner_legacy_id IS NULL')->orderBy('owner_legacy_id')
-            ->paginate($this->perPage($filters))->through(fn ($row) => $this->presentFunnelGroup($row, $filters));
+        $can = $this->scope->abilities($actor)['leads'];
+        $page = (int) ($filters['page'] ?? 1);
+        $perPage = $this->perPage($filters);
+        $summary = null;
+        $sales = [];
+        if ($can) {
+            $groups = $this->aggregateFunnel($this->cohortFacts($actor, $filters))
+                ->selectRaw('owner_legacy_id, MAX(owner_name) AS owner_name, GROUPING(owner_legacy_id) AS is_total,
+                    SUM(reached_won AND first_won_at >= recorded_at AND first_won_at <= DATE_ADD(recorded_at, INTERVAL 30 DAY)) AS within_30,
+                    SUM(reached_won AND first_won_at > DATE_ADD(recorded_at, INTERVAL 30 DAY)) AS over_30,
+                    SUM(reached_won AND is_new_inquiry = 1) AS new_count, SUM(reached_won AND is_new_inquiry = 0) AS old_count,
+                    SUM(reached_won AND is_new_inquiry IS NULL) AS source_unknown')
+                ->groupByRaw('owner_legacy_id WITH ROLLUP');
+            $numbered = DB::query()->fromSub($groups, 'cohort_groups')->selectRaw('cohort_groups.*, COUNT(*) OVER () - 1 AS sales_total,
+                ROW_NUMBER() OVER (ORDER BY is_total, owner_legacy_id IS NULL, owner_legacy_id) AS sales_row');
+            $rows = DB::query()->fromSub($numbered, 'cohort_page')->where('is_total', 1)
+                ->orWhereBetween('sales_row', [($page - 1) * $perPage + 1, $page * $perPage])->orderBy('sales_row')->get();
+            foreach ($rows as $row) {
+                if ($row->is_total) $summary = $row;
+                else $sales[] = $this->presentFunnelGroup($row, $filters);
+            }
+        }
+        $salesPage = new LengthAwarePaginator($sales, (int) ($summary->sales_total ?? 0), $perPage,
+            $page, ['path' => LengthAwarePaginator::resolveCurrentPath()]);
+        return ['funnel' => $this->funnel($actor, $filters, $can, $summary), 'sales_funnels' => $salesPage->toArray(),
+            'conversion' => $this->conversion($can, $summary)];
     }
 
     private function funnelGroups(object $actor, array $filters): QueryBuilder
@@ -220,16 +292,14 @@ final class CrmDashboardPipelineService
                 ? ['sales_user_unassigned' => true] : ['sales_user_legacy_id' => (int) $row->owner_legacy_id])];
     }
 
-    private function funnel(object $actor, array $filters): array
+    private function funnel(object $actor, array $filters, bool $can, ?object $row): array
     {
-        $can = $this->scope->leads($actor, $filters) !== null;
         $template = $this->displayTemplate($actor, $filters);
-        $row = $can ? $this->aggregateFunnel($this->cohortFacts($actor, $filters))->first() : null;
         return ['can' => $can, 'cohort_from' => $filters['cohort_from'] ?? $filters['date_from'] ?? null,
             'cohort_to' => $filters['cohort_to'] ?? $filters['date_to'] ?? null, 'observed_on' => $this->observedOn($filters)->toDateString(),
-            'cohort_count' => $row ? (int) $row->cohort_count : null, 'won_count' => $row ? (int) $row->won_count : null,
+            'cohort_count' => $can ? (int) ($row->cohort_count ?? 0) : null, 'won_count' => $can ? (int) ($row->won_count ?? 0) : null,
             'stage_template' => $template ? ['code' => $template['code'], 'name' => $template['name']] : null,
-            'stages' => $this->funnelStages($row, $template ? $this->templateStages($template) : $this->catalog()['milestones']),
+            'stages' => $this->funnelStages($row ?? ($can ? (object) [] : null), $template ? $this->templateStages($template) : $this->catalog()['milestones']),
             'evidence' => '按同批线索及关联商机当前有效阶段累计；历史截至无法确定的阶段保留未知'];
     }
 
@@ -450,19 +520,13 @@ final class CrmDashboardPipelineService
         return DB::query()->fromSub($facts, 'cohort_facts');
     }
 
-    private function conversion(object $actor, array $filters): array
+    private function conversion(bool $can, ?object $summary): array
     {
-        $can = $this->scope->leads($actor, $filters) !== null;
-        $query = $this->cohortFacts($actor, $filters)->where('reached_won', 1)->selectRaw('COUNT(*) AS total,
-            SUM(first_won_at >= recorded_at AND first_won_at <= DATE_ADD(recorded_at, INTERVAL 30 DAY)) AS within_30,
-            SUM(first_won_at > DATE_ADD(recorded_at, INTERVAL 30 DAY)) AS over_30,
-            SUM(is_new_inquiry = 1) AS new_count, SUM(is_new_inquiry = 0) AS old_count, SUM(is_new_inquiry IS NULL) AS source_unknown');
-        $summary = $can ? $query->first() : null;
         $rows = [];
         foreach (['total' => '累计成交线索', 'within_30' => '30天内成交', 'over_30' => '超过30天成交',
             'new' => '新咨询成交', 'old' => '老咨询成交', 'source_unknown' => '咨询类型未填写'] as $key => $name) {
-            $field = match ($key) { 'new' => 'new_count', 'old' => 'old_count', default => $key };
-            $rows[] = ['key' => $key, 'name' => $name, 'count' => $summary ? (int) $summary->{$field} : null,
+            $field = match ($key) { 'total' => 'won_count', 'new' => 'new_count', 'old' => 'old_count', default => $key };
+            $rows[] = ['key' => $key, 'name' => $name, 'count' => $can ? (int) ($summary->{$field} ?? 0) : null,
                 'query' => ['kind' => 'cohort_conversion', 'conversion_bucket' => $key]];
         }
         return ['can' => $can, 'groups' => $rows, 'source_basis' => 'is_new_inquiry',
@@ -523,25 +587,33 @@ final class CrmDashboardPipelineService
         return $this->scope->leads($actor, $filters) !== null || $this->scope->opportunities($actor, $filters) !== null || $this->scope->customers($actor, $filters) !== null;
     }
 
-    /** 归属来自原对象；直接客户计划不能再读客户的多需求汇总 next_contact_at。 */
-    private function subjects(object $actor, array $filters): QueryBuilder
+    /** 归属来自原对象；客户汇总的 next_contact_at 不能产生独立的当前计划。 */
+    private function subjectQueries(object $actor, array $filters, ?string $currentCutoff = null): array
     {
         $parts = [];
         foreach (['lead' => $this->scope->leads($actor, $filters), 'opportunity' => $this->scope->opportunities($actor, $filters),
-            'customer' => $this->scope->customers($actor, $filters)] as $type => $query) {
+            'customer' => $currentCutoff ? null : $this->scope->customers($actor, $filters)] as $type => $query) {
             if (!$query) continue;
             $table = $query->getModel()->getTable();
             $id = $table.'.id';
             $customerId = $type === 'customer' ? $id : $table.'.customer_id';
             $title = match ($type) { 'lead' => 'demand_summary', 'opportunity' => 'name', default => 'customer_name' };
             $active = match ($type) { 'lead' => "status = 'active'", 'opportunity' => "status = 'open'", default => "status NOT IN ('disabled', 'blacklisted')" };
-            if ($type === 'lead') $query->where('status', '!=', 'draft');
-            $parts[] = $query->selectRaw("? AS target_type, {$id} AS target_id, {$customerId} AS customer_id,
+            if ($currentCutoff) {
+                $query->whereNotNull('next_contact_at')->whereRaw($active)->where('created_at', '<', $currentCutoff);
+            } elseif ($type === 'lead') $query->where('status', '!=', 'draft');
+            $parts[$type] = $query->selectRaw("? AS target_type, {$id} AS target_id, {$customerId} AS customer_id,
                 {$table}.customer_name, {$table}.{$title} AS title, {$table}.owner_legacy_id, {$table}.owner_name,
                 {$table}.".($type === 'customer' ? 'owner_department_legacy_id' : 'department_legacy_id')." AS department_legacy_id, {$table}.created_at AS target_created_at, {$table}.status,
                 ".($type === 'customer' ? 'NULL' : $table.'.next_plan')." AS next_plan,
                 IF({$active}, 1, 0) AS is_active, ".($type === 'customer' ? 'NULL' : $table.'.next_contact_at')." AS current_planned_at", [$type])->toBase();
         }
+        return $parts;
+    }
+
+    private function subjects(object $actor, array $filters, ?string $currentCutoff = null): QueryBuilder
+    {
+        $parts = $this->subjectQueries($actor, $filters, $currentCutoff);
         if (!$parts) return DB::query()->from('erp_crm_leads')->whereRaw('1 = 0')->selectRaw("'lead' AS target_type, id AS target_id, customer_id, customer_name, demand_summary AS title,
             owner_legacy_id, owner_name, department_legacy_id, created_at AS target_created_at, status, next_plan, 0 AS is_active, next_contact_at AS current_planned_at");
         $union = array_shift($parts);
@@ -549,36 +621,47 @@ final class CrmDashboardPipelineService
         return DB::query()->fromSub($union, 'visible_subjects');
     }
 
-    private function plans(object $actor, array $filters): QueryBuilder
+    private function plans(object $actor, array $filters, string $cutoff, bool $dueOnly = false): QueryBuilder
     {
-        $subjects = $this->subjects($actor, $filters);
-        $cutoff = $this->cutoff($filters);
-        $history = DB::query()->fromSub(clone $subjects, 's')->join('erp_crm_followups as p', function ($join) {
-            $join->on('p.subject_type', '=', 's.target_type')->on('p.subject_id', '=', 's.target_id');
-        })->whereNotNull('p.next_contact_at')->where(fn ($q) => $q->where('p.followup_schedule_mode', 'scheduled')->orWhereNull('p.followup_schedule_mode'))->where('p.contacted_at', '<', $cutoff)
-            ->selectRaw("s.*, p.id AS plan_id, p.next_contact_at AS planned_at, p.contacted_at AS planned_from_at,
-                p.next_plan AS planned_action, IF(EXISTS(SELECT 1 FROM erp_crm_followups AS revised
-                    WHERE revised.subject_type = p.subject_type AND revised.subject_id = p.subject_id
-                    AND revised.version > 1 AND revised.updated_at >= ?), 'history_changed', 'history') AS evidence", [$cutoff]);
-        $successor = DB::table('erp_crm_followups as done')->whereColumn('done.subject_type', 'p.subject_type')->whereColumn('done.subject_id', 'p.subject_id')
-            ->where('done.contacted_at', '<', $cutoff)->where(fn ($q) => $q->whereColumn('done.contacted_at', '>', 'p.contacted_at')
-                ->orWhere(fn ($tie) => $tie->whereColumn('done.contacted_at', 'p.contacted_at')->whereColumn('done.id', '>', 'p.id')))
-            ->orderBy('done.contacted_at')->orderBy('done.id')->limit(1);
-        $history->selectSub((clone $successor)->select('done.contacted_at'), 'completed_at')
-            ->selectSub((clone $successor)->select('done.operator_legacy_id'), 'completed_by_legacy_id')
-            ->selectSub((clone $successor)->select('done.operator_name'), 'completed_by_name');
-        // shortcut: 主对象编辑的旧计划缺少独立计划版本，当前字段仅作当前队列，补齐计划事件后才能还原历史。
-        $current = DB::query()->fromSub(clone $subjects, 's')->where('s.is_active', 1)->whereNotNull('s.current_planned_at')
-            ->where('s.target_created_at', '<', $cutoff)->whereNotExists(function ($q) {
-                $q->from('erp_crm_followups as latest')->whereColumn('latest.subject_type', 's.target_type')->whereColumn('latest.subject_id', 's.target_id')
-                    ->whereColumn('latest.next_contact_at', 's.current_planned_at')->whereNotExists(function ($newer) {
-                        $newer->from('erp_crm_followups as newer')->whereColumn('newer.subject_type', 'latest.subject_type')->whereColumn('newer.subject_id', 'latest.subject_id')
-                            ->where(fn ($match) => $match->whereColumn('newer.contacted_at', '>', 'latest.contacted_at')
-                                ->orWhere(fn ($tie) => $tie->whereColumn('newer.contacted_at', 'latest.contacted_at')->whereColumn('newer.id', '>', 'latest.id')));
-                    });
-            })->selectRaw("s.*, 0 AS plan_id, s.current_planned_at AS planned_at, NULL AS planned_from_at, s.next_plan AS planned_action, 'current_only' AS evidence,
-                NULL AS completed_at, NULL AS completed_by_legacy_id, NULL AS completed_by_name");
-        return DB::query()->fromSub($history->unionAll($current), 'contact_plans');
+        $parts = [];
+        $pending = DB::table('erp_crm_followups as p')->whereNotNull('p.next_contact_at')
+            ->where(fn ($query) => $query->where('p.followup_schedule_mode', 'scheduled')->orWhereNull('p.followup_schedule_mode'))
+            ->where('p.contacted_at', '<', $cutoff);
+        if ($dueOnly) {
+            $pending->where('p.next_contact_at', '<', $cutoff);
+            $this->period($pending, $filters, 'p.next_contact_at');
+        }
+        // 空计划走 next_contact_at 索引即可排除历史分支。存在计划时按类型关联原权限查询，不先合并所有对象。
+        if ($pending->exists()) {
+            foreach ($this->subjectQueries($actor, $filters) as $type => $subjects) {
+                $parts[] = (clone $pending)->where('p.subject_type', $type)
+                    ->joinSub($subjects, 's', 's.target_id', '=', 'p.subject_id')
+                    ->leftJoin('erp_crm_followups as done', fn ($join) => $join->whereRaw('done.id = (
+                        SELECT f.id FROM erp_crm_followups AS f
+                        WHERE f.subject_type = p.subject_type AND f.subject_id = p.subject_id AND f.contacted_at < ?
+                        AND (f.contacted_at > p.contacted_at OR (f.contacted_at = p.contacted_at AND f.id > p.id))
+                        ORDER BY f.contacted_at, f.id LIMIT 1)', [$cutoff]))
+                    ->selectRaw("s.*, p.id AS plan_id, p.next_contact_at AS planned_at, p.contacted_at AS planned_from_at,
+                        p.next_plan AS planned_action, IF(EXISTS(SELECT 1 FROM erp_crm_followups AS revised
+                            WHERE revised.subject_type = p.subject_type AND revised.subject_id = p.subject_id
+                            AND revised.version > 1 AND revised.updated_at >= ?), 'history_changed', 'history') AS evidence,
+                        done.contacted_at AS completed_at, done.operator_legacy_id AS completed_by_legacy_id, done.operator_name AS completed_by_name", [$cutoff]);
+            }
+        }
+        // 对象编辑产生的计划缺少历史版本，只进当前队列。最新跟进已记录同一计划时不得重复计入。
+        if (!$dueOnly || !$parts) {
+            $current = DB::query()->fromSub($this->subjects($actor, $filters, $cutoff), 's')
+                ->whereRaw('NOT (s.current_planned_at <=> (SELECT latest.next_contact_at FROM erp_crm_followups AS latest
+                    WHERE latest.subject_type = s.target_type AND latest.subject_id = s.target_id
+                    ORDER BY latest.contacted_at DESC, latest.id DESC LIMIT 1))')
+                ->selectRaw("s.*, 0 AS plan_id, s.current_planned_at AS planned_at, NULL AS planned_from_at, s.next_plan AS planned_action, 'current_only' AS evidence,
+                    NULL AS completed_at, NULL AS completed_by_legacy_id, NULL AS completed_by_name");
+            if ($dueOnly) $current->whereRaw('1 = 0');
+            $parts[] = $current;
+        }
+        $union = array_shift($parts);
+        foreach ($parts as $part) $union->unionAll($part);
+        return DB::query()->fromSub($union, 'contact_plans');
     }
 
     private function contactQuery(object $actor, array $filters, string $kind): QueryBuilder
@@ -597,11 +680,11 @@ final class CrmDashboardPipelineService
             })->where('f.contacted_at', '<', $this->cutoff($filters));
             $this->period($records, $filters, 'f.contacted_at');
             return DB::query()->fromSub($records->selectRaw('s.*, f.id AS plan_id, f.contacted_at AS planned_at,
-                f.contacted_at AS contacted_at, f.operator_legacy_id, f.operator_name, f.method, f.result, f.content'), 'actual_contacts');
+                f.contacted_at AS contacted_at, f.operator_legacy_id, f.operator_name, f.method, f.result, f.content, f.next_plan AS recorded_plan'), 'actual_contacts');
         }
         $planFilters = $filters;
         if (in_array($kind, ['contact_overdue', 'contact_due_soon', 'contact_unknown_history'], true)) unset($planFilters['observed_on']);
-        $plans = $this->plans($actor, $planFilters);
+        $plans = $this->plans($actor, $planFilters, $this->cutoff($planFilters), in_array($kind, ['contact_due', 'contact_completed'], true));
         if (in_array($kind, ['contact_due', 'contact_completed'], true)) {
             $plans->where('evidence', 'history')->where('planned_at', '<', $this->cutoff($filters));
             $this->period($plans, $filters, 'planned_at');
@@ -615,22 +698,6 @@ final class CrmDashboardPipelineService
             else $plans->where('planned_at', '>=', now())->where('planned_at', '<', now()->addDays(7));
         }
         return $plans;
-    }
-
-    private function contactSales(object $actor, array $filters): LengthAwarePaginator
-    {
-        $due = $this->contactQuery($actor, $filters, 'contact_due')->selectRaw('owner_legacy_id, owner_name,
-            1 AS due_count, IF(completed_at IS NOT NULL, 1, 0) AS completed_count, 0 AS overdue_count');
-        $overdue = $this->contactQuery($actor, $filters, 'contact_overdue')->selectRaw('owner_legacy_id, owner_name,
-            0 AS due_count, 0 AS completed_count, 1 AS overdue_count');
-        return DB::query()->fromSub($due->unionAll($overdue), 'sales_plan_facts')
-            ->selectRaw('owner_legacy_id, MAX(owner_name) AS owner_name, SUM(due_count) AS due_count,
-                SUM(completed_count) AS completed_count, SUM(overdue_count) AS overdue_count')
-            ->groupBy('owner_legacy_id')->orderByRaw('owner_legacy_id IS NULL')->orderBy('owner_legacy_id')->paginate($this->perPage($filters))
-            ->through(fn ($row) => ['sales_user_legacy_id' => $row->owner_legacy_id === null ? null : (int) $row->owner_legacy_id,
-                'sales_user_name' => $row->owner_name, 'due_count' => (int) $row->due_count, 'completed_count' => (int) $row->completed_count,
-                'overdue_count' => (int) $row->overdue_count, 'query' => ['kind' => 'contact_due'] + ($row->owner_legacy_id === null
-                    ? ['sales_user_unassigned' => true] : ['sales_user_legacy_id' => (int) $row->owner_legacy_id])]);
     }
 
     private function presentOpportunity(CrmOpportunity $opportunity, object $actor): array
@@ -660,6 +727,11 @@ final class CrmDashboardPipelineService
             if ($kind === 'contact_unverified') $allowed['verify'] = (bool) (app(CrmDuplicateReviewApplicationService::class)->forLead($target, $actor)['can_resolve'] ?? false);
             if (isset($allowed['verify'])) $allowed['review'] = $allowed['verify'];
             $data += $target->only(['customer_id', 'customer_name', 'owner_legacy_id', 'owner_name', 'lead_no', 'status', 'next_plan']);
+            if ($target->status === 'converted') {
+                // 线索钻取不能直接带出商机回写的当前安排。下方历史计划仍按原记录的 planned_action 展示。
+                $data['next_plan'] = $data['recorded_plan'] ?? null;
+                $data['current_planned_at'] = null;
+            }
             $data['delegated'] = $this->leads->delegated($target, $actor);
             $data['delegated_owner'] = $data['delegated'] ? ['id' => (int) ($target->pending_user_legacy_id ?: $target->owner_legacy_id),
                 'name' => $target->pending_user_name ?: $target->owner_name] : null;
@@ -678,6 +750,7 @@ final class CrmDashboardPipelineService
         $action = match ($kind) { 'contact_pending_accept' => 'receive', 'contact_unverified' => 'verify', 'contact_records' => 'view', default => 'followup' };
         $ability = $action === 'receive' ? 'accept' : ($action === 'followup' ? 'follow' : $action);
         $data['target_id'] = $id;
+        unset($data['recorded_plan']);
         if ($kind === 'contact_records') $data['followup_id'] = (int) $row->plan_id;
         if (property_exists($row, 'planned_action')) {
             $data['next_plan'] = $row->planned_action;

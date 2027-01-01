@@ -90,7 +90,12 @@
     </section>
 
     <div v-if="canViewItems" class="item-list-layout" :class="{ 'without-categories': !canViewCategories }">
-      <aside v-if="canViewCategories" class="category-container-card">
+      <aside v-if="canViewCategories" class="category-container-card" :class="{ 'tree-open': categoryExpanded }">
+        <button type="button" class="category-toggle" :aria-expanded="String(categoryExpanded)" @click="categoryExpanded = !categoryExpanded">
+          <i class="el-icon-folder-opened" />
+          <span>物料分类 · {{ categoryPath(query.category_id) || '全部分类' }}</span>
+          <i :class="categoryExpanded ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" />
+        </button>
         <h2 class="category-card-title">物料分类</h2>
         <el-input
           v-model.trim="categoryKeyword"
@@ -183,7 +188,7 @@
       </div>
 
       <!-- 物料主数据列表 -->
-      <div class="main-table-wrap">
+      <div ref="tableWrap" class="main-table-wrap" :class="{ 'compact-table': compactTable }">
         <el-table
           ref="itemLabelTable"
           v-loading="loading"
@@ -191,13 +196,13 @@
           row-key="id"
           border
           size="small"
-          class="custom-item-table warehouse-label-source"
+          class="custom-item-table warehouse-label-source erp-scroll-columns"
           :row-class-name="rowClass"
           empty-text="暂无物料档案，请点击右上角“新增物料”录入或“导入物料”。"
           @selection-change="selectedLabelRows = $event"
         >
-          <el-table-column type="selection" width="45" :reserve-selection="true" />
-          <el-table-column label="图片" width="80" align="center">
+          <el-table-column type="selection" :width="compactTable ? 36 : 45" :reserve-selection="true" />
+          <el-table-column label="图片" :width="compactTable ? 62 : 66" align="center">
             <template slot-scope="{ row }">
               <el-image
                 v-if="row.image_url"
@@ -213,10 +218,10 @@
                 <span slot="placeholder" class="item-image-state"><i class="el-icon-loading" aria-label="图片加载中" /></span>
                 <span slot="error" class="item-image-state">加载失败</span>
               </el-image>
-              <span v-else class="text-muted">暂无图片</span>
+              <span v-else class="text-muted">{{ compactTable ? '无图' : '暂无图片' }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="item_code" label="物料编码" min-width="200">
+          <el-table-column v-if="!stackCode" key="code" prop="item_code" label="物料编码" min-width="146">
             <template slot-scope="{ row }">
               <span class="item-code-link" :title="row.item_code" @click="openDetail(row)">
                 <i class="el-icon-coin" /> {{ row.item_code }}
@@ -224,43 +229,60 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="item_name" label="物料名称 / 规格型号" min-width="170">
+          <el-table-column key="name" prop="item_name" :label="stackCode ? '编码 / 名称 / 规格' : '物料名称 / 规格型号'" :min-width="stackCode ? 154 : 183">
             <template slot-scope="{ row }">
               <div class="item-name-cell">
+                <span v-if="stackCode" class="item-code-link" :title="row.item_code" @click="openDetail(row)">
+                  <i class="el-icon-coin" /> {{ row.item_code }}
+                </span>
                 <span class="item-name-text" :title="row.item_name">{{ row.item_name }}</span>
                 <span v-if="row.spec || row.material_grade" class="item-spec-sub">
                   {{ [row.material_grade, row.spec].filter(Boolean).join(' · ') }}
+                </span>
+                <span v-if="recordScope(row) === 'factory' && (isCuttingMaterial(row) || hasSheetDimensions(row))" class="item-cutting-spec">
+                  {{ roleLabel(row) }}<span v-if="sheetSize(row)" class="sheet-size">{{ sheetSize(row) }}</span>
                 </span>
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="物料类型" width="88" align="center">
+          <el-table-column v-if="!compactTable" key="type" label="物料类型" width="88" align="center">
             <template slot-scope="{ row }">
               <span class="type-badge">{{ itemTypeText(row.item_type) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="管理类型" width="100" align="center">
+          <el-table-column v-if="!compactTable" key="scope" label="管理类型" width="88" align="center">
             <template slot-scope="{ row }">
               <el-tag size="mini" :type="recordScope(row) === 'office' ? 'warning' : 'success'" effect="plain">{{ recordScopeLabel(row) }}</el-tag>
             </template>
           </el-table-column>
 
-          <el-table-column label="所属分类" min-width="115">
+          <el-table-column key="category" :label="compactTable ? '类型 / 分类' : '所属分类'" :min-width="compactTable ? 82 : 98">
             <template slot-scope="{ row }">
+              <div v-if="compactTable" class="compact-types">
+                <span class="type-badge">{{ itemTypeText(row.item_type) }}</span>
+                <el-tag size="mini" :type="recordScope(row) === 'office' ? 'warning' : 'success'" effect="plain">{{ recordScopeLabel(row) }}</el-tag>
+              </div>
               <span v-if="row.category" class="category-name" :title="row.category.category_name"><i class="el-icon-folder" /> {{ row.category.category_name }}</span>
               <span v-else class="text-muted">—</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="基本单位" width="88" align="center">
+          <el-table-column key="unit" :label="compactTable && !isOffice ? '单位 / 下料' : '基本单位'" :min-width="compactTable ? 86 : 80" align="center">
             <template slot-scope="{ row }">
               <span class="unit-badge" :title="canonicalUnitSymbol(row.unit)">{{ canonicalUnitSymbol(row.unit) }}</span>
+              <template v-if="compactTable && recordScope(row) === 'factory'">
+                <div class="compact-cutting">
+                  {{ cuttingModeText(row) }}
+                  <span v-if="cuttingMode(row) === 'length'">{{ Number(row.standard_stock_length_mm).toLocaleString('zh-CN') }} mm</span>
+                </div>
+                <span class="sku-count-chip">SKU {{ Number(row.active_sku_relation_count || 0) }}</span>
+              </template>
             </template>
           </el-table-column>
 
-          <el-table-column v-if="!isOffice" label="下料属性" min-width="115">
+          <el-table-column v-if="!isOffice && !compactTable" key="cut" label="下料属性" min-width="142">
             <template slot-scope="{ row }">
               <el-tag v-if="recordScope(row) === 'factory'" size="mini" :type="isCuttingMaterial(row) ? 'warning' : 'info'" effect="plain">
                 {{ cuttingModeText(row) }}
@@ -270,7 +292,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column v-if="!isOffice" label="关联SKU" width="88" align="center">
+          <el-table-column v-if="!isOffice && !compactTable" key="sku" label="关联SKU" width="88" align="center">
             <template slot-scope="{ row }">
               <span v-if="recordScope(row) === 'factory'" class="sku-count-chip">
                 <i class="el-icon-connection" /> {{ Number(row.active_sku_relation_count || 0) }}
@@ -279,26 +301,30 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="默认供应商" min-width="120">
+          <el-table-column key="supplier" :label="compactTable ? '供应商 / 状态' : '默认供应商'" :min-width="compactTable ? 94 : 120">
             <template slot-scope="{ row }">
               <span v-if="row.default_supplier" class="supplier-text"><i class="el-icon-office-building" /> {{ row.default_supplier.supplier_name }}</span>
               <span v-else class="text-muted">未设置</span>
+              <div v-if="compactTable">
+                <span class="status-pill" :class="row.status">{{ statusText(row.status) }}</span>
+                <div class="time-text"><span>更新于</span> <span class="updated-at">{{ formatDate(row.updated_at) }}</span></div>
+              </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="状态" width="75" align="center">
+          <el-table-column v-if="!compactTable" key="status" label="状态" width="75" align="center">
             <template slot-scope="{ row }">
               <span class="status-pill" :class="row.status">{{ statusText(row.status) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="更新时间" width="135" align="center">
+          <el-table-column v-if="!compactTable" key="time" label="更新时间" width="135" align="center">
             <template slot-scope="{ row }">
               <span class="time-text">{{ formatDate(row.updated_at) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="220" fixed="right" align="center">
+          <el-table-column key="actions" label="操作" class-name="item-actions" :width="actionColumnWidth" :fixed="compactTable ? false : 'right'" align="center">
             <template slot-scope="{ row }">
               <el-button type="text" size="small" icon="el-icon-view" class="action-link-theme" @click="openDetail(row)">详情</el-button>
               <el-button v-if="canEditItems" type="text" size="small" icon="el-icon-edit" class="action-link-theme" @click="openEdit(row)">编辑</el-button>
@@ -390,6 +416,10 @@
               <div class="info-item"><span class="info-label">品牌</span><span class="info-val">{{ selected.brand || '-' }}</span></div>
               <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">材质牌号</span><span class="info-val">{{ selected.material_grade || '-' }}</span></div>
               <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">下料分类</span><span class="info-val">{{ cuttingModeText(selected) }}</span></div>
+              <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">下料物理角色</span><span class="info-val">{{ roleLabel(selected) }}</span></div>
+              <div v-if="!selectedIsOffice && hasSheetDimensions(selected)" class="info-item"><span class="info-label">板长 × 板宽</span><span class="info-val">{{ sheetSize(selected, false) || '—' }}</span></div>
+              <div v-if="!selectedIsOffice && selected.standard_thickness_mm" class="info-item"><span class="info-label">标准厚度</span><span class="info-val">{{ Number(selected.standard_thickness_mm) }} mm</span></div>
+              <div v-if="!selectedIsOffice && selected.unit_weight_kg" class="info-item"><span class="info-label">参考单重</span><span class="info-val">{{ Number(selected.unit_weight_kg) }} kg</span></div>
               <div v-if="!selectedIsOffice && cuttingMode(selected) === 'length'" class="info-item"><span class="info-label">标准定长</span><span class="info-val">{{ Number(selected.standard_stock_length_mm).toLocaleString('zh-CN') }} mm</span></div>
               <div v-if="!selectedIsOffice" class="info-item"><span class="info-label">有效关联SKU</span><span class="info-val">{{ activeSkuRelations.length }} 款</span></div>
               <div class="info-item"><span class="info-label">更新时间</span><span class="info-val">{{ formatDate(selected.updated_at) }}</span></div>
@@ -587,6 +617,8 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import { cuttingUnitRole, sheetDimensions } from '@/utils/cutting-quantity.mjs'
+import { cuttingRoleLabels } from './cuttingRoles'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAccess'
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
@@ -633,6 +665,7 @@ export default {
       categoriesDirty: false,
       conversionDialogVisible: false,
       rows: [],
+      tableWidth: 0,
       selectedLabelRows: [],
       labelPrintVisible: false,
       printLabels: [],
@@ -647,6 +680,7 @@ export default {
       categoryTree: [],
       categories: [],
       categoryKeyword: '',
+      categoryExpanded: false,
       categoriesLoading: false,
       categoryLoadError: '',
       units: [],
@@ -684,6 +718,12 @@ export default {
     }
   },
   computed: {
+    compactTable () { return this.tableWidth < 1560 },
+    stackCode () { return this.tableWidth < 910 },
+    actionColumnWidth () {
+      if (!this.compactTable) return 204
+      return this.$can('master.item.delete') && this.rows.some(row => row.status !== 'enabled') ? 178 : 146
+    },
     canViewItems () { return canViewItemList(this.$can) },
     canUpload () { return this.$can('master.import.upload') },
     canCreateItems () { return this.$can('master.item.create') },
@@ -787,6 +827,21 @@ export default {
       this.openCategories()
     }
   },
+  mounted () {
+    // 菜单收起或分类面板折叠都会改变表体宽度。窄屏合并相关字段，保留同一张表的跨页勾选。
+    if (!this.$refs.tableWrap || typeof ResizeObserver === 'undefined') return
+    this.tableObserver = new ResizeObserver(([entry]) => {
+      const width = Math.floor(entry.contentRect.width)
+      if (!width || width === this.tableWidth) return
+      cancelAnimationFrame(this.layoutFrame)
+      this.layoutFrame = requestAnimationFrame(() => { this.tableWidth = width })
+    })
+    this.tableObserver.observe(this.$refs.tableWrap)
+  },
+  beforeDestroy () {
+    this.tableObserver?.disconnect()
+    cancelAnimationFrame(this.layoutFrame)
+  },
   methods: {
     ossImageThumbUrl,
     openLabelPrint () {
@@ -845,7 +900,7 @@ export default {
           const total = (this.scopeCounts.factory || 0) + (this.scopeCounts.office || 0)
           this.$set(this.scopeCounts, 'all', total)
         }
-      } catch (_) {}
+      } catch { /* 范围统计不可用时保留列表已有计数。 */ }
     },
     async loadOptions () {
       if (!this.canViewItems) return
@@ -878,6 +933,7 @@ export default {
     },
     selectCategory (row) {
       this.query.category_id = row ? row.id : ''
+      this.categoryExpanded = false
       this.search()
     },
     flatten (tree) {
@@ -1117,6 +1173,21 @@ export default {
     },
     cuttingModeText (row) {
       return ({ sheet: '板材', length: '定长材料' })[this.cuttingMode(row)] || '非下料原料'
+    },
+    roleLabel (row) {
+      return cuttingRoleLabels[cuttingUnitRole(row.unit || row)] || '无'
+    },
+    hasSheetDimensions (row) {
+      return this.cuttingMode(row) === 'sheet' || ['area_piece', 'area_measure'].includes(cuttingUnitRole(row.unit || row)) ||
+        row.standard_sheet_length_mm != null || row.standard_sheet_width_mm != null
+    },
+    sheetSize (row, withThickness = true) {
+      if (!this.hasSheetDimensions(row)) return ''
+      const { length_mm: length, width_mm: width, thickness_mm: thickness } = sheetDimensions(row)
+      if (!length && !width) return ''
+      const size = [length || '—', width || '—']
+      if (withThickness && thickness) size.push(thickness)
+      return size.join(' × ') + ' mm'
     },
     serialTrackingMode (row) {
       return row && (row.serial_tracking_mode || (row.is_serial_managed ? 'required' : 'none'))
@@ -1480,6 +1551,10 @@ export default {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
 }
 
+.category-toggle {
+  display: none;
+}
+
 .category-card-title {
   margin: 0 0 14px;
   font-size: 16px;
@@ -1614,7 +1689,63 @@ export default {
 .main-table-wrap {
   flex: 1;
   width: 100%;
+  min-width: 0;
+}
+.custom-item-table ::v-deep .el-table__body-wrapper {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.custom-item-table ::v-deep .cell {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+.custom-item-table ::v-deep .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.custom-item-table ::v-deep .el-table__fixed-right {
+  background: #fff;
+}
+
+.compact-table ::v-deep .item-actions .cell {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.compact-table ::v-deep .item-actions .el-button {
+  margin-left: 0;
+  font-size: 12px;
+}
+
+.compact-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.compact-cutting {
+  margin: 3px 0;
+  font-size: 12px;
+  color: #475569;
+}
+
+.compact-table .item-code-link {
+  align-self: flex-start;
+  padding: 2px 5px;
+  font-size: 12px;
+}
+
+.compact-table .supplier-text {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.compact-table .time-text {
+  word-break: normal;
+  line-height: 1.4;
 }
 
 .custom-item-table {
@@ -1661,8 +1792,7 @@ export default {
   display: block;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
@@ -1671,7 +1801,7 @@ export default {
   border: 1px solid #bbf7d0;
   transition: all 0.15s ease;
   line-height: 1.4;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .item-code-link:hover {
@@ -1703,6 +1833,24 @@ export default {
 .item-spec-sub {
   font-size: 11px;
   color: #64748b;
+}
+
+.item-cutting-spec {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #00763f;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-size,
+.updated-at {
+  display: inline-block;
+  max-width: 100%;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .spec-text {
@@ -1737,9 +1885,8 @@ export default {
   font-size: 11px;
   border: 1px solid #e2e8f0;
   display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .sku-count-chip {
@@ -2111,6 +2258,12 @@ export default {
 }
 
 /* 响应式调整 (遵照用户指令：自适应所有不同型号与分辨率屏幕) */
+@media (min-width: 1181px) and (max-width: 1440px) {
+  .item-list-layout {
+    grid-template-columns: 180px minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 1180px) {
   .item-list-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -2119,6 +2272,33 @@ export default {
     position: static;
     height: auto;
     max-height: none;
+    padding: 10px 14px;
+  }
+  .category-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 4px 0;
+    border: none;
+    background: transparent;
+    font-size: 14px;
+    color: #008b4b;
+    text-align: left;
+    cursor: pointer;
+  }
+  .category-toggle span {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+  .category-card-title,
+  .category-container-card:not(.tree-open) > :not(.category-toggle) {
+    display: none;
+  }
+  .tree-open .category-toggle {
+    margin-bottom: 10px;
   }
   .table-container-card {
     min-height: 0;
@@ -2126,7 +2306,7 @@ export default {
   .category-tree-scroll {
     flex: none;
     min-height: 0;
-    height: 220px;
+    max-height: min(24vh, 180px);
   }
 }
 

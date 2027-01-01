@@ -4,19 +4,27 @@ namespace App\Services\Erp;
 
 use App\Domain\Finance\Money;
 use App\Models\Erp\PurchaseDefectHandling;
-use App\Models\Erp\PurchaseExchangeOrder;
 use App\Models\Erp\PurchaseReceipt;
 use App\Models\Erp\PurchaseReceiptItem;
 
 class PurchaseReceiptSettlementService
 {
+    public function __construct(
+        private readonly PurchaseFinancialFactService $finance,
+        private readonly PurchaseCurrencyService $currencies,
+    ) {}
+
     public function refresh(int|PurchaseReceipt $receipt): PurchaseReceipt
     {
         $receipt = $receipt instanceof PurchaseReceipt ? $receipt : PurchaseReceipt::findOrFail($receipt);
         $receipt->load(['items.defectHandlings']);
         $replacementNoCharge = $receipt->settlement_mode === 'replacement_no_charge';
 
-        foreach ($receipt->items as $line) $this->refreshLine($line, $replacementNoCharge, $receipt->stock_post_status === 'posted');
+        $charges = $this->finance->landedCharges($receipt);
+        foreach ($receipt->items as $line) {
+            $line->setRelation('receipt', $receipt);
+            $this->refreshLine($line, $replacementNoCharge, $receipt->stock_post_status === 'posted', $charges[$line->id]['additional']);
+        }
 
         $hasStockItems = $receipt->items()->where('is_stock_item_snapshot', true)->exists();
         $stockableBase = (float) $receipt->items()->sum('final_stockable_base_qty');
@@ -32,7 +40,7 @@ class PurchaseReceiptSettlementService
             'quality_hold_amount' => Money::settle((string) $receipt->items()->sum('quality_hold_amount')),
             'rejected_claim_amount' => Money::settle((string) $receipt->items()->sum('rejected_claim_amount')),
             'settlement_amount' => Money::settle((string) $receipt->items()->sum('settlement_amount')),
-            'inventory_cost_amount' => round((float) $receipt->items()->sum('inventory_cost_amount'), 4),
+            'inventory_cost_amount' => $receipt->items()->sum('inventory_cost_amount'),
             ...$state,
         ]);
 
@@ -68,7 +76,7 @@ class PurchaseReceiptSettlementService
         return ['stock_post_status' => 'not_required', 'fulfillment_status' => 'quality_resolved_no_stock'];
     }
 
-    private function refreshLine(PurchaseReceiptItem $line, bool $replacementNoCharge, bool $posted): void
+    private function refreshLine(PurchaseReceiptItem $line, bool $replacementNoCharge, bool $posted, string $additional): void
     {
         $base = max(0, (float) ($line->original_received_base_qty
             ?: $line->actual_base_qty
@@ -98,18 +106,15 @@ class PurchaseReceiptSettlementService
         $amountIncl = $line->effectiveAmount();
         $baseDecimal = number_format($base, 8, '.', '');
         $stockableDecimal = number_format($stockableBase, 8, '.', '');
-        $costBasis = $amountIncl;
-        // 零应付替换品延续原品重估后的成本，普通刷新不能把采购更正回退成旧快照。
-        if ($replacementNoCharge) {
-            $replacementCost = PurchaseExchangeOrder::query()->where('replacement_receipt_id', $line->receipt_id)->value('replacement_inventory_cost');
-            if ($replacementCost !== null) $costBasis = (string) $replacementCost;
-        }
+        // 质量冻结、拒付与应付始终按原币；库存价值和旧过账成本比较始终按本位币。
+        $costBasis = $replacementNoCharge ? $this->finance->inventoryBasis($line)
+            : Money::add($this->currencies->toBase($line->receipt, $amountIncl), $additional);
         $legacyPostedCost = false;
         $previousStockable = (string) $line->final_stockable_base_qty;
         if ($posted && ! $replacementNoCharge && $line->finance_actual_amount === null && $base > 0 && bccomp($previousStockable, '0', 8) > 0) {
-            $legacyBasis = (string) ($line->amount_excl_tax ?? $line->receipt_cost);
+            $legacyBasis = Money::add($this->currencies->toBase($line->receipt, (string) ($line->amount_excl_tax ?? $line->receipt_cost)), $additional);
             $legacyCost = Money::normalize(bcdiv(bcmul($legacyBasis, $previousStockable, 16), $baseDecimal, 16));
-            $grossCost = CuttingDecimal::share($amountIncl, $baseDecimal, $previousStockable);
+            $grossCost = CuttingDecimal::share($costBasis, $baseDecimal, $previousStockable);
             // 已按旧未税口径过账的成本只能通过正式财务更正补差，普通刷新继续沿用原入账口径。
             if (Money::compare((string) $line->inventory_cost_amount, $legacyCost) === 0
                 && Money::compare((string) $line->inventory_cost_amount, $grossCost) !== 0) {

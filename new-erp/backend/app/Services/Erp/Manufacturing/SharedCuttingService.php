@@ -10,6 +10,7 @@ use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\MfgWorkOrderMaterial;
 use App\Models\Erp\MfgWorkOrderOperation;
 use App\Services\Erp\CuttingDecimal;
+use App\Services\Erp\CuttingQuantityCalculator;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\Inventory\ProductionInventoryPosting;
 use App\Services\Erp\MaterialPhysicalService;
@@ -91,7 +92,10 @@ final class SharedCuttingService
             $perUnitPieces = CuttingRunService::perSet($snapshot) * (float) $row->qty_ratio;
             $key = (int) $row->component_item_id;
             $items[$key] ??= ['item_id' => $key, 'item_code' => $row->component_item_code, 'item_name' => $row->component_item_name,
-                'specification' => $row->spec ?: $row->model, 'material_grade' => $row->material_grade, 'unit_name' => $row->unit_name,
+                'specification' => $row->spec ?: $row->model, 'material_grade' => $row->material_grade,
+                'unit_name' => $snapshot['unit']['name'] ?? $row->unit_name, 'unit_code' => $snapshot['unit']['code'] ?? null,
+                'cutting_measure_role' => $snapshot['cutting_measure_role'] ?? null, 'cutting_metric_factor' => $snapshot['unit_metric_factor'] ?? null,
+                'stock_dimensions' => $snapshot['stock_dimensions'] ?? null,
                 'measure_unit' => 'm2', 'need_qty' => '0.0000', 'need_measure' => '0.00000000', 'pool_measure' => $pool[$key] ?? '0.00000000',
                 'open_batches' => (int) ($open[$key] ?? 0), 'awaiting_confirmation_batches' => (int) ($awaiting[$key] ?? 0), 'piece_count' => 0, 'lines' => []];
             $items[$key]['need_qty'] = bcadd($items[$key]['need_qty'], $left, 4);
@@ -118,14 +122,14 @@ final class SharedCuttingService
     private function runMaterials(MfgCuttingRun $run, ?int $itemId): array
     {
         $lines = collect($run->lines)->unique('component_item_id');
-        $items = Item::query()->whereIn('id', $lines->pluck('component_item_id'))
+        $items = Item::query()->with('unit.standardUnit')->whereIn('id', $lines->pluck('component_item_id'))
             ->when($itemId, fn ($q) => $q->whereKey($itemId))->get()->keyBy('id');
         $materials = [];
         foreach ($lines as $line) {
             $item = $items->get($line['component_item_id']);
             if (! $item || ! $this->isSharedItem($item) || ($line['mode'] ?? null) !== $item->cuttingMode()) continue;
             $materials[$item->id] = ['item_id' => (int) $item->id, 'item_name' => $line['component_item_name'],
-                'measure_unit' => $line['mode'] === 'sheet' ? 'm2' : 'm'];
+                'measure_unit' => $line['mode'] === 'sheet' ? 'm2' : 'm'] + $item->cuttingSpec();
         }
         return $materials;
     }
@@ -203,7 +207,10 @@ final class SharedCuttingService
                 $balance = $query->lockForUpdate()->first();
                 if (! $balance) $this->fail('source_unavailable', '所选原料已被占用或不在可用仓库中，请重新选。');
                 $source = $this->cutting->source($balance, $item, $line['stock_dimensions'] ?? []);
-                if (isset($line['stock_unit_id']) && (int) $line['stock_unit_id'] !== (int) $source['unit_id']) $this->fail('material_policy_changed', '原料库存单位与本批冻结资料不一致，请先核对。');
+                if ((isset($line['stock_unit_id']) && (int) $line['stock_unit_id'] !== (int) $source['unit_id'])
+                    || (isset($line['cutting_measure_role']) && $line['cutting_measure_role'] !== $source['cutting_measure_role'])
+                    || (isset($line['unit_metric_factor']) && bccomp((string) $line['unit_metric_factor'], CuttingQuantityCalculator::metricFactor($source), 8) !== 0))
+                    $this->fail('material_policy_changed', '原料库存单位与本批冻结资料不一致，请先核对。');
                 if (! hash_equals($source['source_version'], (string) $row['source_version'])) $this->fail('source_changed', '原料库存、尺寸或版本已变化，请重新选。', 409);
                 $qty = CuttingDecimal::value($row['qty'] ?? '1');
                 $this->cutting->assertSourceQuantity($source, $qty);
@@ -215,7 +222,7 @@ final class SharedCuttingService
                 $cost = $physicalId ? $source['cost_amount'] : CuttingDecimal::share($remaining[$id]['cost'], $remaining[$id]['qty'], $inventoryQty);
                 if (bccomp($cost, $remaining[$id]['cost'], 4) > 0) $this->fail('source_cost_invalid', '所选实物成本超过来源余额，请先核对库存成本。');
                 $remaining[$id] = ['available' => bcsub($remaining[$id]['available'], $inventoryQty, 8), 'qty' => bcsub($remaining[$id]['qty'], $inventoryQty, 8), 'cost' => bcsub($remaining[$id]['cost'], $cost, 4)];
-                $sources[] = array_replace($source, ['source_key' => $key, 'qty' => $qty, 'inventory_qty' => $inventoryQty, 'cost_amount' => $cost, 'input_measure' => bcmul($source['measure_qty'], $qty, 8)]);
+                $sources[] = array_replace($source, ['source_key' => $key, 'qty' => $qty, 'inventory_qty' => $inventoryQty, 'cost_amount' => $cost, 'input_measure' => CuttingDecimal::measureProduct($qty, $source['measure_qty'])]);
                 $total = bcadd($total, (string) $cost, 4);
             }
             if (! $sources) $this->fail('source_required', '请选择实际领入的原料或余料。');
@@ -372,22 +379,10 @@ final class SharedCuttingService
             ->pluck('left_measure', 'item_id')->map(fn ($v) => bcadd((string) $v, '0', 8))->all();
     }
 
-    /** 物料单位 1 个折合多少 m²（张按冻结的标准板长×宽，平方米为 1）。 */
-    private function factor(array $snapshot): ?string
-    {
-        $stock = $snapshot['stock_dimensions'] ?? [];
-        return match ($snapshot['unit_kind'] ?? null) {
-            'm2' => '1',
-            'sheet' => isset($stock['length_mm'], $stock['width_mm']) && (float) $stock['length_mm'] > 0 && (float) $stock['width_mm'] > 0
-                ? bcdiv(bcmul((string) $stock['length_mm'], (string) $stock['width_mm'], 8), '1000000', 8) : null,
-            default => null,
-        };
-    }
-
     /** 面积用冻结几何计算，不能从已四舍五入的四位张数反算。 */
     private function cumulativeMeasure(object $material, array $snapshot, string $planned, string $covered): ?string
     {
-        $factor = $this->factor($snapshot);
+        $factor = CuttingQuantityCalculator::snapshotMeasure($snapshot);
         if ($factor === null || bccomp($planned, '0', 8) <= 0) return null;
         $dimensions = $snapshot['dimensions'] ?? [];
         if (isset($dimensions['length_mm'], $dimensions['width_mm'], $dimensions['piece_qty'])
@@ -421,17 +416,22 @@ final class SharedCuttingService
     {
         $inputs = collect($batch->input_lines);
         $input = '0.00000000';
-        foreach ($inputs as $row) $input = bcadd($input, (string) $row['input_measure'], 8);
-        $singleUnit = $inputs->pluck('unit_kind')->unique()->count() === 1;
+        foreach ($inputs as $row) $input = bcadd($input, (string) $row['input_measure'], 12);
+        $first = $inputs->first() ?? [];
+        $singleUnit = $inputs->unique(fn ($line) => [$line['unit_kind'], $line['unit_code'] ?? null, $line['unit_name'] ?? null])->count() === 1;
         $row = $batch->only(['id', 'batch_no', 'item_id', 'cutting_run_id', 'status', 'business_version', 'input_cost_amount', 'remnant_cost_amount', 'net_cost_amount',
             'issued_by_name', 'settled_by_name', 'issued_at', 'settled_at', 'remark']) + [
             'item_code' => $item?->item_code, 'item_name' => $item?->item_name, 'specification' => $item?->spec ?: $item?->model,
             'sheet_count' => $inputs->count(), 'input_measure' => $input, 'measure_unit' => $inputs->first()['measure_unit'] ?? 'm2', 'mode' => $inputs->first()['mode'] ?? 'sheet',
             'input_qty' => $singleUnit ? $inputs->sum('qty') : $input,
             'unit_kind' => $singleUnit ? ($inputs->first()['unit_kind'] ?? null) : ($inputs->first()['measure_unit'] ?? null),
+            'unit_name' => $singleUnit ? ($first['unit_name'] ?? null) : null,
+            'unit_code' => $singleUnit ? ($first['unit_code'] ?? null) : null,
+            'inventory_unit_name' => $first['inventory_unit_name'] ?? null, 'inventory_unit_code' => $first['inventory_unit_code'] ?? null,
+            'cutting_measure_role' => $first['cutting_measure_role'] ?? null, 'cutting_metric_factor' => $first['unit_metric_factor'] ?? null,
             'inventory_qty' => $inputs->reduce(fn ($sum, $input) => bcadd($sum, (string) ($input['inventory_qty'] ?? $input['qty']), 8), '0.00000000'),
             'inventory_unit_kind' => $inputs->first()['inventory_unit_kind'] ?? $inputs->first()['unit_kind'] ?? null, 'pool_measure' => (string) $batch->pool_measure,
-            'net_measure' => collect($batch->remnants ?? [])->reduce(fn ($sum, $r) => bcadd($sum, (string) ($r['consumed_measure'] ?? '0'), 8), '0.00000000'),
+            'net_measure' => collect($batch->remnants ?? [])->reduce(fn ($sum, $r) => bcadd($sum, (string) ($r['consumed_measure'] ?? '0'), 12), '0.00000000'),
             'pool_tracked' => ! empty($inputs->first()['physical_material_id']) && ($inputs->first()['mode'] ?? null) === 'sheet',
             'allocated_measure' => (string) $batch->allocated_measure, 'allocated_cost_amount' => (string) $batch->allocated_cost_amount,
             'warnings' => $inputs->flatMap(fn ($input) => $input['warnings'] ?? [])
@@ -449,6 +449,8 @@ final class SharedCuttingService
         $row = $this->summary($batch, $item, $amounts, $actor);
         $row['inputs'] = $this->cutting->publicData(array_map(fn ($i) => array_intersect_key($i, array_flip(['source_key', 'physical_material_id', 'physical_no',
             'inventory_balance_id', 'warehouse_id', 'warehouse_name', 'location_id', 'location_name', 'batch_no', 'shape', 'dimensions', 'material_form',
+            'unit_name', 'unit_code', 'inventory_unit_name', 'inventory_unit_code', 'cutting_measure_role', 'unit_metric_factor', 'cutting_metric_factor',
+            'standard_sheet_length_mm', 'standard_sheet_width_mm', 'standard_thickness_mm',
             'input_measure', 'measure_unit', 'mode', 'unit_kind', 'qty', 'inventory_qty', 'inventory_unit_kind', 'measure_qty', 'cost_amount', 'warnings'])), $batch->input_lines), $amounts);
         $row['remnants'] = $this->cutting->publicData($batch->remnants ?? [], $amounts);
         $row['allocations'] = $this->cutting->publicData(MfgCuttingAllocation::query()->from('erp_mfg_cutting_allocations as a')

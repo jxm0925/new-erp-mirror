@@ -111,6 +111,9 @@ class PurchaseActualAmountApplicationService
                 'operator' => $operatorName, 'content' => '财务核定本行最终实际金额：'.$data['reason'],
                 'evidence' => [
                     'source_id' => $sourceId, 'receipt_item_id' => $line->id,
+                    'currency' => $source->currency, 'base_currency' => $receipt->base_currency,
+                    'exchange_rate_id' => $receipt->exchange_rate_id, 'business_exchange_rate' => $receipt->business_exchange_rate,
+                    'exchange_rate_date' => $receipt->exchange_rate_date,
                     'original_amount' => $preview['original_amount'], 'old_actual_amount' => $oldActual,
                     'old_finance_actual_amount' => $oldOverride, 'new_finance_actual_amount' => $data['actual_amount'],
                     'old_inventory_cost_amount' => $oldCost, 'new_inventory_cost_amount' => $newCost,
@@ -147,9 +150,11 @@ class PurchaseActualAmountApplicationService
         $page = PurchaseLog::query()->withoutCostDetails()->where('target_type', 'purchase_receipt')->where('target_id', $source->source_receipt_id)
             ->where('action', self::ACTION)->where('evidence->receipt_item_id', $source->source_line_id)
             ->latest('id')->paginate(min(100, max(1, $perPage)));
-        $page->setCollection($page->getCollection()->map(function (PurchaseLog $log): array {
+        $page->setCollection($page->getCollection()->map(function (PurchaseLog $log) use ($source): array {
             $fact = $log->evidence ?: [];
             return ['id' => $log->id, 'receipt_item_id' => $fact['receipt_item_id'] ?? null,
+                'currency' => $fact['currency'] ?? $source->currency, 'base_currency' => $fact['base_currency'] ?? $source->base_currency,
+                'business_exchange_rate' => $fact['business_exchange_rate'] ?? $source->business_exchange_rate,
                 'original_amount' => $fact['original_amount'] ?? null, 'old_actual_amount' => $fact['old_actual_amount'] ?? null,
                 'new_actual_amount' => $fact['new_finance_actual_amount'] ?? null,
                 'old_inventory_cost_amount' => $fact['old_inventory_cost_amount'] ?? null,
@@ -178,6 +183,7 @@ class PurchaseActualAmountApplicationService
             && $source->source_type === PurchaseSettlementSourceApplicationService::SOURCE_TYPE_RECEIPT_QUALIFIED
             && $source->source_document_type === 'purchase_receipt', 422, '该结算来源与原到货明细不一致。');
         $line->setRelation('receipt', $receipt);
+        $receipt->setRelation('items', $items->values());
         $receipt->setRelation('order', $order);
         $line->load('item');
         return [$source, $receipt, $line];
@@ -194,7 +200,11 @@ class PurchaseActualAmountApplicationService
             || $receipt->finance_fact_status !== 'frozen' || $line->finance_fact_status !== 'frozen') {
             $this->reason($reasons, 'receipt_ineligible', '仅金额已冻结的普通已确认到货允许财务核定实际金额。');
         }
-        if ($source->currency !== 'CNY' || $receipt->currency_snapshot !== 'CNY') $this->reason($reasons, 'currency_unsupported', '当前仅支持人民币到货实际金额修正。');
+        if ($source->currency !== $receipt->currency_snapshot || $line->currency_snapshot !== $source->currency
+            || $source->base_currency !== $receipt->base_currency || $source->exchange_rate_id !== $receipt->exchange_rate_id
+            || (string) $source->business_exchange_rate !== (string) $receipt->business_exchange_rate) {
+            $this->reason($reasons, 'currency_mismatch', '到货与结算来源币种或冻结汇率不一致，请先核对原单。');
+        }
         $base = (string) ($line->original_received_base_qty ?: $line->actual_base_qty ?: $line->standard_base_qty ?: $line->receipt_qty);
         $stockable = (string) $line->final_stockable_base_qty;
         $defects = PurchaseDefectHandling::query()->where('receipt_item_id', $line->id)->orderBy('id')->lockForUpdate()
@@ -265,7 +275,7 @@ class PurchaseActualAmountApplicationService
 
         $targetCost = (bool) $line->is_stock_item_snapshot && bccomp($base, '0', 8) > 0 && bccomp($stockable, '0', 8) > 0
             && bccomp($stockable, $base, 8) <= 0
-            ? CuttingDecimal::share($target, $base, $stockable) : '0.0000';
+            ? CuttingDecimal::share(app(PurchaseFinancialFactService::class)->inventoryBasis($line, $target), $base, $stockable) : '0.0000';
         if (bccomp($stockable, '0', 8) > 0 && bccomp(bcdiv($targetCost, $stockable, 8), '9999999999.99999999', 8) > 0) {
             $this->reason($reasons, 'unit_cost_out_of_range', '实际金额反算的库存单价超过系统允许范围，请核对金额和到货数量。');
         }
@@ -290,7 +300,9 @@ class PurchaseActualAmountApplicationService
         $fingerprint = hash('sha256', json_encode([
             'target_actual_amount' => $target,
             'source' => $source->only(['id', 'source_line_id', 'source_version', 'eligible_amount', 'ap_offset_amount', 'status']),
-            'receipt' => $receipt->only(['confirm_status', 'settlement_mode', 'stock_post_status', 'finance_fact_status', 'currency_snapshot']),
+            'receipt' => $receipt->only(['confirm_status', 'settlement_mode', 'stock_post_status', 'finance_fact_status', 'currency_snapshot',
+                'base_currency', 'exchange_rate_id', 'business_exchange_rate', 'exchange_rate_date']),
+            'target_inventory_cost' => $targetCost,
             'line' => $line->only(['amount_incl_tax', 'finance_actual_amount', 'settlement_amount', 'inventory_cost_amount',
                 'quality_hold_amount', 'finance_fact_status', 'original_received_base_qty', 'actual_base_qty', 'final_stockable_base_qty']),
             'paid' => $paid, 'legacy_paid' => $legacyPaid, 'invoices' => $invoices->toArray(),
@@ -307,6 +319,7 @@ class PurchaseActualAmountApplicationService
             'item_code' => $line->item?->item_code, 'item_name' => $line->item?->item_name,
             'spec_model' => $line->spec_model ?: ($line->item?->spec ?: $line->item?->model),
             'currency' => $source->currency, 'original_amount' => Money::normalize((string) ($line->amount_incl_tax ?? $line->receipt_cost ?? '0')),
+            'base_currency' => $receipt->base_currency, 'business_exchange_rate' => $receipt->business_exchange_rate,
             'current_actual_amount' => $current, 'finance_actual_amount' => $line->finance_actual_amount,
             'target_actual_amount' => $target, 'actual_amount_delta' => Money::sub($target, $current),
             'current_payable_amount' => Money::maxZero(Money::sub((string) $line->settlement_amount, (string) $source->ap_offset_amount)),

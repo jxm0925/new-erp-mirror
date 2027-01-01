@@ -9,14 +9,21 @@
       <view class="f-muted">{{detail.order_no}} · 销售 {{detail.order_info.salesperson_name}} · {{detail.order_info.contact_name}} <text class="f-link" data-phone="{{detail.order_info.contact_phone}}" bindtap="callPhone">{{detail.order_info.contact_phone}}</text></view>
     </view>
     <view id="order-card" wx:if="{{scope === 'sales'}}" class="wo-main-card progress-main">
+      <template is="shipment-funding-alert" data="{{funding: detail.funding}}" />
       <template is="pending-order-change" data="{{pendingChange: detail.pendingChange}}" />
       <template is="final-changes" data="{{changes: detail.changes}}" />
       <template wx:if="{{detail.order_info}}" is="final-order-card" data="{{info: detail.order_info, showFlags: true, customerRemark: true}}" />
       <view wx:else class="mono wo-mc-wo-no">{{detail.order_no}}</view>
     </view>
-    <view wx:else class="wo-main-card f-between">
-      <text class="f-bold">备货生产进度（{{detail.all_lines.length}} 项）</text>
-      <text class="mono wo-mc-wo-no">{{detail.order_no}}</text>
+    <view wx:else class="wo-main-card">
+      <view class="f-between">
+        <view class="wo-mc-head-left">
+          <text class="f-bold">备货生产进度（{{detail.all_lines.length}} 项）</text>
+          <text wx:if="{{detail.stock_reason_code === 'sample'}}" class="f-tag f-bold {{detail.stockBadge.tone}}">{{detail.stockBadge.text}}</text>
+        </view>
+        <text class="mono wo-mc-wo-no">{{detail.order_no}}</text>
+      </view>
+      <view class="f-row"><text class="f-key">备货原因</text><text class="f-value">{{detail.stock_reason || detail.stock_reason_label}}</text></view>
     </view>
     <view wx:if="{{scope === 'sales'}}" class="f-heading">订单里的商品（{{detail.all_lines.length}} 项）</view>
     <view wx:for="{{detail.all_lines}}" wx:for-item="line" wx:key="id" class="f-card">
@@ -34,10 +41,16 @@
         <text class="f-key {{part.fulfillment_type === 'unconfirmed' ? 'f-amber' : ''}}">{{part.src_label}}</text>
         <text class="f-value {{part.fulfillment_type === 'unconfirmed' ? 'f-amber f-bold' : ''}}">{{part.qty_text}} · {{part.state_label}}</text>
       </view>
-      <template is="final-steps" data="{{steps: line.steps}}" />
+
       <view wx:if="{{line.operation_progress}}" class="f-muted">{{line.operation_progress}}</view>
-      <view wx:for="{{line.stockOperations}}" wx:for-item="op" wx:key="id" class="f-row">
-        <text class="f-key">{{op.name}}</text><text class="f-value">{{op.status_label}} {{op.owner_name}}</text><text wx:if="{{op.can_open}}" class="f-link" data-operation="{{op.id}}" data-lane="{{op.lane}}" bindtap="openUnit">进入工序 ›</text>
+      <view wx:for="{{line.stages}}" wx:for-item="stage" wx:key="key">
+        <view wx:if="{{stage.label}}" class="progress-stage">{{stage.label}}</view>
+        <template wx:if="{{scope !== 'stock'}}" is="final-steps" data="{{steps: stage.steps}}" />
+        <block wx:if="{{scope === 'stock'}}">
+          <view wx:for="{{stage.steps}}" wx:for-item="op" wx:key="id" class="f-row">
+            <text class="f-key">{{op.name}}</text><text class="f-value">{{op.status_label}} {{op.owner_name}}</text><text wx:if="{{op.can_open}}" class="f-link" data-operation="{{op.id}}" data-lane="{{op.lane}}" bindtap="openUnit">进入工序 ›</text>
+          </view>
+        </block>
       </view>
       <view wx:for="{{line.units}}" wx:for-item="unit" wx:key="serial_no" class="progress-unit" data-operation="{{unit.operationId}}" data-lane="{{unit.lane}}" data-wo="{{unit.workOrderId}}" data-can-open-work-order="{{unit.canOpenWorkOrder}}" bindtap="openUnit"><text class="mono">{{unit.serial_no}}</text><text class="{{unit.operationId || (unit.workOrderId && unit.canOpenWorkOrder) ? 'f-red' : 'f-muted'}}">{{unit.where_text}} {{unit.operationId || (unit.workOrderId && unit.canOpenWorkOrder) ? '›' : ''}}</text></view>
       <view wx:if="{{line.note && line.fulfillmentParts.length <= 1 && !line.unconfirmed_qty && !(line.purchase_orders && line.purchase_orders.length)}}" class="f-muted">{{line.note}}</view>
@@ -47,10 +60,21 @@
       <view class="f-heading">发货进度（{{detail.shipments.length}} 单）</view>
       <view wx:for="{{detail.shipments}}" wx:for-item="shipment" wx:key="shipment_id" class="f-card shipment-card">
         <view class="wo-mc-head">
-          <text class="mono wo-mc-wo-no">{{shipment.shipment_no}}</text>
+          <view class="wo-mc-head-left">
+            <text class="mono wo-mc-wo-no">{{shipment.shipment_no}}</text>
+            <template is="shipment-funding-tag" data="{{funding: shipment.funding}}" />
+          </view>
           <text class="mt-tag {{shipment.statusTone}}">{{shipment.status_label}}</text>
         </view>
-        <template is="final-steps" data="{{steps: shipment.steps}}" />
+        <template is="shipment-funding-alert" data="{{funding: shipment.funding}}" />
+        <view wx:if="{{shipment.boundaries.length}}" class="shipment-logistics">
+          <text wx:for="{{shipment.boundaries}}" wx:key="key">{{item.name}} {{item.doneText}}/{{item.totalText}}</text>
+        </view>
+        <view wx:for="{{shipment.stages}}" wx:for-item="stage" wx:key="key">
+          <view wx:if="{{stage.label}}" class="progress-stage">{{stage.label}}</view>
+          <view wx:if="{{stage.activeText}}" class="f-muted">{{stage.activeText}}</view>
+          <template is="final-steps" data="{{steps: stage.steps}}" />
+        </view>
         <view wx:if="{{shipment.carrier_name || shipment.tracking_no}}" class="shipment-logistics">
           <text wx:if="{{shipment.carrier_name}}">承运商 {{shipment.carrier_name}}</text>
           <text wx:if="{{shipment.tracking_no}}">运单号 <text class="mono">{{shipment.tracking_no}}</text></text>
@@ -69,7 +93,11 @@
       </view>
     </block>
     <view wx:elif="{{detail.shipment_summary}}" class="f-card">
-      <view class="f-heading"><text>发货</text><text class="mono wo-mc-wo-no">{{detail.shipment_summary.shipment_no}}</text></view>
+      <view class="f-heading">
+        <text class="mono wo-mc-wo-no">{{detail.shipment_summary.shipment_no}}</text>
+        <template is="shipment-funding-tag" data="{{funding: detail.funding}}" />
+      </view>
+      <template is="shipment-funding-alert" data="{{funding: detail.funding}}" />
       <view>{{detail.shipment_summary.staged_text}}</view>
     </view>
   </block>

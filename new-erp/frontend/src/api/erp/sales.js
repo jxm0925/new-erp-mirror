@@ -18,7 +18,6 @@ export const previewShortCloseSalesOrder = id => api.get(`/v1/erp/sales/orders/$
 export const shortCloseSalesOrder = (id, data) => api.post(`/v1/erp/sales/orders/${id}/short-close`, data)
 export const listSalesCustomers = params => api.get('/v1/erp/sales/customers', { params })
 export const listCustomerRegions = parentId => api.get('/v1/erp/sales/customers/regions', { params: { parent_id: parentId } })
-export const matchCustomerRegion = data => api.post('/v1/erp/sales/regions/match', data)
 export const getCustomerRegionPath = id => api.get(`/v1/erp/sales/customers/regions/${id}/path`)
 export const getSalesCustomer = id => api.get(`/v1/erp/sales/customers/${id}`)
 export const createSalesCustomer = data => api.post('/v1/erp/sales/customers', data)
@@ -47,6 +46,7 @@ export const readConfirmedDrawingCandidate = file => api.get(`/v1/erp/production
 export const deleteSalesOrderDraft = id => api.delete(`/v1/erp/sales/orders/${id}`)
 export const listSalesOrderChanges = (id, params) => api.get(`/v1/erp/sales/orders/${id}/changes`, { params })
 export const searchSalesOrderSkus = params => api.get('/v1/erp/sales/orders/skus/search', { params })
+export const previewSalesOrderBomOptions = data => api.post('/v1/erp/sales/orders/bom-options/preview', data)
 export const previewSalesOrderEditImpact = (id, data) => api.post(`/v1/erp/sales/orders/${id}/edit-impact/preview`, data)
 export const listSalesOrderChangeProductionUnits = (id, params) => api.get(`/v1/erp/sales-orders/${id}/change-production-units`, { params })
 export const submitSalesOrderEditImpact = (id, data) => api.post(`/v1/erp/sales/orders/${id}/edit-impact/submit`, data)
@@ -56,7 +56,9 @@ export const updateSalesOrderPlatformPayment = (id, data) => api.put(`/v1/erp/sa
 export const adjustSalesOrderPriority = (id, data) => api.post(`/v1/erp/sales/orders/${id}/priority`, data)
 export const getSalesOrderOptions = params => api.get('/v1/erp/sales/orders/options', { params })
 export const listProductionOrderConfirmations = params => api.get('/v1/erp/production/order-confirmations', { params })
-export const getProductionPreview = id => api.get(`/v1/erp/sales/orders/${id}/production-confirmation-preview`)
+export const getProductionPreview = (id, commandId) => api.get(`/v1/erp/sales/orders/${id}/production-confirmation-preview`, {
+  params: { client_command_id: commandId || undefined }
+})
 export const getProductionBomMaterials = (id, params) => api.get(`/v1/erp/sales/orders/${id}/production-bom-materials`, { params })
 export const confirmProduction = (id, data) => api.post(`/v1/erp/sales/orders/${id}/production-confirmation`, data)
 

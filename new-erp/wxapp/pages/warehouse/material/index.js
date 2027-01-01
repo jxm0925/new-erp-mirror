@@ -13,6 +13,7 @@ Page({
     selections: [], pickerOpen: false, pickerLine: {}, pickerOtherPicks: [], pickerScan: null, pickerError: '',
     productionUnits: [], unitSelectionExplicit: false, unitPickerOpen: false, unitPickerContext: {}, unitPickerScope: '',
     expandedLines: {}, shortages: [], canPurchase: false, purchaseCompleted: false, purchaseUncertain: false, purchaseMessage: '',
+    supplierReturnFields: [],
     dispositionOptions: [{ value: 'release', label: '判定可用' }, { value: 'rework', label: '返工' },
       { value: 'scrap', label: '报废' }, { value: 'supplier_return', label: '退供应商' }] },
   onLoad(options) {
@@ -86,6 +87,7 @@ Page({
       const lines = result.rows.map(row => this.decorateLine(row, this.data.selections, (body.preview || {}).lines));
       if (result.page > result.lastPage) { this.setData({ page: result.lastPage }); return this.load(); }
       this.setData({ header: body.header || {}, lines, preview: body.preview || null, actions, loading: false, page: result.page,
+        supplierReturnFields: body.supplier_return_fields || [],
         lastPage: result.lastPage, total: result.total, shortages: this.shortageRows(body.preview), canPurchase: !!actions.request_purchase,
         planReviewRequired: !!body.plan_review_required, canConfirmInbound: page.permissions()('inventory.inbound.confirm'),
         pendingActions: Object.keys(LABELS).filter(action => this.data.kind === 'material_preparation' ? action === 'material_delivery.prepare' : this.data.kind === 'material_return' ? action.startsWith('material_return.') : action.startsWith('material_delivery.') && action !== 'material_delivery.prepare')
@@ -307,6 +309,8 @@ Page({
       delete draft.start_sequence;
     } else if (field === 'start_sequence') {
       draft.start_sequence = Number(value);
+    } else if (field === 'issue_category' || field === 'responsible_party') {
+      draft[field] = value;
     } else draft.qty = event.detail.value;
     this.setData({ ['dispositionDrafts.' + id]: draft, formError: '', lines: this.data.lines.map(row => Number(row.id) === id ? Object.assign({}, row, { disposition: draft }) : row) });
   },
@@ -323,6 +327,12 @@ Page({
       }
       if (row.serial_no && qty !== 1) return { error: '有序列号的退料每行只能处置 1 件' };
       const input = { line_id: row.id, action: draft.action, qty: draft.qty };
+      if (draft.action === 'supplier_return') {
+        for (const field of this.data.supplierReturnFields) {
+          if (!field.options.some(option => option.code === draft[field.key])) return { error: '请为退供应商的明细选择' + field.label };
+          input[field.key] = draft[field.key];
+        }
+      }
       if (draft.action === 'rework') {
         if (!Number.isInteger(qty)) return { error: '返工数量须为整数' };
         if (!(row.rework_operations || []).some(op => Number(op.sequence) === draft.start_sequence)) return { error: '请选择有效的返工起始工序' };

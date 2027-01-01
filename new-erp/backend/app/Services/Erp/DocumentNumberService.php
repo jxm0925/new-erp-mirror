@@ -204,26 +204,36 @@ class DocumentNumberService
         return DB::transaction(function () use ($documentType, $count, $fallbackPrefix): array {
             $rule = DocumentNumberRule::query()
                 ->where('document_type', $documentType)
-                ->where('enabled', true)
                 ->lockForUpdate()
                 ->first();
 
+            // 仅兼容尚未建规则的旧环境。明确停用的规则不能被调用方传入的兜底前缀绕过。
+            if ($rule && !$rule->enabled) {
+                throw ValidationException::withMessages(['document_type' => '该业务的编号规则已停用。']);
+            }
             if (!$rule) {
                 if (!$fallbackPrefix) {
                     throw ValidationException::withMessages([
                         'document_type' => '未配置或未启用该业务的编号规则。',
                     ]);
                 }
+                $defaults = config("erp_document_numbers.default_rules.$documentType", []);
                 $rule = new DocumentNumberRule([
                     'document_type' => $documentType,
                     'prefix' => $fallbackPrefix,
-                    'date_format' => 'Ymd',
-                    'sequence_length' => $documentType === 'payment_request' ? 4 : 5,
-                    'reset_cycle' => 'daily',
+                    'date_format' => $defaults['date_format'] ?? 'Ymd',
+                    'sequence_length' => config("erp_document_numbers.default_sequence_lengths.$documentType", 5),
+                    'reset_cycle' => $defaults['reset_cycle'] ?? 'daily',
                     'enabled' => true,
                 ]);
             }
 
+            // 共用计数器的实物按来源区分前缀。只接受目录登记的变体，人工改过的前缀始终优先。
+            $prefix = (string) $rule->prefix;
+            $variants = config("erp_document_numbers.prefix_variants.$documentType", []);
+            if ($prefix === ($variants[0] ?? null) && in_array($fallbackPrefix, $variants, true)) {
+                $prefix = $fallbackPrefix;
+            }
             $allocatedAt = now();
             $numberDate = match ($rule->reset_cycle) {
                 'none' => '1970-01-01',
@@ -249,7 +259,7 @@ class DocumentNumberService
             $datePart = $rule->date_format ? $allocatedAt->format($rule->date_format) : '';
             $numbers = [];
             for ($sequence = $first; $sequence <= $last; $sequence++) {
-                $numbers[] = (string) $rule->prefix.$datePart.str_pad((string) $sequence, (int) $rule->sequence_length, '0', STR_PAD_LEFT);
+                $numbers[] = $prefix.$datePart.str_pad((string) $sequence, (int) $rule->sequence_length, '0', STR_PAD_LEFT);
             }
             return $numbers;
         }, 5);

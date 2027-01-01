@@ -7,11 +7,34 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\CrmAnalysisProvider;
+use App\Services\Erp\SystemSettingService;
 use App\Services\Erp\ThirdPartyServiceConfigService;
 use Illuminate\Http\Request;
 
 class ThirdPartyServiceController extends Controller
 {
+    public function catalog(Request $request, ThirdPartyServiceConfigService $service): array
+    {
+        $actor = $request->attributes->get('erp_user');
+        abort_unless($actor, 401);
+        $auth = app(AuthContextService::class);
+        $codes = $auth->permissionCodes($actor);
+        $super = $auth->isSuperAdmin($actor);
+        [$finance] = SystemSettingService::financeRulesAccess($codes, $super);
+        [$inventory] = SystemSettingService::inventorySettingsAccess($codes, $super);
+        [$crm] = SystemSettingService::crmRulesAccess($codes, $super);
+        [$sales] = SystemSettingService::salesRulesAccess($codes, $super);
+        [$aftersales] = SystemSettingService::aftersalesRulesAccess($codes, $super);
+        abort_unless($finance || $inventory || $crm || $sales || $aftersales, 403, '没有查看服务目录的权限。');
+        $all = $super || array_intersect(['system.third_party_service.view', 'system.third_party_service.manage'], $codes);
+        return ['data' => array_values(array_filter($service->catalog(), static fn ($item) => $all
+            || ($finance && $item['code'] === 'finance_rules')
+            || ($crm && $item['code'] === 'crm_rules')
+            || ($sales && $item['code'] === 'sales_rules')
+            || ($aftersales && $item['code'] === 'aftersales_rules')
+            || ($inventory && $item['code'] === 'inventory')))];
+    }
+
     public function showAliyunOss(Request $request, ThirdPartyServiceConfigService $service)
     {
         $this->authorizeActor($request, ['system.third_party_service.view', 'system.third_party_service.manage']);

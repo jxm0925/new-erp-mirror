@@ -43,7 +43,7 @@
           刷新追溯
         </el-button>
         <el-button
-          v-if="result && result.work_order"
+          v-if="canOpenWo"
           size="small"
           type="success"
           plain
@@ -54,7 +54,7 @@
           查看关联工单
         </el-button>
         <el-button
-          v-if="result && result.sales_order"
+          v-if="canOpenSo"
           size="small"
           type="success"
           plain
@@ -70,7 +70,7 @@
     <!-- 全局统一页面业务提示条 (对齐主数据中心规范) -->
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>输入或扫描整机、部件序列号，查看工单、工序履历、装配记录和设备当前状态。</span>
+      <span>输入或扫描整机、部件序列号，查看生产装配、库存来源及发货履历。</span>
     </div>
 
     <!-- 检索与查询卡片 (对齐主数据中心 table-container-card 规范) -->
@@ -82,7 +82,7 @@
             size="small"
             clearable
             prefix-icon="el-icon-search"
-            placeholder="输入产品序列号或使用扫码枪扫描录入，按回车检索（例如 SN2610-0015）..."
+            placeholder="输入或扫描序列号，回车检索"
             class="filter-input-search font-mono"
             @keyup.enter.native="search"
             @clear="onClearSearch"
@@ -107,9 +107,10 @@
           </el-button>
         </div>
         <div v-if="result" class="filter-summary-info">
-          <span class="summary-item">制令工单：<b class="code-mono lk-text" @click="openWo">{{ result.work_order.work_order_no }}</b></span>
+          <span v-if="result.work_order" class="summary-item">制令工单：<b class="code-mono" :class="{ 'lk-text': canOpenWo }" @click="openWo">{{ result.work_order.work_order_no }}</b></span>
+          <span v-else class="summary-item">库存来源：<b>{{ stock.origin_label }}</b></span>
           <span class="summary-divider">|</span>
-          <span class="summary-item">制造产品：<b>{{ result.work_order.product_name || result.work_order.item_name }}</b></span>
+          <span class="summary-item">{{ stock ? '物料编码' : '制造产品' }}：<b>{{ stock ? stock.item_code : productName }}</b></span>
           <template v-if="result.matched_component_serial_no">
             <span class="summary-divider">|</span>
             <span class="summary-item">部件 <b class="code-mono">{{ result.matched_component_serial_no }}</b> 装在本机</span>
@@ -127,18 +128,16 @@
       <div class="metric-card metric-product">
         <div class="metric-icon-box"><i class="el-icon-goods" /></div>
         <div class="metric-info">
-          <span class="metric-label">制造产品 / SKU 编码</span>
-          <strong class="metric-val text-truncate" :title="result.work_order.product_name || result.work_order.item_name">
-            {{ result.work_order.product_name || result.work_order.item_name }}
-          </strong>
-          <span class="metric-sub code-mono">{{ result.work_order.sku_code || '标准制造件' }}</span>
+          <span class="metric-label">{{ stock ? '产品 / 物料' : '制造产品 / SKU 编码' }}</span>
+          <strong class="metric-val">{{ productName }}</strong>
+          <span class="metric-sub code-mono">{{ product.sku_code || (stock ? stock.item_code : '标准制造件') }}</span>
         </div>
       </div>
 
       <div class="metric-card metric-status">
         <div class="metric-icon-box"><i class="el-icon-timer" /></div>
         <div class="metric-info">
-          <span class="metric-label">当前状态 / 所在工序</span>
+          <span class="metric-label">{{ stock ? '库存状态 / 最近记录' : '当前状态 / 所在工序' }}</span>
           <strong class="metric-val">
             {{ displayStatusLabel }}
           </strong>
@@ -148,14 +147,24 @@
         </div>
       </div>
 
-      <div class="metric-card metric-workorder" @click="openWo">
+      <div v-if="result.work_order" class="metric-card metric-workorder" @click="openWo">
         <div class="metric-icon-box"><i class="el-icon-s-order" /></div>
         <div class="metric-info">
           <span class="metric-label">生产制令工单</span>
-          <strong class="metric-val code-mono lk-text" :title="result.work_order.work_order_no">
+          <strong class="metric-val code-mono" :class="{ 'lk-text': canOpenWo }" :title="result.work_order.work_order_no">
             {{ result.work_order.work_order_no }}
           </strong>
           <span class="metric-sub">工单状态：{{ result.work_order.status_label || result.work_order.status }}</span>
+        </div>
+      </div>
+      <div v-else class="metric-card metric-workorder">
+        <div class="metric-icon-box"><i class="el-icon-s-order" /></div>
+        <div class="metric-info">
+          <span class="metric-label">{{ stock.origin_label }}</span>
+          <router-link v-if="sourceRoute" class="metric-val code-mono lk-text" :to="sourceRoute">{{ stock.source_document_no }}</router-link>
+          <strong v-else class="metric-val code-mono">{{ stock.source_document_no || '未关联来源单据' }}</strong>
+          <span v-if="stock.stocktake_no" class="metric-sub">盘点单 {{ stock.stocktake_no }}</span>
+          <span v-else-if="stock.registered_at" class="metric-sub">建档于 {{ stock.registered_at }}</span>
         </div>
       </div>
 
@@ -163,12 +172,11 @@
         <div class="metric-icon-box"><i class="el-icon-truck" /></div>
         <div class="metric-info">
           <span class="metric-label">业务流向 / 客户</span>
-          <strong class="metric-val text-truncate" :title="result.sales_order ? result.sales_order.sales_order_no : '计划备货'">
-            {{ result.sales_order ? result.sales_order.sales_order_no : '常规库存备货' }}
+          <strong class="metric-val">
+            {{ result.sales_order ? result.sales_order.sales_order_no : (stock ? '未关联销售订单' : '常规库存备货') }}
           </strong>
-          <span class="metric-sub text-truncate">
-            {{ result.sales_order ? result.sales_order.customer_name : '生产入库' }}
-          </span>
+          <span v-if="result.sales_order" class="metric-sub">{{ result.sales_order.customer_name }}</span>
+          <span v-else-if="!stock" class="metric-sub">生产入库</span>
         </div>
       </div>
     </section>
@@ -182,12 +190,13 @@
           <div class="card-header">
             <div class="header-title">
               <i class="el-icon-time" />
-              <h2>生产与流转全生命周期履历</h2>
+              <h2>{{ stock ? '库存与发货履历' : '生产与流转全生命周期履历' }}</h2>
             </div>
-            <span class="header-desc-hint">按时间展示已记录的工单和工序事件</span>
+            <span class="header-desc-hint">按发生时间排列</span>
           </div>
 
           <div class="timeline-box">
+            <span v-if="stock && !result.events.length" class="text-muted">暂无库存流转记录</span>
             <!-- 已发生事件节点 -->
             <div
               v-for="(e, i) in result.events"
@@ -202,52 +211,37 @@
                 <div class="node-meta-row">
                   <span class="node-time code-mono">{{ e.created_at || '—' }}</span>
                   <el-tag size="mini" :type="actionTagType(e.action)" effect="plain" class="node-action-tag">
-                    {{ actionTagText(e.action) }}
+                    {{ e.action_label || actionTagText(e.action) }}
                   </el-tag>
-                  <span class="node-operator">
+                  <span v-if="e.stage_name || e.operation_name" class="event-operation">
+                    {{ [e.stage_name, e.operation_name].filter(Boolean).join(' · ') }}
+                  </span>
+                  <span v-if="e.is_rework" class="text-warning">{{ e.rework_round ? '返修第 ' + e.rework_round + ' 轮' : '返修' }}</span>
+                  <span v-if="e.return_to_operation_name" class="text-warning">退回 {{ e.return_to_operation_name }}</span>
+                  <span v-if="e.operator_name || !stock" class="node-operator">
                     <i class="el-icon-user" /> {{ e.operator_name || '系统自动' }}
                   </span>
                 </div>
-                <div class="node-content-text">{{ e.content }}</div>
+                <div class="node-content-text">{{ e.description || e.content }}</div>
               </div>
             </div>
 
-            <!-- 待执行生产工序 -->
-            <div v-if="pendingOps.length" class="timeline-node node-future">
+            <div v-for="(group, i) in pendingStages" :key="'stage-' + group.index" class="timeline-node node-future">
               <div class="node-axis">
                 <span class="node-dot dot-future" />
-                <span v-if="shipOps.length" class="node-line line-dashed" />
+                <span v-if="i + 1 < pendingStages.length" class="node-line line-dashed" />
               </div>
               <div class="node-card card-future">
                 <div class="future-head">
-                  <i class="el-icon-video-play text-warning" />
-                  <strong>待执行生产工序</strong>
-                  <span class="future-tip">（后续车间报工过站）</span>
+                  <i :class="group.context === 'shipment' ? 'el-icon-truck text-primary' : 'el-icon-video-play text-warning'" />
+                  <strong>{{ group.name }}</strong>
+                  <span class="future-tip">待执行工序</span>
                 </div>
                 <div class="op-step-chips">
-                  <span v-for="(op, idx) in pendingOps" :key="idx" class="op-chip">
-                    <b class="chip-idx">{{ idx + 1 }}</b>
-                    {{ op }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <!-- 待执行仓配与发货 -->
-            <div v-if="shipOps.length" class="timeline-node node-future">
-              <div class="node-axis">
-                <span class="node-dot dot-future" />
-              </div>
-              <div class="node-card card-future">
-                <div class="future-head">
-                  <i class="el-icon-truck text-primary" />
-                  <strong>待执行仓配与发货</strong>
-                  <span class="future-tip">（包装、发货及出库交接）</span>
-                </div>
-                <div class="op-step-chips">
-                  <span v-for="(op, idx) in shipOps" :key="idx" class="op-chip chip-ship">
-                    <i class="el-icon-check" />
-                    {{ op }}
+                  <span v-for="(op, idx) in group.operations" :key="op.id" class="op-chip" :class="{ 'chip-ship': group.context === 'shipment' }">
+                    <b class="chip-idx">{{ group.index + idx + 1 }}</b>
+                    {{ op.operation_name }}{{ op.status === 'wait_quality' ? ' · 待质检' : '' }}
+                    <small v-if="op.capabilities">{{ capabilitySummary(op) }}</small>
                   </span>
                 </div>
               </div>
@@ -256,7 +250,7 @@
         </section>
 
         <!-- 卡片 2：关键部件与物料装配追溯 -->
-        <section class="detail-card">
+        <section v-if="result.work_order" class="detail-card">
           <div class="card-header">
             <div class="header-title">
               <i class="el-icon-connection" />
@@ -306,7 +300,7 @@
 
             <div v-else class="empty-components-notice">
               <i class="el-icon-box" />
-              <span>暂无关键部件装配追溯记录（总装工序收料时按设备登记带编号的部件）</span>
+              <span>暂无关键部件装配追溯记录（工序收料时按设备登记带编号的部件）</span>
             </div>
             <div v-if="result.removed_components && result.removed_components.length">
               <p v-for="(r, i) in result.removed_components" :key="i" class="text-muted">
@@ -324,7 +318,7 @@
           <div class="card-header">
             <div class="header-title">
               <i class="el-icon-postcard" />
-              <h2>整机技术规格与制令档案</h2>
+              <h2>{{ stock ? '物料规格与库存档案' : '整机技术规格与制令档案' }}</h2>
             </div>
           </div>
 
@@ -339,24 +333,36 @@
               </span>
             </div>
             <div class="spec-kv-row">
-              <span class="kv-label">制造产品</span>
-              <span class="kv-val font-medium">{{ result.work_order.product_name || result.work_order.item_name || '—' }}</span>
+              <span class="kv-label">{{ stock ? '物料名称' : '制造产品' }}</span>
+              <span class="kv-val font-medium">{{ stock ? stock.item_name : productName }}</span>
             </div>
-            <div class="spec-kv-row">
+            <div v-if="stock && stock.specification" class="spec-kv-row">
+              <span class="kv-label">规格型号</span>
+              <span class="kv-val">{{ stock.specification }}</span>
+            </div>
+            <div v-if="!stock || product.sku_code" class="spec-kv-row">
               <span class="kv-label">SKU 规格编码</span>
-              <span class="kv-val code-mono">{{ result.work_order.sku_code || '—' }}</span>
+              <span class="kv-val code-mono">{{ product.sku_code || '—' }}</span>
             </div>
-            <div v-if="result.work_order.sku_name" class="spec-kv-row">
+            <div v-if="product.sku_name && (!stock || product.sku_name !== stock.item_name)" class="spec-kv-row">
               <span class="kv-label">规格名称</span>
-              <span class="kv-val">{{ result.work_order.sku_name }}</span>
+              <span class="kv-val">{{ product.sku_name }}</span>
             </div>
-            <div class="spec-kv-row">
+            <div v-if="stock && stock.batch_no" class="spec-kv-row">
+              <span class="kv-label">库存批次</span>
+              <span class="kv-val code-mono">{{ stock.batch_no }}</span>
+            </div>
+            <div v-if="stock && (stock.warehouse_name || stock.location_name)" class="spec-kv-row">
+              <span class="kv-label">最近仓库 / 库位</span>
+              <span class="kv-val">{{ stockLocation }}</span>
+            </div>
+            <div v-if="result.work_order" class="spec-kv-row">
               <span class="kv-label">定制与配置要求</span>
               <span class="kv-val" :class="{ 'text-muted': !result.work_order.special_requirement }">
                 {{ result.work_order.special_requirement || '标准配置（无定制要求）' }}
               </span>
             </div>
-            <div class="spec-kv-row">
+            <div v-if="result.work_order" class="spec-kv-row">
               <span class="kv-label">制造 BOM / 路线</span>
               <span class="kv-val">
                 {{ result.work_order.bom_no ? bomLabel(result.work_order.bom_name, result.work_order.bom_no, result.work_order.bom_version) : '—' }}
@@ -365,7 +371,7 @@
                 </span>
               </span>
             </div>
-            <div class="spec-kv-row">
+            <div v-if="result.work_order" class="spec-kv-row">
               <span class="kv-label">质量返工记录</span>
               <span class="kv-val">
                 <span v-if="result.rework_count > 0" class="rework-tag-warn">
@@ -376,19 +382,27 @@
                 </span>
               </span>
             </div>
-            <div class="spec-kv-row">
+            <div v-if="result.work_order" class="spec-kv-row">
               <span class="kv-label">生产制令状态</span>
               <span class="kv-val">
                 <el-tag size="mini" effect="plain" type="info">{{ result.work_order.status_label || result.work_order.status }}</el-tag>
               </span>
             </div>
-            <div class="spec-kv-row">
+            <div v-if="result.shipment" class="spec-kv-row">
+              <span class="kv-label">关联发货单</span>
+              <span class="kv-val code-mono">
+                <router-link v-if="shipmentRoute" class="table-link" :to="shipmentRoute">{{ result.shipment.shipment_no }}</router-link>
+                <span v-else>{{ result.shipment.shipment_no }}</span>
+              </span>
+            </div>
+            <div v-if="result.sales_order || !stock" class="spec-kv-row">
               <span class="kv-label">关联销售订单</span>
               <span class="kv-val">
                 <template v-if="result.sales_order">
-                  <a class="table-link font-medium code-mono" @click="openSo">
+                  <a v-if="canOpenSo" class="table-link font-medium code-mono" @click="openSo">
                     {{ result.sales_order.sales_order_no }}
                   </a>
+                  <span v-else class="code-mono">{{ result.sales_order.sales_order_no }}</span>
                   <div class="customer-sub">{{ result.sales_order.customer_name }}</div>
                 </template>
                 <span v-else class="text-muted">常规库存备货（无销售订单）</span>
@@ -408,7 +422,7 @@
 
           <div class="action-btn-group">
             <el-button
-              v-if="result.work_order && result.work_order.id"
+              v-if="canOpenWo"
               size="small"
               type="success"
               plain
@@ -419,7 +433,18 @@
               查看生产制令工单
             </el-button>
             <el-button
-              v-if="result.sales_order && result.sales_order.id"
+              v-if="shipmentRoute"
+              size="small"
+              type="success"
+              plain
+              icon="el-icon-truck"
+              class="action-block-btn"
+              @click="$router.push(shipmentRoute)"
+            >
+              查看关联发货单
+            </el-button>
+            <el-button
+              v-if="canOpenSo"
               size="small"
               type="success"
               plain
@@ -458,7 +483,7 @@
         </div>
         <h3 class="empty-title">{{ message ? '未检索到有效档案' : '请输入设备序列号进行档案追溯' }}</h3>
         <p class="empty-desc">
-          {{ message || '支持使用扫码枪快速扫描条码，或手动输入整机序列号（如 SN2610-0015），全流程穿透查询制令工单、工序过站履历与装配件溯源档案。' }}
+          {{ message || '可查询工单产出、已装配部件、盘点调整及采购到货登记的序列号。' }}
         </p>
 
         <!-- 推荐序列号匹配 -->
@@ -486,8 +511,11 @@
 </template>
 
 <script>
+import { capabilitySummary } from '@/utils/shipmentCapabilities'
+import { operationStageGroups } from '@/utils/operationStages'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import { purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
 import { lookupSerial } from '../../../api/erp/production'
 import { bomLabel, errorText } from './mfg-helpers'
 
@@ -506,6 +534,39 @@ export default {
     suggestions: []
   }),
   computed: {
+    stock() {
+      return this.result?.inventory_serial
+    },
+    product() {
+      return this.result?.work_order || this.stock || {}
+    },
+    productName() {
+      return this.product.product_name || this.product.item_name || this.product.item_code || '—'
+    },
+    stockLocation() {
+      return [this.stock?.warehouse_name, this.stock?.location_name].filter(Boolean).join(' / ')
+    },
+    canOpenWo() {
+      return !!this.result?.work_order?.id && this.$can('production.work_order.view')
+    },
+    canOpenSo() {
+      return !!this.result?.sales_order?.id && this.$can('sales_order.view')
+    },
+    sourceRoute() {
+      const stock = this.stock
+      if (!stock?.source_document_no) return null
+      if (stock.source_document_type === 'inventory_adjustment' && this.$can('inventory.adjustment') && this.$can('inventory.adjustment.view')) {
+        return { path: '/inventory/adjustments', query: { adjustment_no: stock.source_document_no } }
+      }
+      if (stock.source_document_type === 'purchase_receipt') {
+        return purchaseReceiptRoute({ id: stock.source_document_id, receipt_no: stock.source_document_no }, code => this.$can(code))
+      }
+      return null
+    },
+    shipmentRoute() {
+      if (!this.result?.shipment?.id || !this.$can('sales_order.shipment.view')) return null
+      return { path: '/sales/shipments', query: { shipment_id: this.result.shipment.id } }
+    },
     displayStatus() {
       if (!this.result) return ''
       return this.result.is_shipped ? 'shipped' : this.result.status
@@ -516,31 +577,37 @@ export default {
       return this.result.status_label || this.displayStatus
     },
     traceEnded() {
-      return !this.result || ['shipped', 'closed', 'cancelled', 'scrapped'].includes(this.displayStatus)
+      return !this.result?.work_order || ['shipped', 'closed', 'cancelled', 'scrapped'].includes(this.displayStatus)
         || ['closed', 'cancelled'].includes(this.result.work_order.status)
     },
     productionEnded() {
       return this.traceEnded || ['stored', 'completed', 'pending_receipt'].includes(this.displayStatus)
     },
     currentOperation() {
-      return this.productionEnded ? '' : this.result.current_operation_name
+      if (this.productionEnded) return ''
+      const current = this.result.operations.find(op => op.id === this.result.current_operation_id)
+      return [current?.stage_name, this.result.current_operation_name].filter(Boolean).join(' · ')
     },
     stageDescription() {
       if (!this.result) return ''
       if (this.currentOperation) return '当前工序：' + this.currentOperation
       const wo = this.result.work_order
+      if (!wo) return this.result.events.slice(-1)[0]?.created_at || this.stock?.registered_at || '暂无记录'
       if (!this.traceEnded && this.productionEnded) return this.displayStatus === 'completed' ? '生产已完工，等待入库' : '生产已完工'
       return '工单状态：' + (wo.status_label || wo.status)
     },
-    pendingOps() {
-      if (this.productionEnded) return []
-      const ops = this.result.operations.filter(o => o.execution_context === 'production').map(o => o.operation_name)
-      const cur = ops.indexOf(this.result.current_operation_name)
-      return cur >= 0 ? ops.slice(cur) : ops
-    },
-    shipOps() {
-      if (this.traceEnded) return []
-      return this.result.operations.filter(o => o.execution_context !== 'production').map(o => o.operation_name)
+    pendingStages() {
+      if (!this.result || this.result.is_shipped || ['scrapped', 'cancelled'].includes(this.displayStatus)) return []
+      const steps = this.result.shipment_steps || []
+      const route = this.traceEnded ? [] : this.result.operations
+      const current = route.findIndex(op => op.id === this.result.current_operation_id)
+      // 同名工序可出现多次，当前节点按实例 ID 定位。已建发货作业时只展示本台本轮尚未完成的步骤。
+      const pending = route.filter((op, index) => op.execution_context === 'shipment'
+        ? !steps.length
+        : !this.productionEnded && index >= current)
+      const shipment = steps.some(step => step.status === 'failed') ? []
+        : steps.filter(step => ['waiting', 'wait_quality'].includes(step.status))
+      return operationStageGroups([...pending, ...shipment])
     }
   },
   watch: {
@@ -561,6 +628,7 @@ export default {
   },
   beforeDestroy() { this.searchSerial++ },
   methods: {
+    capabilitySummary,
     bomLabel,
     async search(options) {
       // 回切只更新上一次已查询的设备，不提交用户正在填写的新序列号。
@@ -626,18 +694,22 @@ export default {
       this.search()
     },
     openWo() {
-      if (this.result && this.result.work_order && this.result.work_order.id) {
+      if (this.canOpenWo) {
         this.$router.push(`/production/work-orders/${this.result.work_order.id}`)
       }
     },
     openSo() {
-      if (this.result && this.result.sales_order && this.result.sales_order.id) {
+      if (this.canOpenSo) {
         this.$router.push(`/sales/orders/${this.result.sales_order.id}/detail`)
       }
     },
     unitStatusType(status) {
       const map = {
         shipped: 'success',
+        available: 'success',
+        repair: 'danger',
+        quality_hold: 'warning',
+        staged: 'warning',
         closed: 'info',
         stored: 'success',
         completed: 'success',
@@ -651,14 +723,14 @@ export default {
       return map[status] || 'info'
     },
     dotClass(action) {
-      if (['rejected', 'rework', 'cancelled', 'scrapped', 'unit_failed', 'unit_scrap_requested', 'unit_scrapped'].includes(action)) return 'bad'
+      if (['rejected', 'rework', 'shipment_repair', 'cancelled', 'scrapped', 'unit_failed', 'unit_scrap_requested', 'unit_scrapped'].includes(action)) return 'bad'
       if (['paused', 'unit_scrap_rejected'].includes(action)) return 'doing'
       return 'done'
     },
     actionTagType(action) {
-      if (['rejected', 'rework', 'cancelled', 'scrapped', 'unit_failed', 'unit_scrapped'].includes(action)) return 'danger'
+      if (['rejected', 'rework', 'shipment_repair', 'cancelled', 'scrapped', 'unit_failed', 'unit_scrapped'].includes(action)) return 'danger'
       if (['paused', 'unit_scrap_requested', 'unit_scrap_rejected'].includes(action)) return 'warning'
-      if (['completed', 'stored', 'unit_passed', 'unit_stored'].includes(action)) return 'success'
+      if (['completed', 'stored', 'unit_passed', 'unit_stored', 'inspection_passed', 'dispatched'].includes(action)) return 'success'
       if (['released', 'resumed'].includes(action)) return 'success'
       return 'info'
     },
@@ -671,6 +743,8 @@ export default {
         completed: '完工过站',
         stored: '已入库',
         rework: '返工返修',
+        shipment_repair: '发货返修',
+        shipment_repair_return: '返修返回',
         rejected: '质检不合格',
         scrapped: '报废处置',
         cancelled: '制令取消',
@@ -882,14 +956,21 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1;
-  min-width: 320px;
+  flex: 1 1 560px;
+  min-width: 0;
   flex-wrap: wrap;
 }
 
 .filter-input-search {
-  width: 380px;
-  max-width: 100%;
+  flex: 1 1 320px;
+  width: auto;
+  min-width: 0;
+  max-width: 600px;
+}
+
+.filter-search-group .el-button {
+  flex-shrink: 0;
+  margin-left: 0;
 }
 
 .btn-theme-create {
@@ -943,6 +1024,7 @@ export default {
 }
 
 .metric-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1143,6 +1225,8 @@ export default {
 }
 
 .node-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -1177,6 +1261,11 @@ export default {
   align-items: center;
   gap: 4px;
 }
+.event-operation {
+  min-width: 0;
+  font-size: 12px;
+  color: #008b4b;
+}
 
 .node-content-text {
   font-size: 13px;
@@ -1192,6 +1281,7 @@ export default {
 
 .future-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 13px;
@@ -1214,6 +1304,11 @@ export default {
 
 .op-chip {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 5px;
   padding: 3px 10px;
@@ -1298,6 +1393,7 @@ export default {
 }
 
 .kv-val {
+  min-width: 0;
   color: #0f172a;
   text-align: right;
   word-break: break-all;
@@ -1455,12 +1551,6 @@ export default {
 }
 
 /* 基础通用类 */
-.text-truncate {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .code-mono,
 .font-mono {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -1491,7 +1581,7 @@ export default {
 /* 响应式断点 */
 @media (max-width: 1180px) {
   .content-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .metric-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1513,7 +1603,9 @@ export default {
     width: 100%;
   }
   .filter-input-search {
+    flex-basis: 100%;
     width: 100%;
+    max-width: 100%;
   }
 }
 

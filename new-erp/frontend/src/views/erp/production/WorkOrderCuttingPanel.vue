@@ -29,7 +29,12 @@
               <el-table-column prop="item_name" label="原材料" min-width="130" />
               <el-table-column label="尺寸 / 面积 / 长度" min-width="170"><template slot-scope="{ row }"><span :class="{ 'cutting-measure': row.mode === 'length' }">{{ sourceSize(row) }}</span></template></el-table-column>
               <el-table-column label="来源" min-width="140"><template slot-scope="{ row }">{{ row.warehouse_name }} / {{ row.location_name }}</template></el-table-column>
-              <el-table-column label="投入" width="120"><template slot-scope="{ row }">{{ row.qty }} {{ sourceUnit(row) }}<div v-if="row.mode === 'length' && row.unit_kind === 'root'" class="cutting-measure">= {{ meters(Number(row.qty) * Number(row.measure_qty)) }}</div><div v-if="row.unit_kind === 'sheet'">= {{ qty(Number(row.qty) * Number(row.measure_qty)) }} m²</div></template></el-table-column>
+              <el-table-column label="投入" width="120">
+                <template slot-scope="{ row }">
+                  {{ row.qty }} {{ sourceUnit(row) }}
+                  <div v-if="showMeasure(row)" class="cutting-measure">= {{ qty(Number(row.qty) * Number(row.measure_qty)) }} {{ measureUnit(row.measure_unit) }}</div>
+                </template>
+              </el-table-column>
             </el-table>
             <div class="cutting-actions"><el-button size="small" :disabled="locked || !selectedSources.length" :loading="previewLoading" @click="calculate(false)">计算建议方案</el-button></div>
             <el-alert v-if="planWarnings.length" class="cutting-notice" :title="planWarnings.join(' ')" type="warning" show-icon :closable="false" />
@@ -87,7 +92,13 @@
                 <div v-if="row.warnings && row.warnings.length" class="cutting-notice">{{ row.warnings.join(' ') }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="可用" width="120"><template slot-scope="{ row }">{{ ['m', 'm2'].includes(row.inventory_unit_kind) ? qty(row.inventory_available_qty) + ' ' + measureUnit(row.inventory_unit_kind) : qty(row.available_qty) + ' ' + sourceUnit(row) }}<div v-if="row.mode === 'length' && row.unit_kind === 'root'" class="cutting-measure">共 {{ meters(Number(row.available_qty) * Number(row.measure_qty)) }}</div><div v-if="['sheet', 'root'].includes(row.unit_kind)">可领 {{ qty(row.available_qty) }} {{ sourceUnit(row) }}</div></template></el-table-column>
+            <el-table-column label="可用" width="120">
+              <template slot-scope="{ row }">
+                {{ qty(row.physical_material_id ? Number(row.available_qty) * Number(row.inventory_qty || 1) : (row.inventory_available_qty ?? row.available_qty)) }} {{ row.inventory_unit_name || row.inventory_unit_code || sourceUnit(row) }}
+                <div v-if="['m', 'm2'].includes(row.inventory_unit_kind) && ['sheet', 'root'].includes(row.unit_kind)">可领 {{ qty(row.available_qty) }} {{ sourceUnit(row) }}</div>
+                <div v-if="showMeasure(row)" class="cutting-measure">共 {{ qty(Number(row.available_qty) * Number(row.measure_qty)) }} {{ measureUnit(row.measure_unit) }}</div>
+              </template>
+            </el-table-column>
             <el-table-column label="本次投入" width="170"><template slot-scope="{ row }"><div v-if="sourceSelected[row.source_key]" class="cutting-source-quantity"><el-input-number v-model="sourceSelected[row.source_key].qty" size="mini" :min="['m', 'm2'].includes(row.unit_kind) ? 0.0001 : 1" :max="row.physical_material_id ? 1 : Number(row.available_qty)" :step="['m', 'm2'].includes(row.unit_kind) ? 0.01 : 1" :precision="['m', 'm2'].includes(row.unit_kind) ? 4 : 0" :step-strictly="!['m', 'm2'].includes(row.unit_kind)" :controls="false" /><span>{{ sourceUnit(row) }}</span></div></template></el-table-column>
           </el-table>
           <div class="cutting-pager"><el-pagination background :current-page="sourceQuery.page" :page-size="10" :total="sourceTotal" layout="total, prev, pager, next" @current-change="sourcePage" /></div>
@@ -144,6 +155,7 @@ import { pendingWarehouseCommand } from '@/api/erp/warehouse'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { errorText } from './mfg-helpers'
+import { sheetDimensions } from '@/utils/cutting-quantity.mjs'
 
 const uuid = () => window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
   const r = Math.random() * 16 | 0
@@ -203,13 +215,28 @@ export default {
   },
   watch: { 'workOrder.id'() { this.visible = false; this.close() } },
   methods: {
-    qty(value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },
+    qty(value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 12 }) },
     remnantValue(value, source) {
-      const rounded = Number(value || 0).toFixed(source.mode === 'length' && !['m', 'm2'].includes(source.inventory_unit_kind || source.unit_kind) ? 5 : 4)
+      // 原建议直接回传。只有人工更改产出才按后端冻结的库存/实物共同步长重算。
+      if (typeof value === 'string') return value
+      if (source.remnant_step) {
+        if (!Number.isFinite(value)) return ''
+        if (value >= Number(source.input_measure)) return String(source.input_measure)
+        const amount = BigInt(value.toFixed(12).replace('.', ''))
+        const [units, fraction = ''] = String(source.remnant_step).split('.')
+        const step = BigInt(units + fraction.padEnd(12, '0'))
+        const digits = String(amount - amount % step).padStart(13, '0')
+        return (digits.slice(0, -12) + '.' + digits.slice(-12)).replace(/\.?0+$/, '')
+      }
+      const metric = Number(source.unit_metric_factor || source.cutting_metric_factor || 1)
+      const places = metric !== 1 ? (source.mode === 'length' ? 5 : 8)
+        : source.mode === 'length' && !['m', 'm2'].includes(source.inventory_unit_kind || source.unit_kind) ? 5 : 4
+      const rounded = Number(value || 0).toFixed(places)
       return Number(rounded) >= Number(source.input_measure) ? String(source.input_measure) : rounded
     },
     measureUnit(value) { return value === 'm2' ? 'm²' : value },
-    sourceUnit(row) { return row.unit_kind === 'sheet' ? '张' : (row.unit_kind === 'root' ? '根' : this.measureUnit(row.unit_kind)) },
+    sourceUnit(row) { return row.unit_name || row.unit_code || (['sheet', 'root'].includes(row.unit_kind) ? '件' : this.measureUnit(row.unit_kind)) },
+    showMeasure(row) { return ['sheet', 'root'].includes(row.unit_kind) || (row.measure_unit && Number(row.measure_qty) !== 1) },
     partUnit(key) {
       const part = (this.context && this.context.requirements || []).find(row => row.part_key === key)
       if (part && part.quantity_basis === 'quantity') return part.unit_name || this.sourceUnit(part) || '库存单位'
@@ -252,15 +279,20 @@ export default {
       return row.mode === 'sheet' ? this.qty(Number(row.per_unit_piece_qty) * units) + ' 件' : this.qty(Number(row.per_unit_measure) * units) + ' m'
     },
     sourceSize(row) {
-      const d = row.dimensions || {}
-      if (!Number(d.length_mm) && !Number(d.area_m2)) return '按库存数量折算'
-      if (row.mode === 'length') return (row.material_form === 'REMNANT' ? '余料 · ' : '') + (row.unit_kind === 'root' ? '每根 ' + this.meters(row.measure_qty) : (d.length_mm ? '剩余 ' + this.meters(Number(d.length_mm) / 1000) : '按米计'))
+      let d = row.dimensions || {}
+      // 余料只有面积时不能借用标准板长宽。仅整板可用档案补充缺失的原板信息。
+      if (row.mode === 'sheet' && row.material_form !== 'REMNANT' && !row.physical_material_id && row.unit_kind === 'sheet' && !d.length_mm && !d.area_m2) {
+        d = sheetDimensions({ ...row, spec: row.specification })
+      }
       if (String(row.shape).toUpperCase() === 'AREA_ONLY') return '面积 ' + this.qty(d.area_m2 || row.measure_qty) + ' m²' + (d.thickness_mm ? ' · 厚 ' + d.thickness_mm + ' mm' : '')
+      if (row.mode === 'length' && row.unit_kind === 'root') return (row.material_form === 'REMNANT' ? '余料 · ' : '') + '每' + this.sourceUnit(row) + ' ' + this.meters(row.measure_qty)
+      if (!Number(d.length_mm)) return '按库存数量折算'
+      if (row.mode === 'length') return '剩余 ' + this.meters(Number(d.length_mm) / 1000)
       return [d.length_mm, d.width_mm, d.thickness_mm].filter(value => value !== null && value !== undefined).join(' × ') + ' mm'
     },
-    meters(value) { return Number(Number(value || 0).toFixed(3)) + ' 米' },
+    meters(value) { return this.qty(value) + ' m' },
     sourceName(key) { const row = (this.preview && this.preview.sources || this.selectedSources).find(row => row.source_key === key); return row ? row.physical_no || row.batch_no || key : key },
-    batchSourceName(key) { const row = (this.batch.input_lines || []).find(row => row.source_key === key); return row ? (row.physical_no || row.batch_no || key) + (['sheet', 'root'].includes(row.unit_kind) ? ' · ' + this.qty(row.qty) + ' ' + this.sourceUnit(row) + '（' + this.qty(row.input_measure) + ' ' + this.measureUnit(row.measure_unit) + '）' : '') : key },
+    batchSourceName(key) { const row = (this.batch.input_lines || []).find(row => row.source_key === key); return row ? (row.physical_no || row.batch_no || key) + (row.qty != null ? ' · ' + this.qty(row.qty) + ' ' + this.sourceUnit(row) + '（' + this.qty(row.input_measure) + ' ' + this.measureUnit(row.measure_unit) + '）' : '') : key },
     partName(key) { const row = (this.context && this.context.requirements || []).find(row => row.part_key === key); return row ? row.part_name + ' · ' + this.requirementText(row) : key },
     sourceAssignments(key) { return this.preview.assignments.filter(row => row.source_key === key) },
     sourceRequirementItemLabel(row) { return [row.item_code, row.item_name, row.specification].filter(Boolean).join(' · ') },
@@ -300,7 +332,7 @@ export default {
       const sources = []
       for (const row of Object.values(this.sourceSelected)) {
         const count = Number(row.qty)
-        if (!Number.isFinite(count) || count <= 0 || (!['m', 'm2'].includes(row.unit_kind) && !Number.isInteger(count)) || count > (row.physical_material_id ? 1 : Number(row.available_qty))) return this.$message.warning('请核对本次投入数量，整料按整张或整根领用，余料按实际面积或长度领用')
+        if (!Number.isFinite(count) || count <= 0 || (!['m', 'm2'].includes(row.unit_kind) && !Number.isInteger(count)) || count > (row.physical_material_id ? 1 : Number(row.available_qty))) return this.$message.warning('请核对本次投入数量，整料按整件领用，余料按实际面积或长度领用')
         const split = !row.physical_material_id && ['root', 'sheet'].includes(row.unit_kind)
         if (sources.length + (split ? count : 1) > 1000) return this.$message.warning('单次最多选用 1000 条来源，请分批开料')
         if (split) {

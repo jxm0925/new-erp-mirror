@@ -1,15 +1,19 @@
 <template>
-  <el-dialog class="system-picker-shell" :title="config.title || recordConfig.title" :visible="visible" append-to-body top="5vh" :width="request ? '960px' : '760px'" :custom-class="request ? 'system-record-picker paged-record-picker' : 'system-record-picker'" :close-on-click-modal="false" @close="$emit('update:visible', false)" @open="open">
+  <el-dialog v-if="visible" class="system-picker-shell" :title="config.title || recordConfig.title" :visible="visible" append-to-body top="5vh" :width="request ? '960px' : '760px'" :custom-class="request ? 'system-record-picker paged-record-picker' : 'system-record-picker'" :close-on-click-modal="false" @update:visible="$emit('update:visible', $event)">
     <div class="record-picker-body" :class="{ 'with-categories': categories.length }">
     <aside v-if="categories.length" class="record-picker-categories"><el-button type="text" @click="selectCategory(null)">全部分类</el-button><el-tree :data="categories" node-key="id" :props="{ label: 'category_name', children: 'children' }" highlight-current @node-click="selectCategory" /></aside>
     <div class="record-picker-table">
     <div class="picker-search">
-      <el-input v-model="keyword" clearable :placeholder="config.placeholder || recordConfig.placeholder" @keyup.enter.native="query" />
+      <el-input v-model="keyword" clearable :placeholder="placeholder || config.placeholder || (request ? '请输入编码或名称搜索' : recordConfig.placeholder)" @keyup.enter.native="query" />
       <el-button type="success" icon="el-icon-search" @click="query">查询</el-button>
       <el-button @click="reset">重置</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
-    <el-table v-loading="loading" :data="pageRows" border max-height="380" @row-click="toggle">
+    <el-table :data="loading ? [] : pageRows" :aria-busy="loading" border max-height="380" @row-click="toggle" @row-dblclick="confirmSingle">
+      <template slot="empty">
+        <span v-if="loading" class="picker-loading" role="status"><i class="el-icon-loading" /> 正在加载</span>
+        <span v-else>{{ error ? '请重新查询' : '暂无数据' }}</span>
+      </template>
       <el-table-column label="选择" width="58" align="center"><template slot-scope="{ row }"><el-radio v-if="singleRecord" class="operation-choice" :disabled="!canSelect(row) || isRequired(row)" :value="selectedRows[0] && selectedRows[0][valueKey]" :label="row[valueKey]" :aria-label="'选择：' + displayName(row)" @click.native.stop @change="toggle(row)">&nbsp;</el-radio><el-checkbox v-else :disabled="!canSelect(row) || isRequired(row)" :value="!!selected[row[valueKey]]" @click.native.stop @change="toggle(row)" /></template></el-table-column>
       <template v-if="columns.length">
         <el-table-column v-for="column in columns" :key="column.prop" :prop="column.prop" :label="column.label" :min-width="column.width || 140">
@@ -23,12 +27,13 @@
       <el-table-column v-if="!request && type === 'users'" label="所属部门" min-width="180"><template slot-scope="{ row }">{{ departmentNames(row) }}</template></el-table-column>
       <el-table-column v-else-if="!request && type === 'roles'" label="数据范围" min-width="100"><template slot-scope="{ row }">{{ scopeText(row.data_scope) }}</template></el-table-column>
       <el-table-column v-else-if="!request && type === 'operations'" label="公共标识" min-width="100"><template slot-scope="{ row }"><el-tag v-if="row.is_public" size="mini" type="success">公共工序</el-tag><span v-else>普通工序</span></template></el-table-column>
-      <el-table-column v-else-if="!request && type === 'locations'" label="区域 / 用途" min-width="140"><template slot-scope="{ row }">{{ row.area || '—' }} / {{ locationPurposeText(row.location_purpose) }}</template></el-table-column>
+      <el-table-column v-else-if="!request && type === 'warehouses'" label="仓库类型" min-width="140"><template slot-scope="{ row }">{{ row.warehouse_type_label || row.warehouse_type || '—' }}</template></el-table-column>
+      <el-table-column v-else-if="!request && type === 'locations'" label="区域 / 用途" min-width="140"><template slot-scope="{ row }">{{ row.area || '—' }} / {{ row.location_purpose_label || row.location_purpose || '—' }}</template></el-table-column>
     </el-table>
     <div class="picker-pagination"><span v-if="localRows.length">查询结果 {{ total }} 条 · 当前单位 {{ matchingLocalRows.length }} 项</span><span v-else>共 {{ total }} 条</span><el-pagination background small layout="prev, pager, next" :page-size="pageSize" :current-page="page" :total="total" @current-change="changePage" /></div>
     </div></div>
     <div class="selected-records"><span>已选择 {{ selectedRows.length }} 项<template v-if="requiredCount !== null"> / 本次应选 {{ requiredCount }} 项</template><template v-else-if="maxCount !== null"> / 最多 {{ maxCount }} 项</template></span><el-tag v-for="row in selectedRows" :key="row[valueKey]" :closable="!isRequired(row)" @close="remove(row[valueKey])">{{ displayName(row) }}</el-tag></div>
-    <span slot="footer"><el-button @click="$emit('update:visible', false)">取消</el-button><el-button type="success" :disabled="!canConfirm" @click="confirm">确认选择</el-button></span>
+    <span slot="footer"><el-button @click.stop="$emit('update:visible', false)">取消</el-button><el-button type="success" :disabled="!canConfirm" @click.stop="confirm">确认选择</el-button></span>
   </el-dialog>
 </template>
 
@@ -36,13 +41,14 @@
 import { listRoleOptions, listSystemUserOptions } from '@/api/erp/rbac'
 import { searchProductionOptions } from '@/api/erp/production'
 import { listEntity } from '@/api/erp/master'
-import { parseSystemArray } from '@/utils/systemManagement'
+import { parseSystemArray, recordPickerPage } from '@/utils/systemManagement'
 import '@/styles/system-management.css'
 
 export default {
   props: {
     visible: Boolean,
     request: Function,
+    placeholder: String,
     selectable: Function,
     requiredSelection: Function,
     requiredCount: { type: Number, default: null },
@@ -67,6 +73,14 @@ export default {
   },
   data: () => ({ rows: [], selected: {}, keyword: '', categoryId: null, page: 1, pageSize: 10, total: 0, loading: false, error: '', requestSerial: 0 }),
   computed: {
+    // 同一轮渲染可能同时切换 visible 和内联 params。只按实际查询条件启动一次请求，
+    // 也覆盖 v-if 创建时 visible 已为 true、Element 没有发出 open 的情况。
+    pickerContext() {
+      if (!this.visible) return null
+      return JSON.stringify([this.valueKey, this.type, this.request ? this.params : [
+        this.departmentId, this.roleStatus, this.warehouseId, this.locationPurpose, this.locationPurposes, this.managementScope
+      ]])
+    },
     matchingLocalRows() { const keyword = this.keyword.trim().toLowerCase(); return this.localRows.filter(row => !keyword || [this.displayName(row), ...this.columns.map(column => this.columnValue(row, column))].join(' ').toLowerCase().includes(keyword)) },
     pageRows() { return [...this.matchingLocalRows, ...this.rows.filter(row => !this.matchingLocalRows.some(local => String(local[this.valueKey]) === String(row[this.valueKey])))] },
     selectedRows() { return Object.values(this.selected) },
@@ -83,29 +97,49 @@ export default {
     }
   },
   watch: {
-    visible(value) { if (!value) this.requestSerial += 1 },
-    params: { deep: true, handler(value, previous) { if (this.request && JSON.stringify(value) !== JSON.stringify(previous)) { this.requestSerial += 1; this.selected = {}; this.rows = []; this.page = 1; if (this.visible) this.load() } } }
+    pickerContext: {
+      immediate: true,
+      handler(context, previous) {
+        if (!context) return this.cancelLoad()
+        this._selectionEdited = false
+        this.selected = previous ? {} : Object.fromEntries(this.value.map(row => [row[this.valueKey], { ...row }]))
+        this.keyword = ''
+        this.categoryId = null
+        this.page = 1
+        this.total = 0
+        this.rows = []
+        this.load()
+      }
+    },
+    value(rows) {
+      // 单选回显可与第一页并行，延迟到达的原值不能覆盖用户刚刚选中的新行。
+      if (this.visible && this.request && this.singleRecord && !this._selectionEdited && rows.length === 1) {
+        this.selected = { [rows[0][this.valueKey]]: { ...rows[0] } }
+      }
+    }
   },
+  beforeDestroy() { this.cancelLoad() },
   methods: {
-    open() {
-      this.selected = this.value.reduce((map, row) => ({ ...map, [row[this.valueKey]]: { ...row } }), {})
-      this.keyword = ''; this.categoryId = null; this.page = 1; this.error = ''; this.rows = []
-      this.load()
+    cancelLoad() {
+      this.requestSerial += 1
+      this.loading = false
     },
     async load() {
+      if (!this.visible) return
       const serial = ++this.requestSerial
       this.loading = true; this.error = ''
       try {
         if (!this.request && this.type === 'locations' && !this.warehouseId) throw new Error('请先选择仓库')
         const params = { keyword: this.keyword, page: this.page, per_page: this.pageSize }
-        const { data } = await (this.request ? this.request({ ...this.params, ...params, ...(this.categoryId ? { category_id: this.categoryId } : {}) }) : this.masterRecord
+        const response = await (this.request ? this.request({ ...this.params, ...params, ...(this.categoryId ? { category_id: this.categoryId } : {}) }) : this.masterRecord
           ? listEntity(this.type, { ...params, status: 'enabled', management_scope: this.managementScope || undefined, warehouse_id: this.type === 'locations' ? this.warehouseId : undefined, location_purpose: this.type === 'locations' ? this.locationPurpose || undefined : undefined, location_purposes: this.type === 'locations' && this.locationPurposes.length ? this.locationPurposes : undefined, include_location_summary: this.type === 'warehouses' ? 1 : undefined })
           : this.type === 'operations'
           ? searchProductionOptions('operations', params)
           : (this.type === 'roles' ? listRoleOptions : listSystemUserOptions)({ ...params, department_id: this.departmentId || undefined, status: this.roleStatus }))
         if (serial !== this.requestSerial || !this.visible) return
-        const result = Array.isArray(data.data) ? data : data.data || data
-        this.rows = result.data || []; this.total = Number(result.total || (result.meta && result.meta.total) || 0)
+        const { rows, total } = recordPickerPage(response)
+        this.rows = rows
+        this.total = total
         this.rows.filter(this.isRequired).forEach(row => this.$set(this.selected, row[this.valueKey], { ...row }))
       } catch (error) {
         if (serial !== this.requestSerial || !this.visible) return
@@ -116,8 +150,12 @@ export default {
     reset() { this.keyword = ''; this.categoryId = null; this.query() },
     selectCategory(row) { this.categoryId = row ? row.id : null; this.query() },
     changePage(page) { this.page = page; this.load() },
+    confirmSingle(row) {
+      if (this.singleRecord && !this.confirmOnSelect && this.canSelect(row) && !this.isRequired(row)) this.confirm()
+    },
     toggle(row) {
-      if (!this.canSelect(row) || this.isRequired(row)) return
+      if (this.loading || !this.canSelect(row) || this.isRequired(row)) return
+      this._selectionEdited = true
       const id = row[this.valueKey]
       if (this.singleRecord) this.selected = { [id]: { ...row } }
       else if (this.selected[id]) this.$delete(this.selected, id)
@@ -125,14 +163,17 @@ export default {
       else this.$set(this.selected, id, { ...row })
       if (this.confirmOnSelect && this.singleRecord) this.confirm()
     },
-    remove(id) { if (!this.isRequired(this.selected[id])) this.$delete(this.selected, id) },
+    remove(id) {
+      if (this.isRequired(this.selected[id])) return
+      this._selectionEdited = true
+      this.$delete(this.selected, id)
+    },
     canSelect(row) { return !this.selectable || this.selectable(row) },
     isRequired(row) { return Boolean(row && this.requiredSelection && this.requiredSelection(row)) },
     displayName(row) { return this.label ? this.label(row) : this.type === 'operations' ? row.operation_name : this.type === 'warehouses' ? row.warehouse_name : this.type === 'locations' ? row.location_name : row.name || row.nickname || row.username || '-' },
     columnValue(row, column) { return column.format ? column.format(row) : column.prop.split('.').reduce((value, key) => value && value[key], row) ?? '—' },
     departmentNames(row) { return parseSystemArray(row.department_names).join('、') || '-' },
     scopeText(value) { return ({ all: '全部数据', department: '本部门数据', self: '本人数据' })[value] || '-' },
-    locationPurposeText(value) { return ({ general: '普通存储', finished: '成品', shipping_staging: '待发', repair: '返修' })[value] || '普通存储' },
     confirm() { if (!this.visible || !this.canConfirm) return; this.$emit('confirm', this.selectedRows.map(row => ({ ...row }))); this.$emit('update:visible', false) }
   }
 }
@@ -177,8 +218,8 @@ export default {
   border-color: #bbf7d0;
   background: #f0fdf4;
 }
-.system-picker-shell ::v-deep .el-loading-spinner .path {
-  stroke: #008b4b;
+.picker-loading {
+  color: #008b4b;
 }
 .picker-search {
   display: flex;

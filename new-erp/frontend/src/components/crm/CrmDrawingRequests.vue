@@ -29,7 +29,10 @@
               <el-button v-if="(row.abilities || {}).cancel" type="text" size="mini" icon="el-icon-circle-close" class="crm-danger-link" :loading="cancelling === row.id" :disabled="writing || loading || group.requests.loading" @click="cancel(row)">取消需求</el-button>
             </div></template></el-table-column>
           </el-table>
-          <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="group.requests.total" :current-page.sync="group.requests.page" :page-size="10" @current-change="loadGroup(group)" /></div>
+          <div class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next"
+            :total="group.requests.total" :current-page.sync="group.requests.page" :pager-count="5"
+            :page-sizes="[10, 20, 50, 100]" :page-size="group.requests.pageSize"
+            @size-change="size => { group.requests.pageSize = size; group.requests.page = 1; loadGroup(group) }" @current-change="loadGroup(group)" /></div>
         </div>
       </template></el-table-column>
       <el-table-column prop="subject_label" label="来源" width="80" />
@@ -51,7 +54,10 @@
         <el-button v-if="(row.abilities || {}).cancel" type="text" size="mini" icon="el-icon-circle-close" class="crm-danger-link" :loading="cancelling === row.id" :disabled="writing || loading" @click="cancel(row)">取消需求</el-button>
       </div></template></el-table-column>
     </el-table>
-    <div class="crm-pager"><el-pagination background layout="total, prev, pager, next" :total="total" :current-page.sync="page" :page-size="10" @current-change="load" /></div>
+    <div class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next"
+      :total="total" :current-page.sync="page" :pager-count="5"
+      :page-sizes="[10, 20, 50, 100]" :page-size="pageSize"
+      @size-change="size => { pageSize = size; query() }" @current-change="load" /></div>
     </template>
 
     <el-dialog class="crm-dialog" :title="form.id ? '编辑图纸需求与指派' : '提图纸需求'" :visible.sync="formVisible" width="780px" append-to-body :close-on-click-modal="false" :before-close="closeForm">
@@ -155,7 +161,7 @@ export default {
   name: 'CrmDrawingRequests',
   components: { PagedRecordSelect, CrmDrawingReferences, TechnicalDrawingRegisterDialog, SalesOrderAttachmentPreviewDialog },
   props: { subject: { type: Object, default: () => ({}) }, mine: Boolean, editable: Boolean, dialogOnly: Boolean, compact: Boolean },
-  data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, cancelling: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, previewVisible: false, previewFile: null, downloadingFile: null, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
+  data: () => ({ rows: [], expandedGroups: [], metadata: {}, page: 1, pageSize: 10, total: 0, loading: false, error: '', keyword: '', status: '', sequence: 0, formVisible: false, formLoading: false, formSession: 0, formError: '', form: blank(), uploading: false, saving: false, deleting: null, cancelling: null, command: null, technicianRows: [], referenceRows: [], detailVisible: false, detailLoading: false, detailError: '', detail: {}, detailSequence: 0, previewVisible: false, previewFile: null, downloadingFile: null, confirming: null, requestingChanges: null, employeeColumns: [{ prop: 'name', label: '技术人员' }, { prop: 'department_name', label: '部门' }] }),
   computed: {
     writing() { return !!(this.saving || this.deleting || this.cancelling || this.confirming || this.requestingChanges) },
     context() { return JSON.stringify([this.subject.type, this.subject.id, this.mine]) },
@@ -224,15 +230,15 @@ export default {
       const filters = { status: this.status || undefined, keyword: this.keyword || undefined }
       this.loading = true; this.error = ''
       try {
-        const { data } = await listCrmDrawingRequests({ ...this.subjectParams, grouped: this.mine ? 1 : undefined, ...filters, page: this.page, per_page: 10 })
+        const { data } = await listCrmDrawingRequests({ ...this.subjectParams, grouped: this.mine ? 1 : undefined, ...filters, page: this.page, per_page: this.pageSize })
         if (sequence !== this.sequence) return
         const result = Array.isArray(data.data) ? data : data.data || data
         this.total = Number(result.total || (result.meta && result.meta.total) || 0)
-        const lastPage = Math.max(1, Math.ceil(this.total / 10))
+        const lastPage = Math.max(1, Math.ceil(this.total / this.pageSize))
         if (this.page > lastPage) { this.page = lastPage; await this.load(); return }
         if (this.mine) {
           const previous = new Map(this.rows.filter(group => group.filters && group.filters.status === filters.status && group.filters.keyword === filters.keyword).map(group => [this.groupKey(group), group.requests]))
-          this.rows = (result.data || []).map(group => ({ ...group, filters, requests: previous.get(this.groupKey(group)) || { rows: [], page: 1, total: group.request_count, loading: false, error: '', sequence: 0 } }))
+          this.rows = (result.data || []).map(group => ({ ...group, filters, requests: previous.get(this.groupKey(group)) || { rows: [], page: 1, pageSize: 10, total: group.request_count, loading: false, error: '', sequence: 0 } }))
           this.expandedGroups = this.expandedGroups.filter(key => this.rows.some(group => this.groupKey(group) === key))
           await Promise.all(this.rows.filter(group => this.expandedGroups.includes(this.groupKey(group))).map(group => this.loadGroup(group)))
         } else this.rows = result.data || []
@@ -256,11 +262,11 @@ export default {
       const state = group.requests; const sequence = ++state.sequence; const listSequence = this.sequence; const key = this.groupKey(group)
       state.loading = true; state.error = ''
       try {
-        const { data } = await listCrmDrawingRequests({ tab: 'mine', subject_type: group.subject_type, subject_id: group.subject_id, ...group.filters, page: state.page, per_page: 10 })
+        const { data } = await listCrmDrawingRequests({ tab: 'mine', subject_type: group.subject_type, subject_id: group.subject_id, ...group.filters, page: state.page, per_page: state.pageSize })
         if (listSequence !== this.sequence || sequence !== state.sequence || !this.expandedGroups.includes(key)) return
         const result = Array.isArray(data.data) ? data : data.data || data
         state.rows = result.data || []; state.total = Number(result.total || (result.meta && result.meta.total) || 0); group.request_count = state.total
-        const lastPage = Math.max(1, Math.ceil(state.total / 10))
+        const lastPage = Math.max(1, Math.ceil(state.total / state.pageSize))
         if (state.page > lastPage) { state.page = lastPage; await this.loadGroup(group) }
       } catch (error) { if (listSequence === this.sequence && sequence === state.sequence && this.expandedGroups.includes(key)) { state.rows = []; state.total = 0; state.error = crmError(error, '该业务的图纸需求加载失败') } }
       finally { if (listSequence === this.sequence && sequence === state.sequence) state.loading = false }
@@ -301,7 +307,7 @@ export default {
             confirmButtonText: '取消需求',
             cancelButtonText: '返回'
           })
-        } catch (_) { return }
+        } catch { return }
         if (!isCurrent() || sequence !== this.detailSequence) return
         try {
           await cancelCrmDrawingRequest(id, { version, reason: result.value.trim() })
@@ -325,7 +331,7 @@ export default {
       const { id, version, title } = row; const context = this.context
       this.deleting = id
       try {
-        try { await this.$confirm(`确认删除图纸需求“${title}”？仅从未交图的需求可删除，删除后无法恢复。`, '删除图纸需求', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }) } catch (_) { return }
+        try { await this.$confirm(`确认删除图纸需求“${title}”？仅从未交图的需求可删除，删除后无法恢复。`, '删除图纸需求', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }) } catch { return }
         if (context !== this.context || this._isDestroyed) return
         await deleteCrmDrawingRequest(id, { version })
         if (context !== this.context || this._isDestroyed) return
@@ -376,7 +382,7 @@ export default {
       this.requestingChanges = row.id
       try {
         let result
-        try { result = await this.$prompt(`请填写 ${row.drawing_no} V${row.version_no} 需要修改的内容。`, '要求技术修改图纸', { inputType: 'textarea', inputValidator: value => !!(value && value.trim()) && value.trim().length <= 1000 || '请填写1至1000字修改意见', confirmButtonText: '要求修改', cancelButtonText: '取消' }) } catch (_) { return }
+        try { result = await this.$prompt(`请填写 ${row.drawing_no} V${row.version_no} 需要修改的内容。`, '要求技术修改图纸', { inputType: 'textarea', inputValidator: value => !!(value && value.trim()) && value.trim().length <= 1000 || '请填写1至1000字修改意见', confirmButtonText: '要求修改', cancelButtonText: '取消' }) } catch { return }
         if (sequence !== this.detailSequence || !this.detailVisible) return
         const { data } = await returnCrmDrawingRequestRevision(requestId, row.id, { version, reason: result.value.trim() })
         this.$message.success('已要求技术修改此版图纸'); this.changed()
@@ -402,7 +408,7 @@ export default {
             confirmButtonText: '确认此版',
             cancelButtonText: '取消'
           })
-        } catch (_) { return }
+        } catch { return }
         if (!isCurrent()) return
         const { data } = await confirmCrmDrawingRequestRevision(requestId, row.id, { version, reason: result.value.trim() })
         if (!isCurrent()) return

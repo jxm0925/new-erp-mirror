@@ -7,11 +7,12 @@ namespace Database\Seeders;
 use App\Models\Erp\{Bom, Item, ItemCategory, MfgWorkOrder, Product, Sku, Unit, Warehouse};
 use App\Services\Erp\{BomApplicationService, DocumentNumberService, MasterDataApplicationService, MaterialPolicyApplicationService, SerialNumberService, SkuAggregateApplicationService, SkuItemDefaultRelationService};
 use Database\Seeders\Support\RunsSafeSeed;
+use Illuminate\Database\Eloquent\{Collection, Model};
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 use RuntimeException;
 
-/** 在成品激活后显式运行。一个源表的两个容量共用来源行，不共用 BOM 位置或规则。 */
+/** 在成品激活后运行。一个源表的两个容量共用来源行，不共用 BOM 位置或规则。 */
 final class ErpStandardProductBomSeeder extends Seeder
 {
     use RunsSafeSeed;
@@ -29,7 +30,11 @@ final class ErpStandardProductBomSeeder extends Seeder
         $options = array_column($data['option_definitions'], null, 'option_code');
         $created = $skipped = 0;
         foreach ($data['sheets'] as $sheet) {
-            $product = Product::where('product_name', $sheet['product_name'])->lockForUpdate()->sole();
+            $product = $this->requireOne(
+                Product::where('product_name', $sheet['product_name'])->lockForUpdate()->get(),
+                "缺少标品所属商品「{$sheet['product_name']}」，请先执行 php artisan db:seed 或依次运行 ErpHistoricalSalesSkuSeeder 与 ErpFinishedGoodsSkuActivationSeeder。",
+                "存在多个同名商品「{$sheet['product_name']}」，请先清理重名商品档案后再执行标品 BOM 导入。",
+            );
             foreach ($sheet['outputs'] as $target) {
                 $output = $this->output($product, $sheet, $target, $actor);
                 // 锁产出物料后再查整份版本。人工停用、草稿、回收站和已修改的规则都必须保持原样。
@@ -61,6 +66,23 @@ final class ErpStandardProductBomSeeder extends Seeder
             }
         }
         $this->command?->info("标品 BOM 新建 {$created} 份，保留 {$skipped} 份原版本。");
+    }
+
+    /**
+     * @template T of Model
+     * @param Collection<int, T> $matches
+     * @return T
+     */
+    private function requireOne(Collection $matches, string $missing, string $multiple): Model
+    {
+        if ($matches->isEmpty()) {
+            throw new RuntimeException($missing);
+        }
+        if ($matches->count() > 1) {
+            throw new RuntimeException($multiple);
+        }
+
+        return $matches->first();
     }
 
     private function manifest(): array
@@ -134,14 +156,29 @@ final class ErpStandardProductBomSeeder extends Seeder
     private function supplement(string $key, array $row): Item
     {
         $marker = '[standard-boms-202612:material:'.str_replace('_', '-', $key).']';
-        $category = ItemCategory::where('category_code', $row['category_code'])->where('category_type', 'item')
-            ->where('management_scope', 'factory')->where('status', 'enabled')->lockForUpdate()->sole();
-        $unit = Unit::where('unit_code', 'EA')->where('status', 'enabled')->lockForUpdate()->sole();
-        $warehouse = Warehouse::where('warehouse_code', 'WH00001')->where('status', 'enabled')->lockForUpdate()->sole();
+        $category = $this->requireOne(
+            ItemCategory::where('category_code', $row['category_code'])->where('category_type', 'item')
+                ->where('management_scope', 'factory')->where('status', 'enabled')->lockForUpdate()->get(),
+            "未找到已启用的补充原料分类「{$row['category_code']}」，请先运行 ErpWarehouseWorkbookMaterialSeeder 并核对分类状态。",
+            "补充原料分类「{$row['category_code']}」存在多条启用记录，请先核对分类档案。",
+        );
+        $unit = $this->requireOne(
+            Unit::where('unit_code', 'EA')->where('status', 'enabled')->lockForUpdate()->get(),
+            '未找到已启用的单位「EA」，请先运行 ErpStandardUnitSeeder 并核对单位状态。',
+            '单位编码「EA」存在多条启用记录，请先核对单位档案。',
+        );
+        $warehouse = $this->requireOne(
+            Warehouse::where('warehouse_code', 'WH00001')->where('status', 'enabled')->lockForUpdate()->get(),
+            '未找到已启用的原材料仓库「WH00001」，请先运行 ErpApprovedWarehouseSeeder 并核对仓库状态。',
+            '原材料仓库「WH00001」存在多条启用记录，请先核对仓库档案。',
+        );
         // 成品激活可能先占用 669 起的编号。按来源标记或唯一名称核实身份，仅缺档才正式取号。
         $matches = Item::where('item_name', $row['item_name'])->orWhere('remark', 'like', '%'.$marker.'%')->lockForUpdate()->get();
         if ($matches->isNotEmpty()) {
-            $item = $matches->sole();
+            if ($matches->count() > 1) {
+                throw new RuntimeException("补充原料「{$row['item_name']}」匹配到多个物料档案，请先核对名称和来源标记。");
+            }
+            $item = $matches->first();
             if ($item->item_name !== $row['item_name'] || (string) $item->spec !== (string) $row['spec']
                 || $item->category_id !== $category->id || $item->unit_id !== $unit->id
                 || $item->status !== 'enabled' || $item->item_type !== 'raw_material' || ! $item->isPurchaseFulfilledItem()
@@ -174,7 +211,11 @@ final class ErpStandardProductBomSeeder extends Seeder
 
     private function checkPolicy(Item $item, bool $assembled): void
     {
-        $active = $item->materialPolicies()->where('status', 'active')->lockForUpdate()->sole();
+        $active = $this->requireOne(
+            $item->materialPolicies()->where('status', 'active')->lockForUpdate()->get(),
+            "物料「{$item->item_code}」缺少生效策略，请先核对并启用物料策略。",
+            "物料「{$item->item_code}」存在多条生效策略，请先核对并保留唯一生效策略。",
+        );
         $policy = ErpFinishedGoodsSkuActivationSeeder::inventoryPolicy($assembled);
         foreach (['is_stock_managed', 'inventory_management_mode', 'future_route', 'serial_tracking_mode', 'production_execution_mode'] as $field) {
             if ($active->$field !== $policy[$field]) throw new RuntimeException('物料生效策略与标品不符：'.$item->item_code.' '.$field);
@@ -186,9 +227,17 @@ final class ErpStandardProductBomSeeder extends Seeder
         $spec = $target['specification'];
         $family = $sheet['product_name'];
         $name = ErpHistoricalSalesSkuSeeder::skuName(['matched_item_code' => null, 'product_name' => $family, 'specification' => $spec]);
-        $category = ItemCategory::where('category_type', 'item')->where('management_scope', 'factory')
-            ->where('category_name', $family)->where('status', 'enabled')->lockForUpdate()->sole();
-        $unit = Unit::where('unit_name', '台')->where('status', 'enabled')->lockForUpdate()->sole();
+        $category = $this->requireOne(
+            ItemCategory::where('category_type', 'item')->where('management_scope', 'factory')
+                ->where('category_name', $family)->where('status', 'enabled')->lockForUpdate()->get(),
+            "未找到已启用的成品物料分类「{$family}」，请先运行 ErpFinishedGoodsSkuActivationSeeder 并核对分类状态。",
+            "存在多个已启用的同名成品物料分类「{$family}」，请先核对分类档案。",
+        );
+        $unit = $this->requireOne(
+            Unit::where('unit_name', '台')->where('status', 'enabled')->lockForUpdate()->get(),
+            '未找到已启用的单位「台」，请先运行 ErpFinishedGoodsSkuActivationSeeder 并核对单位状态。',
+            '存在多个已启用的同名单位「台」，请先核对单位档案。',
+        );
         $extra = ! empty($target['create_finished_goods']);
         $marker = '[standard-boms-202612:'.$target['tank_capacity'].']';
         $skus = Sku::where(fn ($q) => $q->where('product_id', $product->id)->where('spec_text', $spec)->where('is_custom_sku', false))
@@ -203,7 +252,11 @@ final class ErpStandardProductBomSeeder extends Seeder
         if (! $extra && (! $sku || ! $item)) throw new RuntimeException('请先执行成品激活 Seeder：'.$name);
         if (! $item) {
             if ($sku && $sku->itemRelations()->lockForUpdate()->first()) throw new RuntimeException('已有物料关系，请核对：'.$name);
-            $warehouse = Warehouse::where('warehouse_code', 'WH00002')->where('status', 'enabled')->lockForUpdate()->sole();
+            $warehouse = $this->requireOne(
+                Warehouse::where('warehouse_code', 'WH00002')->where('status', 'enabled')->lockForUpdate()->get(),
+                '未找到已启用的成品仓库「WH00002」，请先运行 ErpApprovedWarehouseSeeder 并核对仓库状态。',
+                '成品仓库「WH00002」存在多条启用记录，请先核对仓库档案。',
+            );
             // 同一表拆成两个容量，用表序号 9 和三位升数构成 9450/9550，避开历史销售表的三位行号。
             $source = $sheet['sheet_index'] * 1000 + (int) $target['tank_capacity'];
             $item = $this->createItem([
@@ -231,7 +284,11 @@ final class ErpStandardProductBomSeeder extends Seeder
             // 只补从未绑定过的关系，不能恢复人工解绑、替换现有默认或修改销售属性。
             app(SkuItemDefaultRelationService::class)->setPrimary($sku->id, $item->id, '首次设置', '销售规格对应一个库存单位', null, '系统');
         }
-        $binding = $sku->itemRelations()->where('status', 'active')->where('is_primary', true)->lockForUpdate()->sole();
+        $binding = $this->requireOne(
+            $sku->itemRelations()->where('status', 'active')->where('is_primary', true)->lockForUpdate()->get(),
+            "SKU「{$name}」缺少生效的默认物料绑定，请先核对成品激活结果和默认物料关系。",
+            "SKU「{$name}」存在多条生效的默认物料绑定，请先核对并保留唯一的默认物料关系。",
+        );
         if ($sku->product_id !== $product->id || $sku->spec_text !== $spec || $sku->line_type !== 'physical' || $sku->is_custom_sku
             || $sku->status !== 'enabled' || ! $sku->is_need_bom || ! $sku->is_need_production || $binding->item_id !== $item->id
             || $binding->unit_id !== $unit->id || bccomp((string) $binding->qty, '1', 8) !== 0) {

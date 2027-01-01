@@ -11,6 +11,7 @@ use App\Models\Erp\Unit;
 use App\Services\Erp\Manufacturing\WorkOrderPlanBuilder;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -45,8 +46,12 @@ final class SalesProductionBomService
                     'revision' => $resolved['revision'], 'production_base_qty' => $baseQty, 'items' => [], 'removed_items' => [],
                 ];
             }
-            if ($detail !== null) $detail['available_operations'] = $operations;
+            if ($detail !== null) {
+                $detail['available_operations'] = $operations;
+                $detail['block_reason'] = $resolved['block_reason'];
+            }
             return ['detail' => $detail, 'block_reason' => $resolved['block_reason'],
+                'routing_summary' => $this->routingSummary($resolved['plan']),
                 'has_bom' => $resolved['snapshot'] !== null];
         } catch (ValidationException|WorkOrderDomainException $error) {
             return ['detail' => null, 'block_reason' => $error->getMessage(), 'has_bom' => false];
@@ -95,8 +100,10 @@ final class SalesProductionBomService
 
         // 同一物料可能在多个位置使用。按位置分开完整快照，只有保留项参与用料、齐套和子工单计算。
         [$removed, $kept] = collect($snapshot['items'])->partition(fn (array $row) => isset($removedKeys[$row['sales_position_key']]));
+        // 标准位置可因选配或下料重复出现，只限制“新增”。以本次移除和替换后的实际物料为准。
+        $occupied = $kept->map(fn ($row) => $selected[$row['sales_position_key']] ?? (int) $row['component_item_id'])->flip()->all();
         $addedItems = $additions ? $this->addedItems($additions, (int) $line->item_id,
-            $this->productionOperations($resolved['plan']), count($snapshot['items'])) : [];
+            $this->productionOperations($resolved['plan']), count($snapshot['items']), $occupied) : [];
         $snapshot['items'] = [...$kept->values()->all(), ...$addedItems];
         if (! $snapshot['items']) $this->invalid('本单 BOM 至少保留 1 项物料，不能全部移除。', 'bom_removals');
         $snapshot['sales_confirmation'] = array_merge($snapshot['sales_confirmation'], [
@@ -114,17 +121,24 @@ final class SalesProductionBomService
         ]);
         if ($selected) $this->applyReplacements($snapshot['items'], $selected, (int) $line->item_id);
 
-        return ['snapshot' => $snapshot, 'plan' => $this->plans->applyConfirmedMaterials($resolved['plan'], $snapshot, $baseQty), 'block_reason' => null];
+        $plan = $this->plans->applyConfirmedMaterials($resolved['plan'], $snapshot, $baseQty);
+        $assignments = $this->assignments($plan);
+        foreach ($snapshot['items'] as $index => &$position) {
+            $position['sales_operation_name'] = $assignments[$index]['name'] ?? null;
+            $position['operation_assignment_source'] = $assignments[$index]['source'] ?? null;
+        }
+        unset($position);
+        $plan['bom'] = $snapshot;
+        return ['snapshot' => $snapshot, 'plan' => $plan, 'block_reason' => implode('；', $plan['block_reasons']) ?: null];
     }
 
-    private function addedItems(array $additions, int $outputItemId, array $operations, int $start): array
+    private function addedItems(array $additions, int $outputItemId, array $operations, int $start, array $occupied): array
     {
         if (! $operations) $this->invalid('请先为产出物料配置有效的车间生产工序。', 'bom_additions');
         if (count($additions) > 100) $this->invalid('每行最多新增 100 项物料。', 'bom_additions');
         $items = $this->additionQuery($outputItemId)
             ->with(['unit' => fn ($q) => $q->lockForUpdate(), 'unit.standardUnit' => fn ($q) => $q->lockForUpdate()])
             ->whereKey(array_column($additions, 'component_item_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-        $seen = [];
         $rows = [];
         foreach (array_values($additions) as $index => $addition) {
             $field = "bom_additions.{$index}";
@@ -148,9 +162,8 @@ final class SalesProductionBomService
             $opId = isset($addition['operation_id']) ? (int) $addition['operation_id'] : null;
             $op = $opId === null ? null : collect($operations)->firstWhere('operation_id', $opId);
             if ($opId !== null && ! $op) $this->invalid('用料工序不在当前路线的车间工序中。', "$field.operation_id");
-            $key = $id.':'.($opId ?? 0);
-            if (isset($seen[$key])) $this->invalid('同一物料在相同工序下重复添加，请合并用量。', $field);
-            $seen[$key] = true;
+            if (isset($occupied[$id])) $this->invalid("物料「{$item->item_name}」已在本单 BOM 中，请勿重复添加。", $field);
+            $occupied[$id] = true;
 
             // 新位置没有标准明细 ID，工单和临时 BOM 靠同一条路径回绑；默认工序留空供路线分配。
             $uid = (string) Str::uuid();
@@ -162,7 +175,7 @@ final class SalesProductionBomService
                 'qty' => $qty, 'unit_id' => $unit->id, 'sales_unit_id' => $unit->id, 'loss_rate' => 0, 'fixed_qty' => 0,
                 'cutting_quantity_snapshot' => $cut, 'operation_id' => $opId,
                 'target_routing_operation_id' => $op['routing_operation_id'] ?? null,
-                'sales_operation_name' => $op['operation_name'] ?? $operations[0]['operation_name'],
+                'sales_operation_name' => $op['operation_name'] ?? null,
             ];
         }
         return $rows;
@@ -224,20 +237,30 @@ final class SalesProductionBomService
                 ->orWhere('spec', 'like', "%{$keyword}%")->orWhere('model', 'like', "%{$keyword}%"));
         }
         $page = $query->orderBy('item_code')->orderBy('id')->paginate((int) ($input['per_page'] ?? 10), ['*'], 'page', (int) ($input['page'] ?? 1));
+        $candidates = $page->getCollection()->map(fn (Item $item) => ($adding
+            ? $this->additionComponent($item, $this->units->canonicalUnit($item->unit))
+            : $this->component($item)) + ['category_id' => $item->category_id])->all();
+        if ($adding && $candidates && $resolved['plan']) {
+            // 新增行默认单台用量为 1。只解析当前候选页，展示默认归属，正式确认仍按锁内路线重算。
+            $draft = ['items' => array_map(fn ($row) => ['component_item_id' => $row['id'], 'qty' => 1], $candidates)];
+            $assignments = $this->assignments($this->plans->applyConfirmedMaterials($resolved['plan'], $draft, 1));
+            foreach ($assignments as $index => $assignment) {
+                $candidates[$index]['default_operation_name'] = $assignment['name'];
+            }
+        }
         $categories = ItemCategory::query()->where('management_scope', 'factory')->where('status', 'enabled')
-            ->orderBy('sort_order')->orderBy('id')->get(['id', 'parent_id', 'category_name']);
+            ->orderBy('sort_order')->orderBy('id')->get(ItemCategory::TREE_COLUMNS);
         $tree = $categories->groupBy(fn (ItemCategory $category) => $category->parent_id ?: 0);
         $treeNodes = function (int $parent) use (&$treeNodes, $tree): array {
             return $tree->get($parent, collect())->map(fn (ItemCategory $category) => [
                 'id' => (int) $category->id, 'name' => $category->category_name,
+                'is_default_packing_material_category' => $category->is_default_packing_material_category,
                 'parent_id' => $category->parent_id ? (int) $category->parent_id : null, 'children' => $treeNodes((int) $category->id),
             ])->values()->all();
         };
 
         return [
-            'data' => $page->getCollection()->map(fn (Item $item) => ($adding
-                ? $this->additionComponent($item, $this->units->canonicalUnit($item->unit))
-                : $this->component($item)) + ['category_id' => $item->category_id])->all(),
+            'data' => $candidates,
             'total' => $page->total(), 'current_page' => $page->currentPage(), 'per_page' => $page->perPage(),
             'categories' => $treeNodes(0),
         ];
@@ -276,9 +299,7 @@ final class SalesProductionBomService
 
         $snapshot = $this->plans->freezeBom($match['bom_snapshot'], (int) $line->item_id, $lock);
         $plan = $this->plans->build($line->item, $line->product_id, $line->sku_id, $configuration, $baseQty, bomSnapshot: $snapshot, lockRouting: $lock);
-        $operationNames = collect($plan['operations'])->pluck('operation_name', 'key');
-        // 规则新增用料没有标准明细 ID，按展开路径区分，避免多项新增物料串用彼此的工序。
-        $materialOperations = collect($plan['materials'])->groupBy(fn ($row) => $row['position_path'] ?? $row['bom_item_id']);
+        $assignments = $this->assignments($plan);
         $items = Item::query()->with('unit.standardUnit')->whereKey(array_values(array_unique(array_column($snapshot['items'], 'component_item_id'))))
             ->when($lock, fn ($q) => $q->with(['unit' => fn ($unit) => $unit->lockForUpdate(), 'unit.standardUnit' => fn ($unit) => $unit->lockForUpdate()]))
             ->orderBy('id')->when($lock, fn ($q) => $q->lockForUpdate())->get()->keyBy('id');
@@ -287,7 +308,7 @@ final class SalesProductionBomService
 
         $routingIdentity = $this->routingIdentity($plan);
         $removalBlock = $snapshot['phantom_expansion_complete'] ? null : 'BOM 还有虚拟件未完整展开，请先补齐生产资料。';
-        foreach ($snapshot['items'] as &$position) {
+        foreach ($snapshot['items'] as $index => &$position) {
             $item = $items->get((int) $position['component_item_id']);
             $unit = $this->units->canonicalUnit($item?->unit);
             $bomUnit = $this->units->canonicalUnit($bomUnits->get($position['unit_id'] ?? 0)) ?? $unit;
@@ -299,8 +320,7 @@ final class SalesProductionBomService
                 'item_name' => $position['component_item_name'], 'spec' => null, 'unit_name' => $bomUnit?->unit_name,
             ];
             $position['sales_unit_id'] = $unit?->id;
-            $position['sales_operation_name'] = $materialOperations->get($position['position_path'] ?? $position['position_uid'] ?? $position['id'], collect())
-                ->map(fn (array $row) => $operationNames->get($row['operation_key']))->filter()->unique()->implode('、') ?: null;
+            $position['sales_operation_name'] = $assignments[$index]['name'] ?? null;
             $position['replacement_block_reason'] = match (true) {
                 $removalBlock !== null => $removalBlock,
                 ! $item || ! $unit || $bomUnit?->id !== $unit->id => '原物料的库存基本单位和 BOM 用量单位不一致。',
@@ -311,22 +331,67 @@ final class SalesProductionBomService
         }
         unset($position);
 
-        $snapshot['sales_confirmation'] = ['revision' => hash('sha256', json_encode([$snapshot, $routingIdentity], JSON_THROW_ON_ERROR)), 'has_replacements' => false];
+        $revision = hash('sha256', json_encode([$this->revisionSource($snapshot), $routingIdentity], JSON_THROW_ON_ERROR));
+        $snapshot['sales_confirmation'] = ['revision' => $revision, 'has_replacements' => false];
         // 移除资格和展开行序均由已有快照决定，追加展示字段不应使旧版替换草稿失效。
         foreach ($snapshot['items'] as $index => &$position) {
             $position['removal_block_reason'] = $removalBlock;
             $position['sales_position_index'] = $index;
+            $position['operation_assignment_source'] = $assignments[$index]['source'] ?? null;
         }
         unset($position);
         $plan['bom'] = $snapshot;
-        return ['snapshot' => $snapshot, 'plan' => $plan, 'block_reason' => implode('；', $snapshot['phantom_expansion_block_reasons'] ?? []) ?: null];
+        return ['snapshot' => $snapshot, 'plan' => $plan, 'block_reason' => implode('；', $plan['block_reasons']) ?: null];
+    }
+
+    /** 每次调整后按本次展开行号回填，规则新增行可能没有明细 ID，比例分配也可能一行对应多道工序。 */
+    private function assignments(array $plan): Collection
+    {
+        $names = collect($plan['operations'])->pluck('operation_name', 'key');
+        return collect($plan['materials'])->groupBy('source_line_index')->map(fn ($rows) => [
+            'name' => $rows->map(fn ($row) => $names->get($row['operation_key']))->filter()->unique()->implode('、') ?: null,
+            'source' => $rows->first()['operation_assignment_source'] ?? null,
+        ]);
+    }
+
+    /** 旧版销售调整草稿按 JSON 字段顺序校验版本。缺省计划不改变旧指纹，实际生效的动作仍须参与核对。 */
+    private function revisionSource(array $snapshot): array
+    {
+        if (empty($snapshot['routing_plan']['operation_diffs'])) unset($snapshot['routing_plan']);
+        foreach ($snapshot['items'] as &$line) {
+            if (isset($line['child_bom_snapshot'])) $line['child_bom_snapshot'] = $this->revisionSource($line['child_bom_snapshot']);
+        }
+        unset($line);
+        return $snapshot;
+    }
+
+    /** 订单确认摘要必须取本次实际路线，不能再单独匹配未经裁剪的默认路线。 */
+    private function routingSummary(?array $plan): ?array
+    {
+        $routing = $plan['routing'] ?? null;
+        if (! $routing) return null;
+        $ops = collect($plan['operations']);
+        $shipment = $ops->where('execution_context', 'shipment');
+        return [
+            'routing_id' => $routing['routing_id'], 'routing_name' => $routing['routing_name'], 'version' => $routing['version'],
+            'production_operations' => $ops->where('execution_context', 'production')->pluck('operation_name')->values()->all(),
+            'shipment_operations' => $shipment->pluck('operation_name')->values()->all(),
+            'packaging_schemes' => $shipment->pluck('packaging_scheme_name')->filter()->unique()->values()->all(),
+        ];
     }
 
     private function routingIdentity(array $plan): array
     {
-        return collect($plan['operations'])->map(fn (array $op) => array_intersect_key($op, array_flip([
-            'routing_operation_id', 'operation_id', 'sequence', 'execution_context', 'operation_name', 'material_supply_rules',
-        ])))->all();
+        return collect([...$plan['operations'], ...($plan['routing']['skipped_operations'] ?? [])])->map(function (array $op) {
+            $identity = array_intersect_key($op, array_flip([
+                'routing_operation_id', 'operation_id', 'sequence', 'execution_context', 'operation_name', 'material_supply_rules',
+            ]));
+            $settings = $op['parameters'] ?? [];
+            if (($settings['default_enabled'] ?? true) === false) $identity['default_enabled'] = false;
+            if (! empty($settings['is_default_material_operation'])) $identity['is_default_material_operation'] = true;
+            if (! empty($settings['category_supply_rules'])) $identity['category_supply_rules'] = $settings['category_supply_rules'];
+            return $identity;
+        })->all();
     }
 
     private function productionOperations(?array $plan): array
@@ -352,6 +417,7 @@ final class SalesProductionBomService
             'loss_rate' => (float) ($position['loss_rate'] ?? 0), 'fixed_qty' => (float) ($position['fixed_qty'] ?? 0),
             'total_required_qty' => $baseQty > 0 ? WorkOrderPlanBuilder::requiredQuantity($position, $baseQty) : 0,
             'operation_name' => $position['sales_operation_name'],
+            'operation_assignment_source' => $position['operation_assignment_source'] ?? null,
             'rule_source' => $position['rule_source'] ?? null,
             'can_replace' => ! $historical && $position['replacement_block_reason'] === null,
             'replacement_block_reason' => $position['replacement_block_reason'] ?? null,

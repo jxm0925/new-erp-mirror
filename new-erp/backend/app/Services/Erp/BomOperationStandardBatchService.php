@@ -10,6 +10,7 @@ use App\Models\Erp\ProductionPerformanceTemplate;
 use App\Models\Erp\ProductionRouting;
 use App\Models\Erp\ProductionRoutingOperation;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * BOM 工时提成的批量设置与导入导出：
@@ -19,9 +20,9 @@ use Illuminate\Support\Facades\DB;
 final class BomOperationStandardBatchService
 {
     /** @return array{data: array, summary: array} */
-    public function preview(array $input): array
+    public function preview(array $input, bool $canEditPiecePrice = true): array
     {
-        return $this->stripWrites($this->compute($this->source($input), $input));
+        return $this->stripWrites($this->compute($this->source($input), $input, $canEditPiecePrice));
     }
 
     /** @return array{data: array, summary: array} */
@@ -30,7 +31,7 @@ final class BomOperationStandardBatchService
         return DB::transaction(function () use ($input, $operator) {
             $boms = Bom::query()->whereIn('id', $input['bom_ids'])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $source = $this->source($input);
-            $result = $this->compute($source, $input, $boms);
+            $result = $this->compute($source, $input, app(ProductionFinancialProjectionService::class)->canViewPiecePrices($operator), $boms);
             $written = 0;
             foreach ($result['data'] as $row) {
                 if ($row['skipped_reason'] || ! $row['writes']) continue;
@@ -54,7 +55,7 @@ final class BomOperationStandardBatchService
         $boms = Bom::query()->whereIn('id', $bomIds)->orderBy('id')->get()->keyBy('id');
         $routingIds = $boms->pluck('routing_id')->filter()->all();
         $routings = ProductionRouting::query()->whereIn('id', $routingIds ?: [0])->get()->keyBy('id');
-        $nodes = ProductionRoutingOperation::query()->with('operation')->whereIn('routing_id', $routingIds ?: [0])->orderBy('sequence')->get()->groupBy('routing_id');
+        $nodes = ProductionRoutingOperation::query()->with(['operation', 'stage:id,name,code'])->whereIn('routing_id', $routingIds ?: [0])->orderBy('sequence')->get()->groupBy('routing_id');
         $saved = BomOperationStandard::query()->whereIn('bom_id', $bomIds)->get()->groupBy('bom_id');
         $rows = [];
         $skipped = [];
@@ -72,13 +73,15 @@ final class BomOperationStandardBatchService
                     'routing_no' => $routing?->routing_no, 'routing_version' => $routing?->version,
                     'routing_operation_id' => (int) $node->id, 'sequence' => (int) $node->sequence,
                     'operation_name' => $node->operation?->operation_name,
-                    'execution_context' => $node->execution_context ?: 'production',
+                    ...OperationStageDisplay::describe($node),
                     'setup_minutes' => $s && $s->setup_minutes !== null ? (float) $s->setup_minutes : null,
                     'unit_minutes' => $s && $s->unit_minutes !== null ? (float) $s->unit_minutes : null,
                 ];
                 if ($canView) $row += [
                     'performance_mode' => $s?->performance_mode ?: 'inherit',
                     'performance_rate' => $s && $s->performance_rate !== null ? (float) $s->performance_rate : null,
+                    'pricing_mode' => $s?->performance_mode === 'override' ? ($s->pricing_mode ?? 'sales_ratio') : null,
+                    'fixed_unit_price' => $s?->fixed_unit_price,
                 ];
                 $rows[] = $row;
             }
@@ -87,9 +90,9 @@ final class BomOperationStandardBatchService
     }
 
     /** @return array{data: array, summary: array} */
-    public function importPreview(array $rows, bool $canEditRate): array
+    public function importPreview(array $rows, bool $canEditRate, bool $canEditPiecePrice = true): array
     {
-        return $this->stripWrites($this->checkImport($rows, $canEditRate));
+        return $this->stripWrites($this->checkImport($rows, $canEditRate, $canEditPiecePrice));
     }
 
     /** @return array{ok: bool, data: array, summary: array} */
@@ -99,7 +102,7 @@ final class BomOperationStandardBatchService
             $bomNos = collect($rows)->pluck('bom_no')->map(fn ($v) => trim((string) $v))->filter()->unique()->values()->all();
             $bomIds = Bom::query()->whereIn('bom_no', $bomNos)->pluck('id')->all();
             $boms = Bom::query()->whereIn('id', $bomIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-            $result = $this->checkImport($rows, $canEditRate);
+            $result = $this->checkImport($rows, $canEditRate, app(ProductionFinancialProjectionService::class)->canViewPiecePrices($operator));
             if ($result['summary']['errors'] > 0) return ['ok' => false] + $this->stripWrites($result);
             $writtenBoms = [];
             foreach ($result['data'] as $row) {
@@ -125,7 +128,7 @@ final class BomOperationStandardBatchService
             $template = ProductionPerformanceTemplate::query()->with('lines')->findOrFail((int) $input['template_id']);
             if ($template->status !== 'enabled') throw new WorkOrderDomainException('template_disabled', '来源提成模板已停用，不能作为来源。', 422);
             return ['type' => 'template', 'label' => '提成模板「'.$template->template_name.'」',
-                'rates' => $template->lines->mapWithKeys(fn ($l) => [(int) $l->operation_id => (float) $l->performance_rate])->all()];
+                'rates' => $template->lines->mapWithKeys(fn ($l) => [(int) $l->operation_id => $this->pricing($l, true)])->all()];
         }
         $bom = Bom::query()->findOrFail((int) $input['source_bom_id']);
         if (! $bom->routing_id) throw new WorkOrderDomainException('source_no_routing', '来源 BOM 未选工艺路线。', 422);
@@ -133,12 +136,27 @@ final class BomOperationStandardBatchService
             'standards' => BomOperationStandard::query()->where('bom_id', $bom->id)->get()->mapWithKeys(fn ($s) => [(int) $s->routing_operation_id => [
                 'setup_minutes' => $s->setup_minutes !== null ? (float) $s->setup_minutes : null,
                 'unit_minutes' => $s->unit_minutes !== null ? (float) $s->unit_minutes : null,
-                'performance_mode' => $s->performance_mode ?: 'inherit',
-                'performance_rate' => $s->performance_rate !== null ? (float) $s->performance_rate : null]])->all()];
+            ] + $this->pricing($s)])->all()];
+    }
+
+    private function pricing(?object $row, bool $template = false): array
+    {
+        $mode = $template ? 'override' : ($row?->performance_mode ?: 'inherit');
+        // 模板的 0% 是明确不计，复制到 BOM 后仍须阻断上级模板，不生成不合法的零比例 override。
+        if ($template && $row->performance_rate !== null && bccomp((string) $row->performance_rate, '0', 6) === 0) $mode = 'zero';
+        return ['performance_mode' => $mode, 'pricing_mode' => $mode === 'override' ? ($row->pricing_mode ?? 'sales_ratio') : null,
+            'performance_rate' => $mode === 'override' ? $row->performance_rate : null,
+            'fixed_unit_price' => $mode === 'override' ? $row->fixed_unit_price : null];
+    }
+
+    private function priceChange(array $row): array
+    {
+        return ['mode' => $row['performance_mode'], 'rate' => $row['performance_rate'] === null ? null : (float) $row['performance_rate'],
+            'pricing_mode' => $row['pricing_mode'], 'fixed_unit_price' => $row['fixed_unit_price']];
     }
 
     /** 计算每个目标 BOM 每道节点的改动；writes 按 routing_operation_id 保存整行新值供 apply 写入。 */
-    private function compute(array $source, array $input, $boms = null): array
+    private function compute(array $source, array $input, bool $canEditPiecePrice, $boms = null): array
     {
         $withMinutes = $source['type'] === 'bom' && in_array('minutes', $input['scope'], true);
         $withRates = in_array('rates', $input['scope'], true);
@@ -174,14 +192,12 @@ final class BomOperationStandardBatchService
                 $cur = [
                     'setup_minutes' => $old && $old->setup_minutes !== null ? (float) $old->setup_minutes : null,
                     'unit_minutes' => $old && $old->unit_minutes !== null ? (float) $old->unit_minutes : null,
-                    'performance_mode' => $old?->performance_mode ?: 'inherit',
-                    'performance_rate' => $old && $old->performance_rate !== null ? (float) $old->performance_rate : null,
-                ];
+                ] + $this->pricing($old);
                 $new = $cur;
                 $src = null;
                 if ($source['type'] === 'bom') {
                     $src = $source['standards'][(int) $node->id]
-                        ?? ['setup_minutes' => null, 'unit_minutes' => null, 'performance_mode' => 'inherit', 'performance_rate' => null];
+                        ?? ['setup_minutes' => null, 'unit_minutes' => null] + $this->pricing(null);
                 }
                 if ($withMinutes && $src) {
                     foreach (['setup_minutes', 'unit_minutes'] as $field) {
@@ -193,17 +209,16 @@ final class BomOperationStandardBatchService
                             'field' => $field, 'from' => $cur[$field], 'to' => $to];
                     }
                 }
-                if ($withRates) {
-                    [$toMode, $toRate] = $source['type'] === 'template'
-                        ? (isset($source['rates'][(int) $node->operation_id]) ? ['override', $source['rates'][(int) $node->operation_id]] : [null, null])
-                        : [$src['performance_mode'], $src['performance_rate']];
-                    if ($toMode !== null && ($overwrite || $cur['performance_mode'] === 'inherit')
-                        && ($cur['performance_mode'] !== $toMode || $cur['performance_rate'] !== $toRate)) {
+                if ($withRates && ($overwrite || $cur['performance_mode'] === 'inherit')) {
+                    $to = $source['type'] === 'template' ? ($source['rates'][(int) $node->operation_id] ?? null)
+                        : array_intersect_key($src, $this->pricing(null));
+                    if ($to && $this->priceChange($to) !== $this->priceChange($cur)) {
+                        if (! $canEditPiecePrice && ($to['pricing_mode'] === 'fixed_piece_rate' || $cur['pricing_mode'] === 'fixed_piece_rate')) {
+                            throw new WorkOrderDomainException('permission_denied', '没有金额权限，不能批量修改固定计件单价。', 403);
+                        }
                         $changes[] = ['routing_operation_id' => (int) $node->id, 'operation_name' => $node->operation?->operation_name,
-                            'field' => 'performance', 'from' => ['mode' => $cur['performance_mode'], 'rate' => $cur['performance_rate']],
-                            'to' => ['mode' => $toMode, 'rate' => $toMode === 'override' ? $toRate : null]];
-                        $new['performance_mode'] = $toMode;
-                        $new['performance_rate'] = $toMode === 'override' ? $toRate : null;
+                            'field' => 'performance', 'from' => $this->priceChange($cur), 'to' => $this->priceChange($to)];
+                        $new = array_replace($new, $to);
                     }
                 }
                 if ($new !== $cur) { $writes[(int) $node->id] = $new; $touched[(int) $node->id] = true; }
@@ -214,7 +229,7 @@ final class BomOperationStandardBatchService
         return ['data' => $rows, 'summary' => ['boms_changed' => $bomsChanged, 'nodes_changed' => $nodesChanged, 'skipped' => $skipped]];
     }
 
-    private function checkImport(array $rows, bool $canEditRate): array
+    private function checkImport(array $rows, bool $canEditRate, bool $canEditPiecePrice): array
     {
         $boms = Bom::query()->whereIn('bom_no', collect($rows)->pluck('bom_no')->map(fn ($v) => trim((string) $v))->filter()->all())->get()->keyBy('bom_no');
         $saved = BomOperationStandard::query()->whereIn('bom_id', $boms->pluck('id')->all())->get()->groupBy('bom_id');
@@ -246,9 +261,7 @@ final class BomOperationStandardBatchService
             }
             if ($err === null) {
                 $mode = $row['performance_mode'] ?? null;
-                $rate = $row['performance_rate'] ?? null;
                 if ($mode !== null && $mode !== '' && ! in_array($mode, BomOperationStandard::MODES, true)) $err = '提成方式不正确';
-                elseif ($mode === 'override' && (! is_numeric($rate) || (float) $rate <= 0 || (float) $rate > 1)) $err = '指定比例必须大于 0% 且不超过 100%';
             }
             if ($err !== null) { $errors++; $out[] = array_replace($base, ['message' => $err]); continue; }
             $base['bom_id'] = (int) $bom->id;
@@ -258,9 +271,7 @@ final class BomOperationStandardBatchService
             $cur = [
                 'setup_minutes' => $old && $old->setup_minutes !== null ? (float) $old->setup_minutes : null,
                 'unit_minutes' => $old && $old->unit_minutes !== null ? (float) $old->unit_minutes : null,
-                'performance_mode' => $old?->performance_mode ?: 'inherit',
-                'performance_rate' => $old && $old->performance_rate !== null ? (float) $old->performance_rate : null,
-            ];
+            ] + $this->pricing($old);
             $new = $cur;
             $changes = [];
             foreach (['setup_minutes', 'unit_minutes'] as $key) {
@@ -270,15 +281,24 @@ final class BomOperationStandardBatchService
                 $new[$key] = $to;
                 $changes[] = ['field' => $key, 'from' => $cur[$key], 'to' => $to];
             }
-            $hasRateField = ($row['performance_mode'] ?? null) !== null && $row['performance_mode'] !== '' || ($row['performance_rate'] ?? null) !== null && $row['performance_rate'] !== '';
-            if ($hasRateField) {
-                $toMode = $mode !== null && $mode !== '' ? $mode : $cur['performance_mode'];
-                $toRate = $toMode === 'override' ? (float) $rate : null;
-                if ($cur['performance_mode'] !== $toMode || $cur['performance_rate'] !== $toRate) {
+            $specified = array_filter(array_intersect_key($row, $this->pricing(null)), fn ($v) => $v !== null && $v !== '');
+            if ($specified) {
+                $toMode = $specified['performance_mode'] ?? $cur['performance_mode'];
+                if (! $canEditPiecePrice) {
+                    $specified = app(ProductionFinancialProjectionService::class)->preservePiecePrice($specified, $cur);
+                }
+                try {
+                    $to = ['performance_mode' => $toMode] + ProductionPerformanceRateResolver::normalizePricing(
+                        ['performance_mode' => $toMode] + $specified, "rows.$i", '');
+                } catch (ValidationException $e) {
+                    $errors++;
+                    $out[] = array_replace($base, ['message' => $e->validator->errors()->first()]);
+                    continue;
+                }
+                if ($this->priceChange($cur) !== $this->priceChange($to)) {
                     if (! $canEditRate) { $errors++; $out[] = array_replace($base, ['status' => 'error', 'message' => '没有提成编辑权限']); continue; }
-                    $new['performance_mode'] = $toMode;
-                    $new['performance_rate'] = $toRate;
-                    $changes[] = ['field' => 'performance', 'from' => ['mode' => $cur['performance_mode'], 'rate' => $cur['performance_rate']], 'to' => ['mode' => $toMode, 'rate' => $toRate]];
+                    $new = array_replace($new, $to);
+                    $changes[] = ['field' => 'performance', 'from' => $this->priceChange($cur), 'to' => $this->priceChange($to)];
                 }
             }
             if ($changes) { $changed++; $out[] = array_replace($base, ['status' => 'changed', 'changes' => $changes, 'writes' => [$nodeId => $new]]); }
@@ -297,6 +317,7 @@ final class BomOperationStandardBatchService
                 ['bom_id' => $bom->id, 'routing_operation_id' => (int) $nodeId],
                 ['setup_minutes' => $row['setup_minutes'], 'unit_minutes' => $row['unit_minutes'],
                     'performance_mode' => $row['performance_mode'], 'performance_rate' => $row['performance_rate'],
+                    'pricing_mode' => $row['pricing_mode'], 'fixed_unit_price' => $row['fixed_unit_price'],
                     'updated_by_legacy_id' => $actorId] + ($old ? [] : ['created_by_legacy_id' => $actorId]));
         }
     }

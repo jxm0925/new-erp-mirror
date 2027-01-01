@@ -61,17 +61,21 @@
         </div>
       </div>
 
-      <div class="table-panel purchase-table">
-        <el-table :data="rows" size="mini" highlight-current-row @row-click="selectRow" :row-class-name="rowClass" border stripe>
-          <el-table-column label="单号 / 管理类型" min-width="168">
+      <div ref="listPanel" class="table-panel purchase-table">
+        <el-table :key="compactReceipt ? 'compact-receipts' : mode" :data="rows" size="mini" class="erp-scroll-columns" highlight-current-row @row-click="selectRow" :row-class-name="rowClass" border stripe>
+          <el-table-column :label="compactReceipt ? '到货单 / 采购订单' : '单号 / 管理类型'" min-width="168">
             <template slot-scope="{row}">
               <div>{{ detailNo(row) }}</div>
+              <div v-if="compactReceipt" class="text-muted">{{ displayValue(row, 'order.purchase_order_no') }}</div>
               <el-tag size="mini" :type="row.management_scope === 'office' ? 'info' : row.management_scope === 'factory' ? 'success' : 'warning'">{{ scopeLabel(row.management_scope) }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column v-for="col in columns" :key="`${col.prop}-${col.label}`" :label="col.label" :min-width="col.width" :align="col.align">
             <template slot-scope="{row}">
-              <el-tag v-if="col.tag" size="mini" :type="tagType(statusValue(row, col.prop), col.prop)">{{ labelOf(statusValue(row, col.prop), col.prop) }}</el-tag>
+              <template v-if="col.tag">
+                <div v-if="compactReceipt">{{ row.receipt_quantity_summary }}</div>
+                <el-tag size="mini" :type="tagType(statusValue(row, col.prop), col.prop)">{{ labelOf(statusValue(row, col.prop), col.prop) }}</el-tag>
+              </template>
               <div v-else-if="col.main" class="main-status-cell">
                 <el-tag size="mini" :type="mainStatus(row).type" :effect="mainStatus(row).type === 'danger' ? 'dark' : 'light'">{{ mainStatus(row).text }}</el-tag>
                 <small v-if="mainStatus(row).sub" :class="['main-status-sub', mainStatus(row).type === 'danger' ? 'is-danger' : '']">{{ mainStatus(row).sub }}</small>
@@ -89,7 +93,7 @@
             </template>
           </el-table-column>
           <!-- 操作列：详情 + 一个主操作，其余（编辑、取消、关闭、删除等）收进“更多”，危险操作标红。 -->
-          <el-table-column label="操作" :width="mode === 'receipts' ? 196 : 244" fixed="right" align="center">
+          <el-table-column label="操作" :width="mode === 'receipts' ? 196 : 244" :fixed="compactReceipt ? false : 'right'" align="center">
             <template slot-scope="{row}">
               <div class="row-op-group">
                 <el-button v-if="$can(`purchase.${mode.replace(/s$/, '')}.view`)" class="action-link-theme" type="text" size="mini" icon="el-icon-view" @click.stop="openDetail(row)">详情</el-button>
@@ -104,7 +108,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <el-pagination background :current-page="page" :page-size="perPage" :total="total" layout="total, prev, pager, next, sizes" @current-change="p => {page=p;load()}" @size-change="s => {perPage=s;load()}" />
+        <el-pagination background :current-page="page" :page-size="perPage" :total="total" layout="total, sizes, prev, pager, next" @current-change="p => {page=p;load()}" @size-change="s => {perPage=s;page=1;load()}" />
       </div>
       </template>
     </div>
@@ -254,23 +258,23 @@
               </template>
             </el-table-column>
             <el-table-column v-if="mode==='orders'" label="采购单价" min-width="84" align="left" show-overflow-tooltip>
-              <template slot-scope="{row}">¥{{ purchasePrice(row.purchase_unit_price ?? row.unit_price) }}/{{ row.purchase_unit_name_snapshot || lineUnit(row) }}</template>
+              <template slot-scope="{row}">{{ selected.currency || 'CNY' }} {{ purchasePrice(row.purchase_unit_price ?? row.unit_price) }}/{{ row.purchase_unit_name_snapshot || lineUnit(row) }}</template>
             </el-table-column>
             <el-table-column v-if="mode==='orders'" label="税率" width="54" align="center">
               <template slot-scope="{row}">{{ number(row.tax_rate) }}%</template>
             </el-table-column>
             <el-table-column v-if="mode==='orders'" :label="selected.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）'" min-width="120" align="right">
-              <template slot-scope="{row}"><strong class="highlight-qty">¥{{ money(row.amount) }}</strong></template>
+              <template slot-scope="{row}"><strong class="highlight-qty">{{ selected.currency || 'CNY' }} {{ money(row.amount) }}</strong></template>
             </el-table-column>
-            <el-table-column v-if="mode==='orders'" label="优惠分摊" min-width="90" align="right"><template slot-scope="{row}">¥{{ money(row.discount_allocated_amount) }}</template></el-table-column>
-            <el-table-column v-if="mode==='orders'" label="含税应付" min-width="100" align="right"><template slot-scope="{row}">¥{{ money(row.amount_incl_tax ?? row.amount) }}</template></el-table-column>
+            <el-table-column v-if="mode==='orders'" label="优惠分摊" min-width="90" align="right"><template slot-scope="{row}">{{ selected.currency || 'CNY' }} {{ money(row.discount_allocated_amount) }}</template></el-table-column>
+            <el-table-column v-if="mode==='orders'" label="含税应付" min-width="100" align="right"><template slot-scope="{row}">{{ selected.currency || 'CNY' }} {{ money(row.amount_incl_tax ?? row.amount) }}</template></el-table-column>
             <el-table-column v-if="mode==='orders'" label="已到 / 未到" min-width="74" align="center">
               <template slot-scope="{row}">{{ number(row.received_qty) }} / <span :class="{ 'red-money': Number(row.remaining_qty) > 0 }">{{ number(row.remaining_qty) }}</span></template>
             </el-table-column>
             <el-table-column v-if="mode==='orders'" label="预计到货" width="90" align="center">
               <template slot-scope="{row}">{{ row.expected_arrival_date || selected.expected_arrival_date || '--' }}</template>
             </el-table-column>
-            <el-table-column prop="remark" label="行备注" min-width="68" show-overflow-tooltip />
+            <el-table-column prop="remark" label="行备注" :min-width="mode === 'receipts' ? 155 : 68" :show-overflow-tooltip="mode !== 'receipts'" />
           </el-table>
 
           <!-- 到货模式下的明细扩展 -->
@@ -278,6 +282,9 @@
             <div v-for="line in detailLines(selected)" :key="line.id || line.item_id" class="receipt-line-summary">
               <b>{{ line.item ? line.item.item_code : '--' }} · {{ line.item ? line.item.item_name : '--' }}</b>
               <small>合格 {{ line.qualified_qty || 0 }} / 不合格 {{ line.unqualified_qty || 0 }} / 质量待处理 {{ quantityByUnit([line], 'pending_defect_base_qty', false) }} / 处理方式：{{ defectHandlingText(line) }}</small>
+              <small v-if="selected.settlement_mode === 'replacement_no_charge' && $can('inventory.amount.view') && line.receipt_cost != null">
+                库存成本单价 {{ selected.base_currency || 'CNY' }} {{ purchasePrice(line.unit_price) }} / {{ lineUnit(line) }}，库存成本金额 {{ selected.base_currency || 'CNY' }} {{ money(line.receipt_cost) }}
+              </small>
               <div v-if="(line.allocations || []).length" class="receipt-location-trace">
                 <span>{{ receiptAllocationSummary(line) }}</span>
                 <el-button type="text" size="mini" @click.stop="openReceiptAllocationTrace(line)">查看库位与编号</el-button>
@@ -290,15 +297,15 @@
         <section v-if="mode==='orders'" class="dialog-section">
           <div class="section-title-bar"><span class="bar-accent"></span><h4>金额与财务结算</h4><el-button v-if="$can('purchase.order.view') || $can('finance.view')" type="text" icon="el-icon-date" @click="openPaymentPlan(selected)">付款安排</el-button></div>
           <div class="spec-grid">
-            <div class="spec-item"><span class="spec-label">{{ selected.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）' }}</span><span class="spec-value">¥{{ money(orderLineAmount(selected)) }}</span></div>
-            <div class="spec-item"><span class="spec-label">整单优惠</span><span class="spec-value">¥{{ money(selected.discount_amount) }}</span></div>
-            <div class="spec-item"><span class="spec-label">未税金额</span><span class="spec-value">¥{{ money(orderUntaxedAmount(selected)) }}</span></div>
-            <div class="spec-item"><span class="spec-label">税额</span><span class="spec-value">¥{{ money(orderTaxAmount(selected)) }}</span></div>
-            <div class="spec-item"><span class="spec-label">运费</span><span class="spec-value">¥{{ money(selected.freight_amount) }}</span></div>
-            <div class="spec-item"><span class="spec-label">含税合计</span><strong class="spec-value grand-total">¥{{ money(orderGrandTotal(selected)) }}</strong></div>
-            <div class="spec-item"><span class="spec-label">已确认到货</span><span class="spec-value">¥{{ money(selected.finance_summary?.confirmed_receipt_amount) }}</span></div>
-            <div class="spec-item"><span class="spec-label">当前应付</span><strong class="spec-value green-money">¥{{ money(selected.finance_summary?.current_payable_amount) }}</strong></div>
-            <div class="spec-item"><span class="spec-label">质量冻结</span><span class="spec-value orange-money">¥{{ money(selected.finance_summary?.quality_frozen_amount) }}</span></div>
+            <div class="spec-item"><span class="spec-label">{{ selected.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）' }}</span><span class="spec-value">{{ selected.currency || 'CNY' }} {{ money(orderLineAmount(selected)) }}</span></div>
+            <div class="spec-item"><span class="spec-label">整单优惠</span><span class="spec-value">{{ selected.currency || 'CNY' }} {{ money(selected.discount_amount) }}</span></div>
+            <div class="spec-item"><span class="spec-label">未税金额</span><span class="spec-value">{{ selected.currency || 'CNY' }} {{ money(orderUntaxedAmount(selected)) }}</span></div>
+            <div class="spec-item"><span class="spec-label">税额</span><span class="spec-value">{{ selected.currency || 'CNY' }} {{ money(orderTaxAmount(selected)) }}</span></div>
+            <div class="spec-item"><span class="spec-label">运费</span><span class="spec-value">{{ selected.currency || 'CNY' }} {{ money(selected.freight_amount) }}</span></div>
+            <div class="spec-item"><span class="spec-label">含税合计</span><strong class="spec-value grand-total">{{ selected.currency || 'CNY' }} {{ money(orderGrandTotal(selected)) }}</strong></div>
+            <div class="spec-item"><span class="spec-label">已确认到货</span><span class="spec-value">{{ selected.currency || 'CNY' }} {{ money(selected.finance_summary?.confirmed_receipt_amount) }}</span></div>
+            <div class="spec-item"><span class="spec-label">当前应付</span><strong class="spec-value green-money">{{ selected.currency || 'CNY' }} {{ money(selected.finance_summary?.current_payable_amount) }}</strong></div>
+            <div class="spec-item"><span class="spec-label">质量冻结</span><span class="spec-value orange-money">{{ selected.currency || 'CNY' }} {{ money(selected.finance_summary?.quality_frozen_amount) }}</span></div>
             <div class="spec-item"><span class="spec-label">财务状态</span><span class="spec-value"><el-tag size="mini" :type="financeSummaryTag(selected.finance_summary?.financial_settlement_status)">{{ financeSummaryText(selected.finance_summary?.financial_settlement_status) }}</el-tag></span></div>
           </div>
         </section>
@@ -311,7 +318,7 @@
               <b v-if="$can('purchase.order.view')" @click="goOrderDetail(order)">{{ order.purchase_order_no }}</b>
               <strong v-else>{{ order.purchase_order_no }}</strong>
               <span>{{ order.supplier ? order.supplier.supplier_name : '-' }} / {{ (order.items || []).length }} 行</span>
-              <em>金额 ¥{{ money(order.total_amount) }}　订单 {{ labelOf(order.purchase_status) }}　到货 {{ labelOf(order.receipt_status) }}</em>
+              <em>金额 {{ order.currency || 'CNY' }} {{ money(order.total_amount) }}&emsp;订单 {{ labelOf(order.purchase_status) }}&emsp;到货 {{ labelOf(order.receipt_status) }}</em>
               <el-button v-if="$can('purchase.order.view')" size="mini" type="text" @click="goOrderDetail(order)">查看订单</el-button>
             </div>
           </div>
@@ -339,7 +346,7 @@
               <b v-if="receiptRoute(receipt)" @click="$router.push(receiptRoute(receipt))">{{ receipt.receipt_no }}</b>
               <strong v-else>{{ receipt.receipt_no }}</strong>
               <span>{{ receipt.receipt_date || '-' }} / 到货 {{ receiptQuantitySummary(receipt) }}</span>
-              <em>验收 {{ receipt.items && receipt.items.length > 1 ? `${receipt.items.length} 行` : `合格 ${receiptQty(receipt, 'qualified_qty')} / 不合格 ${receiptQty(receipt, 'unqualified_qty')}` }}　库存过账：{{ stockPostingText(receipt.stock_post_status) }}</em>
+              <em>验收 {{ receipt.items && receipt.items.length > 1 ? `${receipt.items.length} 行` : `合格 ${receiptQty(receipt, 'qualified_qty')} / 不合格 ${receiptQty(receipt, 'unqualified_qty')}` }}&emsp;库存过账：{{ stockPostingText(receipt.stock_post_status) }}</em>
               <el-button v-if="receiptRoute(receipt)" size="mini" type="text" @click="$router.push(receiptRoute(receipt))">查看到货单</el-button>
             </div>
           </div>
@@ -480,7 +487,7 @@
           <el-pagination
             background
             size="small"
-            layout="total, prev, pager, next, sizes"
+            layout="total, sizes, prev, pager, next"
             :current-page="deletedDialog.page"
             :page-size="deletedDialog.perPage"
             :page-sizes="[10, 20, 50]"
@@ -544,6 +551,7 @@ import PurchaseSalesDemands from '@/components/purchase/PurchaseSalesDemands.vue
 import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
 import { formatPurchasePrice, purchaseLineAmount } from '@/utils/purchaseLineAmount'
+import { planAllocation } from '@/utils/purchasePlanAllocation'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listPurchase, getPurchase, submitRequest, requestToPlan, submitPlan, approvePlan, rejectPlan, previewPlanOrders, generatePlanOrders, submitOrder, approveOrder, orderToReceipt, confirmReceipt, closeRequest, cancelRequest, rejectOrder, cancelOrder, closeOrder, deletePurchaseDraft } from '@/api/erp/purchase'
@@ -614,6 +622,7 @@ export default {
   components: { PurchaseSalesDemands, PurchaseSalesCustomContext, PurchaseAttachmentPanel, PurchasePaymentPlanDialog: () => import('@/components/finance/PurchasePaymentPlanDialog.vue') },
   props: { mode: { type: String, required: true } },
   data: () => ({
+    narrow: false,
     boardView: 'documents',
     documentsDirty: false,
     rows: [],
@@ -647,6 +656,7 @@ export default {
     scopeOptions() { return purchaseScopes },
     visibleTraceSerials() { return this.traceAllocations().flatMap(row => this.filteredTraceSerials(row)) },
     meta() { return metaMap[this.mode] },
+    compactReceipt() { return this.mode === 'receipts' && this.narrow },
     columns() {
       if (this.mode === 'requests') return [
         { label: '首个物料 / 编码', prop: 'request_summary.item_name', secondary: 'request_summary.item_code', width: 150 },
@@ -659,7 +669,7 @@ export default {
       if (this.mode === 'plans') return [
         { label: '计划日期', prop: 'plan_date', width: 104 },
         { label: '物料行数', prop: 'items.length', width: 82, align: 'right' },
-        { label: '供应商分配', prop: 'allocation_summary', width: 145 },
+        { label: '供应商分配', prop: 'allocation_summary', width: 172 },
         { label: '预计金额', prop: 'total_amount', width: 106, align: 'right' },
         { label: '状态', prop: '_main_status', main: true, width: 130 }
       ]
@@ -670,6 +680,10 @@ export default {
         { label: '预计到货', prop: 'expected_arrival_date', width: 104 },
         { label: '状态', prop: '_main_status', main: true, width: 130 }
       ]
+      if (this.compactReceipt) return [
+        { label: '供应商 / 到货日期', prop: 'supplier.supplier_name', secondary: 'receipt_date', width: 150 },
+        { label: '到货汇总 / 确认状态', prop: 'confirm_status', tag: true, width: 140 }
+      ]
       return [
         { label: '采购订单', prop: 'order.purchase_order_no', width: 160 },
         { label: '供应商', prop: 'supplier.supplier_name', width: 150 },
@@ -678,6 +692,16 @@ export default {
         { label: '确认状态', prop: 'confirm_status', tag: true, width: 90 }
       ]
     },
+    pageAmounts() {
+      const groups = new Map()
+      for (const row of this.rows) {
+        // 换货补发的金额是继承的库存成本，新增采购应付为零。
+        if (row.settlement_mode === 'replacement_no_charge') continue
+        const currency = row.currency || row.currency_snapshot || 'CNY'
+        groups.set(currency, (groups.get(currency) || 0) + Number(row.total_amount || 0))
+      }
+      return Array.from(groups, ([currency, total]) => currency + ' ' + this.money(total)).join('\n') || '—'
+    },
     statCards() {
       const detailName = this.mode === 'requests' ? '需求明细' : this.mode === 'receipts' ? '到货明细' : '采购明细'
       return [
@@ -685,27 +709,42 @@ export default {
         { label: `本页${detailName}`, value: this.rows.reduce((total, row) => total + (row.items || row.request_items || []).length, 0), sub: '行', icon: 'el-icon-box' },
         ...(this.mode === 'requests' ? [] : [{
           label: '本页预计金额',
-          value: `¥${this.money(this.rows.reduce((sum, row) => sum + Number(row.total_amount || 0), 0))}`,
+          value: this.pageAmounts,
           sub: '含税参考',
           icon: 'el-icon-money'
         }]),
         {
-          label: this.mode === 'plans' ? '本页未分配计划' : '本页待处理',
+          label: this.mode === 'plans' ? '本页待分配计划' : '本页待处理',
           value: this.mode === 'plans'
-            ? this.rows.filter(r => this.planAllocationInfo(r).type === 'danger').length
+            ? this.rows.filter(r => ['danger', 'warning'].includes(this.planAllocationInfo(r).type)).length
             : this.rows.filter(r => ['draft', 'submitted', 'processing'].includes(r.request_status || r.plan_status || r.purchase_status || r.confirm_status || r.receipt_status)).length,
-          sub: this.mode === 'plans' ? '单待分配供应商' : '单',
+          sub: this.mode === 'plans' ? '单 · 含部分分配' : '单',
           icon: 'el-icon-warning-outline'
         }
       ]
     }
   },
   mounted() {
+    if (this.mode === 'receipts') {
+      // 完整列最小宽度合计 1008px。换列也会改变面板高度，下一帧再重建表格以免触发观察器循环。
+      this.receiptObserver = new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width
+        cancelAnimationFrame(this.receiptFrame)
+        if (width && (width < 1008) !== this.narrow) {
+          this.receiptFrame = requestAnimationFrame(() => { this.narrow = width < 1008 })
+        }
+      })
+      this.receiptObserver.observe(this.$refs.listPanel)
+    }
     window.addEventListener('erp:purchase-saved', this.onPurchaseSaved)
+    document.addEventListener('visibilitychange', this.onVisibilityChange)
     this.bootstrap()
   },
   beforeDestroy() {
+    this.receiptObserver?.disconnect()
+    if (this.receiptFrame) cancelAnimationFrame(this.receiptFrame)
     window.removeEventListener('erp:purchase-saved', this.onPurchaseSaved)
+    document.removeEventListener('visibilitychange', this.onVisibilityChange)
     this.listRevision++
     this.detailRevision++
   },
@@ -719,15 +758,18 @@ export default {
   },
   methods: {
     onPurchaseSaved({ detail: type }) {
-      if (!this.isPageRouteActive) return
-      if (this.boardView === 'sales-demands' || this.mode === `${type}s`) this.refreshBoard()
+      // 到货还会改变订单进度，转计划或下单会占用上游数量。仅刷新前台列表，其他页在激活时读取。
+      if (!this._inactive && this.isPageRouteActive && ['request', 'plan', 'order', 'receipt'].includes(type)) this.refreshBoard()
+    },
+    onVisibilityChange() {
+      if (!document.hidden && !this._inactive && this.isPageRouteActive) this.refreshBoard()
     },
     refreshBoard() {
       // 切回时上次请求可能早于保存。让新请求覆盖旧请求，由各列表的 revision 拦截迟到响应。
       if (this.boardView === 'sales-demands') {
         this.documentsDirty = true
         this.$refs.salesDemands?.load()
-      } else if (['requests', 'orders'].includes(this.mode) || !this.listLoading) {
+      } else {
         this.load({ preserveDetail: true })
       }
     },
@@ -890,7 +932,7 @@ export default {
       const currentId = this.selected && this.selected.id
       // 按 ID 打开的到货单或回收站单据可能不在本页，切回时不能据此关闭弹窗。
       if (preserveDetail && currentId) {
-        if (!this.detailLoading && this.previewState !== 'loading') await this.reloadDetail(currentId)
+        await this.reloadDetail(currentId)
         return
       }
       const next = currentId ? this.rows.find(r => Number(r.id) === Number(currentId)) : null
@@ -949,21 +991,15 @@ export default {
       let allocatedLines = 0
       const supplierSet = new Set()
       items.forEach(item => {
-        const splits = item.splits || []
-        const hasSupplier = splits.some(s => Boolean(s.supplier_id || s.supplier))
-        if (hasSupplier) {
-          allocatedLines++
-          splits.forEach(s => {
-            const sid = s.supplier_id || s.supplier?.id
-            if (sid) supplierSet.add(sid)
-          })
-        }
+        // 已指派供应商也可能只分了一部分数量，按编辑页的折合库存量口径判断是否配齐。
+        if (planAllocation(item).balanced) allocatedLines++
+        this.validItemSplits(item).forEach(s => supplierSet.add(s.supplier_id || s.supplier.id))
       })
-      if (allocatedLines === 0) {
+      if (!supplierSet.size) {
         return { type: 'danger', icon: 'el-icon-warning', label: '未分配供应商' }
       }
       if (allocatedLines < items.length) {
-        return { type: 'warning', icon: 'el-icon-warning-outline', label: `部分已配 (${allocatedLines}/${items.length})` }
+        return { type: 'warning', icon: 'el-icon-warning-outline', label: `部分分配 · 待配 ${items.length - allocatedLines} 行` }
       }
       return { type: 'success', icon: 'el-icon-check', label: `已全部分配 (${supplierSet.size}家)` }
     },
@@ -1058,6 +1094,10 @@ export default {
         }
         await this.$confirm(this.confirmSummary(command, row), '业务确认', { type: 'warning', dangerouslyUseHTMLString: true, confirmButtonText: this.confirmButtonText(command) })
         const res = command === 'submitOrder' ? await submitOrder(row.id, row.expected_version) : await map[command](row.id)
+        if (!this.isPageRouteActive || this._inactive) {
+          window.dispatchEvent(new CustomEvent('erp:purchase-saved', { detail: this.mode.slice(0, -1) }))
+          return
+        }
         this.$message.success(this.successMessage(command, res))
         const nextId = res && res.data && res.data.data && res.data.data.id
         if (command === 'requestToPlan' && nextId && this.$can('purchase.plan.view')) {
@@ -1222,7 +1262,10 @@ export default {
     displayValue(row, prop) {
       const value = this.valueOf(row, prop)
       if (prop === 'deleted_at') return this.timeText(value)
-      if (prop === 'total_amount') return value == null || value === '' ? '--' : `¥${this.money(value)}`
+      if (prop === 'total_amount') {
+        const currency = row.settlement_mode === 'replacement_no_charge' ? row.base_currency : row.currency || row.currency_snapshot
+        return value == null || value === '' ? '--' : `${currency || 'CNY'} ${this.money(value)}`
+      }
       if (this.mode === 'receipts' && prop === 'order.purchase_order_no' && !value) {
         return row.settlement_mode === 'replacement_no_charge' ? '换货免费补发' : '手工到货（未关联订单）'
       }
@@ -1332,7 +1375,7 @@ export default {
         requestToPlan: `<p>转采购计划：${no}</p><p>明细 ${lineCount} 行，采购数量 ${this.quantityByUnit(lines, 'purchase_quantity')}，本次转化库存数量 ${this.quantityByUnit(lines, line => line.remaining_qty ?? Math.max(0, Number(line.request_qty || 0) - Number(line.converted_qty ?? line.planned_qty ?? 0)))}。</p>`,
         submitPlan: `<p>提交采购计划：${no}</p><p>物料 ${lineCount} 行，供应商 ${this.planSupplierCount(row)} 个，预计金额 ¥${amount}。匹配已发布审核流程时进入审核，否则直接通过，可生成采购订单。</p>`,
         approvePlan: `<p>审核采购计划：${no}</p><p>物料 ${lineCount} 行，供应商 ${this.planSupplierCount(row)} 个，预计金额 ¥${amount}。审核通过后可生成采购订单。</p>`,
-        submitOrder: `<p>提交采购订单：${no}</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}；明细 ${lineCount} 行，采购数量 ${this.quantityByUnit(lines, line => line.purchase_qty ?? line.order_qty ?? line.qty ?? 0)}，金额 ¥${amount}。匹配已发布审核流程时进入审核，否则直接确认待到货。</p>`,
+        submitOrder: `<p>提交采购订单：${no}</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}；明细 ${lineCount} 行，采购数量 ${this.quantityByUnit(lines, line => line.purchase_qty ?? line.order_qty ?? line.qty ?? 0)}，金额 ${row.currency || 'CNY'} ${amount}。匹配已发布审核流程时进入审核，否则直接确认待到货。</p>`,
         approveOrder: `<p>审核采购订单：${no}</p><p>供应商：${row.supplier ? row.supplier.supplier_name : '--'}；审核通过后才可生成到货单。</p>`,
         confirmReceipt: `<p>确认到货：${no}</p><p>到货 ${this.quantityByUnit(lines, 'receipt_qty')}，合格 ${this.quantityByUnit(lines, 'qualified_qty')}，不合格 ${this.quantityByUnit(lines, 'unqualified_qty')}，质量待处理 ${this.quantityByUnit(lines, 'pending_defect_base_qty')}。库存物料在整单质量、入库分配和权限检查通过时自动过账，非库存物料无需过账。</p>`
       }
@@ -1512,6 +1555,8 @@ export default {
 
 .table-panel ::v-deep .el-pagination {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
   justify-content: flex-end;
   row-gap: 6px;
@@ -1599,6 +1644,11 @@ export default {
   flex: 1;
 }
 
+.filter-inputs > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .filter-inputs .el-input {
   width: 260px;
   max-width: 100%;
@@ -1614,6 +1664,7 @@ export default {
 
 .filter-actions {
   display: flex;
+  min-width: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
@@ -1670,6 +1721,7 @@ export default {
 }
 
 .stat-val {
+  white-space: pre-line;
   overflow-wrap: anywhere;
   font-size: 20px;
   font-weight: 700;
@@ -1734,10 +1786,11 @@ export default {
 .main-status-sub.is-danger { color: #d03050; }
 .row-op-group {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 4px 10px;
   white-space: nowrap;
 }
 .row-op-group .el-button + .el-button {
@@ -2140,6 +2193,25 @@ export default {
 @media (min-width: 940px) and (max-width: 1180px) {
   .request-stats {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 861px) and (max-width: 1180px) {
+  .filter-inputs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+    flex: 1 1 410px;
+  }
+  .filter-inputs > .el-input,
+  .filter-inputs > .el-select,
+  .filter-inputs > .el-date-editor {
+    width: 100%;
+  }
+  .filter-actions {
+    align-self: flex-end;
+  }
+  .purchase-table {
+    padding: 10px;
   }
 }
 

@@ -25,6 +25,7 @@ use App\Models\Erp\CancellationProductionDisposition as Disposition;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\ProductionMediaService;
+use App\Services\Erp\SystemSettingService;
 use App\Services\Erp\Inventory\ProductionInventoryPosting;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -33,7 +34,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * 生产退料：车间把工序收料领出的料退回仓库，按原收料出库的批次和单价冲回库存、冲减工单材料成本。
  * 工人提申请、仓库实际接收才入库；直接退也必须具备入库确认权限、明确库位并完整核对编号。
- * - surplus 余料/错料：冲减已领，按数量最多退到“已领 − 已到本道的设备应用量”；
+ * - surplus 余料/错料：冲减已领，可退原领用来源中尚未退回且未被占用的材料；
  * - defective 不良退回：冲减已领，按数量最多退到“已领 − 已入库设备应用量”，退后要重新收料；
  * - scrapped 报废设备拆回：不冲减已领（报废设备的名额仍算已领），按数量最多退报废设备的单台用量。
  * 必须按编号的料只能按编号退；可选编号的料有编号领出的按编号退、无编号领出的按数量退。编号须是本道收料领出、仍为生产已领状态，装在未入库的设备上（报废设备拆回则须在报废设备上）或没登记到设备。
@@ -81,6 +82,7 @@ final class MaterialReturnService
             if ($mode !== 'none') {
                 $row['serials'] = array_map(fn ($s) => array_intersect_key($s, array_flip(['id', 'serial_no', 'batch_no', 'unit_serial_no', 'unit_status', 'kind'])),
                     array_values($this->serialCandidates($wo, $op, $m, null, false, false, $disposition)));
+                $row['surplus_total'] = $this->quantityLimit($wo, $op, $m, 'surplus', null, false);
             }
             if ($mode !== 'required') {
                 foreach (array_keys(self::TYPES) as $type) $row['limits'][$type] = $type === 'cancellation' && !$disposition
@@ -337,6 +339,28 @@ final class MaterialReturnService
         return empty($plan['warehouse_selection']) || in_array($lineId, $plan['units'], true);
     }
 
+    private function supplierReturnDictionaries(): array
+    {
+        $settings = app(SystemSettingService::class);
+        return [
+            'issue_category' => ['label' => '问题分类', 'default' => 'other', 'rows' => $settings->qualityIssueCategories(true)],
+            'responsible_party' => ['label' => '责任方', 'default' => 'supplier', 'rows' => $settings->qualityResponsibleParties(true)],
+        ];
+    }
+
+    /** 沿用退供应商的自动归类，仅在原默认项不可用时请仓管逐行选择，不能随意将首项作为责任方。 */
+    public function supplierReturnFields(): array
+    {
+        $fields = [];
+        foreach ($this->supplierReturnDictionaries() as $key => $dict) {
+            if (in_array($dict['default'], array_column($dict['rows'], 'code'), true)) continue;
+            $fields[] = ['key' => $key, 'label' => $dict['label'], 'options' => array_map(
+                static fn ($row) => ['code' => $row['code'], 'label' => $row['label']], $dict['rows'],
+            )];
+        }
+        return $fields;
+    }
+
     /**
      * 不良退料处置（库管）：$lines = [{line_id, action: release|rework|scrap|supplier_return, qty}]。
      * 判定可用 = 解冻回可用库存；报废 = 解冻后按退料单价报废出库；退供应商 = 解冻后转库存质量事件，生成退供应商单（按原批次追溯采购到货）。
@@ -359,6 +383,7 @@ final class MaterialReturnService
             $rows = MfgMaterialReturnLine::query()->where('return_id', $return->id)->lockForUpdate()->get()->keyBy('id');
             $texts = [];
             $rework = collect();
+            $returnDictionaries = null;
             $start = null;
             foreach ($lines as $input) {
                 $line = $rows->get((int) ($input['line_id'] ?? 0));
@@ -384,15 +409,27 @@ final class MaterialReturnService
                     $rework->push($selected);
                     continue;
                 }
+                if ($action === 'supplier_return') {
+                    // 在解冻前锁定当前启用项。旧客户端未传值时也要校验默认值，不能绕过字典停用。
+                    $returnDictionaries ??= $this->supplierReturnDictionaries();
+                    $quality = [];
+                    foreach ($returnDictionaries as $key => $dict) {
+                        $code = $input[$key] ?? $dict['default'];
+                        if (!in_array($code, array_column($dict['rows'], 'code'), true)) {
+                            $this->fail('quality_dictionary_invalid', '请刷新退料单，选择已启用的'.$dict['label'].'。');
+                        }
+                        $quality[$key] = $code;
+                    }
+                }
                 // 退供应商先解冻回可用，再由库存质量事件冻结为待退供应商。
                 $disposition = $this->disposeLine($return, $wo, $line, $action, $qty, $remark, $actor);
                 if ($action === 'supplier_return') {
                     $balance = \App\Models\Erp\InventoryBalance::query()->where('item_id', $line->component_item_id)->where('warehouse_id', $line->warehouse_id)
                         ->where('location_id', $line->location_id)->where('batch_no', $line->batch_no)->firstOrFail();
                     $event = app(\App\Services\Erp\InventoryQualityApplicationService::class)->create([
-                        'inventory_balance_id' => $balance->id, 'serial_no' => $line->serial_no, 'issue_qty' => $qty, 'issue_category' => 'other',
+                        'inventory_balance_id' => $balance->id, 'serial_no' => $line->serial_no, 'issue_qty' => $qty, ...$quality,
                         'issue_description' => mb_substr('生产不良退料 '.$return->return_no.'（工单 '.$wo->work_order_no.'）：'.$return->reason.($remark ? '；'.$remark : ''), 0, 1000),
-                        'handling_method' => 'return_supplier', 'responsible_party' => 'supplier', 'remark' => '由生产不良退料处置生成',
+                        'handling_method' => 'return_supplier', 'remark' => '由生产不良退料处置生成',
                     ], $this->actorId($actor), $this->actorName($actor));
                     $disposition->fill(['document_type' => 'inventory_quality_event', 'document_id' => $event->id,
                         'document_no' => trim($event->event_no.' / '.($event->business_doc_no ?? ''), ' /')]);
@@ -694,6 +731,11 @@ final class MaterialReturnService
                 foreach ($numberedBySource as $sourceId => $count) abort_if($count > app(DispositionMaterialService::class)->sourceLimit($disposition, $sourceId, $exceptReturnId) + self::EPS,
                     422, '所选编号超过本台实际锁定的原领料份额。');
             }
+            // 纯编号退料会提前返回，须在此处同样校验已领净额，避免跨过停产冻结及其他申请占用。
+            $surplus = $type === 'surplus' && !$onlyIssueId ? $this->quantityLimit($wo, $op, $m, $type, $exceptReturnId, false) : null;
+            if ($surplus !== null && $numbered > $surplus + self::EPS) {
+                $this->fail('return_qty_exceeded', $m->component_item_name.' 最多可退 '.$this->num($surplus).($m->unit_name ?: '').'，请重新核对所选编号。');
+            }
             // 必须按编号的料只走编号；收回配送时历史上无编号领出的，仍按原领料单数量冲回。
             if ($mode === 'required' && ! $onlyIssueId) {
                 if (! $ids) $this->fail('return_serial_required', $m->component_item_name.' 启用了单件追溯，请选择要退的编号。');
@@ -705,7 +747,7 @@ final class MaterialReturnService
             // 收回配送：整单按原领料单冲回，不受已开工设备数限制（签收前不能开工）。
             // 可退总量按本道整体口径算，本次已选的编号也占这个总量，编号 + 无编号合计不能超。
             // 业务上限（不封顶到无编号余量）含本次编号，扣掉编号后再受无编号实物余量约束。
-            $total = $onlyIssueId ? $qty + $numbered : $this->quantityLimit($wo, $op, $m, $type, $exceptReturnId, false, $disposition);
+            $total = $onlyIssueId ? $qty + $numbered : ($surplus ?? $this->quantityLimit($wo, $op, $m, $type, $exceptReturnId, false, $disposition));
             $unnumbered = $onlyIssueId ? $qty : round($this->sources($wo, $m, $exceptReturnId)->sum('remaining'), 4);
             $limit = max(0, round(min($total - $numbered, $unnumbered), 4));
             $total = round($limit + $numbered, 4);
@@ -754,7 +796,6 @@ final class MaterialReturnService
         $pending = fn (array $types, array $statuses) => (float) MfgMaterialReturnLine::query()->where('work_order_id', $wo->id)->where('material_id', $m->id)
             ->whereHas('materialReturn', fn ($q) => $q->whereIn('return_type', $types)->whereIn('status', $statuses)
                 ->when($exceptReturnId, fn ($w, $v) => $w->where('id', '!=', $v)))->sum('qty');
-        $unreturned = round($this->sources($wo, $m, $exceptReturnId)->sum('remaining'), 4);
         if ($type === 'cancellation') {
             $limit = $disposition ? app(DispositionMaterialService::class)->quantityLimit($disposition, (int) $m->id, $exceptReturnId) : 0;
         } elseif ($type === 'scrapped') {
@@ -763,12 +804,16 @@ final class MaterialReturnService
                 ->whereIn('unit_id', MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'scrapped')->select('id'))->distinct()->count('unit_id');
             $limit = $planned > 0 ? round((float) $m->required_qty * $scrapped / $planned, 4) - $pending(['scrapped'], ['pending', 'approved']) : 0;
         } else {
-            $used = $type === 'surplus' ? $this->issues->reachedUnits($op)
-                : (float) MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'stored')->count();
+            // 到站台数只反映计划需求，无法证明已经耗用。已审核余料和不良料已冲减 issued_qty，不能再扣一次。
             $limit = (float) $m->issued_qty - DispositionMaterialService::unavailableQuantity((int) $wo->id, (int) $m->id)
-                - $this->issues->neededFor($m, $wo, $used) - $pending(['surplus', 'defective'], ['pending']);
+                - $pending(['surplus', 'defective'], ['pending']);
+            if ($type === 'defective') {
+                $stored = (float) MfgWorkOrderUnit::query()->where('work_order_id', $wo->id)->where('status', 'stored')->count();
+                $limit -= $this->issues->neededFor($m, $wo, $stored);
+            }
         }
-        return max(0, round($capUnnumbered ? min($limit, $unreturned) : $limit, 4));
+        if ($capUnnumbered) $limit = min($limit, round($this->sources($wo, $m, $exceptReturnId)->sum('remaining'), 4));
+        return max(0, round($limit, 4));
     }
 
     /**

@@ -38,7 +38,12 @@ class PhysicalInventoryController extends Controller
         if ($ids !== null) $query->whereIn('b.warehouse_id', $ids);
         if (!empty($data['warehouse_id'])) $query->where('b.warehouse_id', $data['warehouse_id']);
         if (!empty($data['location_id'])) $query->where('b.location_id', $data['location_id']);
-        $categories = (clone $query)->whereNotNull('category.id')->select('category.id', 'category.category_name as name')->distinct()->orderBy('category.id')->get();
+        $categories = (clone $query)->whereNotNull('category.id')
+            ->select('category.id', 'category.category_name as name', 'category.is_default_packing_material_category')
+            ->distinct()->orderBy('category.id')->get()->map(fn ($category) => [
+                'id' => $category->id, 'name' => $category->name,
+                'is_default_packing_material_category' => (bool) $category->is_default_packing_material_category,
+            ]);
         if (!empty($data['category_id'])) $query->where('i.category_id', $data['category_id']);
         if ($keyword = trim($data['keyword'] ?? '')) $query->where(function ($q) use ($keyword) {
             foreach (['p.physical_no', 'i.item_code', 'i.item_name', 'i.spec', 'i.model', 'i.material_grade', 'b.batch_no', 'l.location_code'] as $field) $q->orWhere($field, 'like', '%'.$keyword.'%');

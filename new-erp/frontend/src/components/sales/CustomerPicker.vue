@@ -1,11 +1,11 @@
 <template>
-  <el-dialog class="customer-picker-dialog" title="选择客户" :visible.sync="visible" width="920px" append-to-body>
+  <el-dialog class="customer-picker-dialog" title="选择客户" :visible.sync="visible" width="920px" top="5vh" append-to-body>
     <div class="picker-filters">
       <el-input
         v-model="query.keyword"
         size="small"
         clearable
-        placeholder="客户名称 / 联系人 / 电话 / 地址"
+        placeholder="客户编码 / 名称 / 联系人 / 电话"
         @keyup.enter.native="search"
       />
       <el-select v-model="query.customer_kind" size="small" clearable placeholder="客户类型" class="kind-select" @change="search">
@@ -16,7 +16,7 @@
       <el-select v-model="query.status" size="small" clearable placeholder="客户状态" class="status-select" @change="search">
         <el-option label="全部状态" value="" />
         <el-option label="启用" value="enabled" />
-        <el-option v-if="opportunityPicker" label="潜在" value="potential" />
+        <el-option label="潜在" value="potential" />
         <el-option label="停用" value="disabled" />
       </el-select>
       <div class="filter-actions">
@@ -47,40 +47,48 @@
       <el-table-column width="48" align="center">
         <template slot-scope="{row}"><el-radio v-model="currentId" :label="row.id" :disabled="!isSelectable(row)">&nbsp;</el-radio></template>
       </el-table-column>
-      <el-table-column label="客户类型" width="82" align="center">
+      <el-table-column label="客户类型" width="76" align="center">
         <template slot-scope="{row}">
           <span :class="['kind-badge', row.customer_kind === 'enterprise' ? 'kind-enterprise' : 'kind-individual']">
             {{ row.customer_kind === 'enterprise' ? '企业' : '个人' }}
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="customer_name" label="客户名称" min-width="170" />
-      <el-table-column label="所属部门 / 负责销售" min-width="150">
+      <el-table-column prop="customer_name" label="客户名称" min-width="164">
+        <template slot-scope="{row}">
+          <div>{{ row.customer_name }}</div>
+          <div v-if="!isSelectable(row)" class="selection-reason">
+            <i class="el-icon-warning-outline" /> {{ selectionReason(row) }}
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="所属部门 / 负责销售" min-width="132">
         <template slot-scope="{row}">{{ row.owner_department_name || '—' }} / {{ row.owner_name || '暂无' }}</template>
       </el-table-column>
-      <el-table-column label="联系人" min-width="150">
+      <el-table-column label="联系人" min-width="126">
         <template slot-scope="{row}">
           <span v-if="row.visible">{{ row.contact_name || '—' }} {{ row.contact_phone || '' }}</span>
           <span v-else class="muted">其他部门客户，无权查看</span>
         </template>
       </el-table-column>
-      <el-table-column label="收货地址" min-width="200">
+      <el-table-column label="收货地址" min-width="144">
         <template slot-scope="{row}">{{ row.visible ? (row.full_address || '—') : '—' }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="80" align="center">
+      <el-table-column label="状态" width="74" align="center">
         <template slot-scope="{row}">
           <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'">{{ statusText(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="!opportunityPicker" label="操作" width="100">
+      <el-table-column v-if="!opportunityPicker && rows.some(row => row.visible === false)" label="操作" width="82">
         <template slot-scope="{row}"><el-button v-if="row.visible === false && ['enabled', 'potential'].includes(row.status)" type="text" size="mini" @click.stop="requestCollaboration(row)">申请协作</el-button></template>
       </el-table-column>
     </el-table>
 
     <div v-if="opportunityPicker" class="picker-hint">仅有协作权限的客户不能直接新建商机。可选择有权办理的启用或潜在客户。</div>
-    <div v-else class="picker-hint">搜索范围为全公司客户；其他部门负责的客户只显示名称、部门和负责销售，可申请协作后选用。停用客户不可选。</div>
+    <div v-else class="picker-hint">可选择权限范围内的启用或潜在客户。线索尚未落实客户归属时，请先由销售接收或领取。</div>
     <div class="picker-footer">
       <el-pagination
+        background
         layout="total, sizes, prev, pager, next"
         :total="page.total"
         :page-size.sync="query.per_page"
@@ -130,7 +138,9 @@ export default {
   },
   watch: { visible(value) { if (!value) this.openSession += 1 } },
   methods: {
-    statusText,
+    statusText(status) {
+      return ({ potential: '潜在', blacklisted: '黑名单' })[status] || statusText(status)
+    },
     selectRow(row) {
       this.current = this.isSelectable(row) ? row : null
     },
@@ -153,8 +163,12 @@ export default {
         const { data } = await listSalesCustomers(this.opportunityPicker ? { ...this.query, scene: this.scene } : this.query)
         if (!this.visible || session !== this.openSession || sequence !== this.requestSequence) return
         this.rows = data.data || []
+        if (this.current) {
+          const refreshed = this.rows.find(row => row.id === this.current.id)
+          if (refreshed) this.selectRow(refreshed)
+        }
         this.page = { total: data.total || 0 }
-      } catch (err) {
+      } catch {
         if (!this.visible || session !== this.openSession || sequence !== this.requestSequence) return
         if (this.opportunityPicker) {
           this.rows = []
@@ -169,13 +183,20 @@ export default {
       if (this.opportunityPicker && (!customer || customer.selectable !== true || !(customer.abilities || {}).opportunity_create_relation)) return false
       return !!customer && customer.visible !== false && customer.selectable !== false && !(customer.abilities && customer.abilities.select === false) && ['enabled', 'potential'].includes(customer.status)
     },
+    selectionReason(customer) {
+      if (customer.selection_disabled_reason) return customer.selection_disabled_reason
+      if (customer.status === 'disabled') return '客户已停用'
+      if (customer.status === 'blacklisted') return '客户已列入黑名单'
+      if (customer.visible === false) return this.opportunityPicker ? '无权为该客户新建商机' : '客户不在可选范围，请先申请协作'
+      return this.opportunityPicker ? '无权为该客户新建商机' : '客户归属未确定，请先由销售接收或领取关联线索'
+    },
     requestCollaboration(row) {
       this.$refs.identityReview.openRequest({ purpose: 'collaboration', subject_type: 'customer', subject_id: null,
         target_customer_id: row.id, input_snapshot: { customer_name: row.customer_name, customer_kind: row.customer_kind }, matches: [row] })
     },
     confirm() {
       if (!this.current || this.loading) return
-      if (!this.isSelectable(this.current)) return this.$message.warning(this.current.visible === false ? '该客户不在可选范围，请申请协作后再选用' : (['enabled', 'potential'].includes(this.current.status) ? '该客户正在分配，请先通过所属线索接收或领取' : '仅可选择启用或潜在客户'))
+      if (!this.isSelectable(this.current)) return this.$message.warning(this.selectionReason(this.current))
       this.$emit('select', this.current)
       this.visible = false
     },
@@ -192,7 +213,7 @@ export default {
           const { data } = await listSalesCustomers({ picker: 1, scene: this.scene, ids: [customer.id] })
           if (!this.visible || session !== this.openSession || sequence !== this.requestSequence) return
           customer = (data.data || []).find(row => String(row.id) === String(customer.id))
-        } catch (error) {
+        } catch {
           if (this.visible && session === this.openSession && sequence === this.requestSequence) this.$message.error('客户已创建，选客资格加载失败，请重新查询')
           return
         } finally {
@@ -254,6 +275,13 @@ export default {
 .muted {
   color: #94a3b8;
 }
+.selection-reason {
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .picker-footer {
   display: flex;
   flex-wrap: wrap;
@@ -268,6 +296,9 @@ export default {
 }
 .customer-picker-dialog ::v-deep .el-dialog {
   max-width: calc(100vw - 48px);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
 }
 .customer-picker-dialog ::v-deep .el-dialog__header {
   border-bottom: 1px solid #edf0f4;
@@ -275,11 +306,21 @@ export default {
 }
 .customer-picker-dialog ::v-deep .el-dialog__body {
   padding: 16px 20px 20px;
+  min-height: 0;
+  overflow-y: auto;
 }
 .customer-picker-dialog ::v-deep .el-table th {
   background: #f8fafc;
   color: #334155;
   font-weight: 600;
+}
+.customer-picker-dialog ::v-deep .el-pagination.is-background .el-pager li:not(.disabled).active,
+.customer-picker-dialog ::v-deep .el-radio__input.is-checked .el-radio__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+}
+.customer-picker-dialog ::v-deep .el-pagination.is-background .el-pager li:not(.disabled):not(.active):hover {
+  color: #008b4b;
 }
 .customer-picker-dialog ::v-deep .el-button--success {
   background: #008b4b;

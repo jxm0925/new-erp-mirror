@@ -6,7 +6,8 @@
     <div class="sheet-toolbar">
       <div class="sheet-toolbar-group">
         <span class="tool-label">汇报币种</span>
-        <el-select v-model="form.currency" :disabled="!amountsAvailable" size="small" style="width: 92px" filterable allow-create>
+        <el-select v-model="form.currency" :disabled="!amountsAvailable" size="small" style="width: 92px" filterable>
+          <el-option v-if="form.currency && !currencies.includes(form.currency)" :value="form.currency" disabled />
           <el-option v-for="c in currencies" :key="c" :value="c" :label="c" />
         </el-select>
       </div>
@@ -113,15 +114,8 @@
 
 <script>
 import api from '@/api/erp/master'
-import {
-  readDaily,
-  saveDaily,
-  analyzeDaily,
-  resolveDailyHelp,
-  exportDaily,
-  helpStatus
-} from '@/api/erp/crmDaily'
-import { applyCombatDictionaries } from './combatTemplates'
+import { getCrmRules } from '@/api/erp/crm'
+import { readDaily, saveDaily, analyzeDaily, resolveDailyHelp, exportDaily, helpStatus } from '@/api/erp/crmDaily'
 import CrmSalesDaily from './CrmSalesDaily.vue'
 import CrmCockpitV3 from './CrmCockpitV3.vue'
 
@@ -136,7 +130,7 @@ export default {
   },
   data: () => ({
     data: {},
-    form: { currency: 'CNY', cockpit: {} },
+    form: { currency: '', cockpit: {} },
     ready: false,
     busy: false,
     baseline: '',
@@ -145,12 +139,13 @@ export default {
     current: null,
     decision: {},
     states: helpStatus,
-    currencies: ['CNY', 'USD', 'EUR', 'GBP', 'HKD', 'JPY'],
+    actionSlots: [],
     inspectDialog: false,
     coordinationProject: '',
     inspectingSales: null
   }),
   computed: {
+    currencies() { return this.data.currencies || [] },
     dirty() {
       return this.ready && this.baseline !== JSON.stringify(this.form)
     },
@@ -180,17 +175,21 @@ export default {
     this.reload()
   },
   methods: {
-    apply(data) {
-      applyCombatDictionaries(data.dictionaries || {})
+    apply(data, slots = data.cockpit_action_slots) {
+      // 两个 GET 之间若恢复了旧优先级，不能把仍在历史区的原记录误存为空白。
+      if (!Array.isArray(slots) || !slots.length || JSON.stringify(slots) !== JSON.stringify(data.cockpit_action_slots)) {
+        throw new Error('重点动作优先级已变更，请刷新后重试。')
+      }
+      this.actionSlots = slots
       this.data = data
       const b = data.body || {}
       const stored = b.cockpit || {}
       const cockpit = {
         settings: { ...(stored.settings || {}) }, conclusions: { ...(stored.conclusions || {}) },
         personnel: (stored.personnel || []).map(p => ({ ...p })),
-        coaching: ['P1','P2','P3'].map(priority => ({ ...(stored.coaching || []).find(p => p.priority === priority), priority }))
+        coaching: this.actionSlots.map(priority => ({ ...(stored.coaching || []).find(p => p.priority === priority), priority }))
       }
-      this.form = { currency: b.currency || 'CNY', cockpit }
+      this.form = { currency: b.currency || data.base_currency, cockpit }
       this.baseline = JSON.stringify(this.form)
       this.ready = true
     },
@@ -213,15 +212,19 @@ export default {
       if (this.dirty) {
         try {
           await this.$confirm('重新加载将放弃未保存的修改。', '重新加载')
-        } catch (_) {
+        } catch {
           return
         }
       }
-      return this.run(async () => this.apply((await readDaily(this.path, this.date)).data))
+      return this.run(async () => {
+        const [report, rules] = await Promise.all([readDaily(this.path, this.date), getCrmRules()])
+        this.apply(report.data, rules.data.data.cockpit_action_slots)
+      })
     },
     buildSavePayload() {
       return {
-        template_version: 3, currency: this.form.currency, cockpit: this.form.cockpit, date: this.date, version: this.data.version
+        template_version: 3, currency: this.form.currency, cockpit: this.form.cockpit, date: this.date, version: this.data.version,
+        cockpit_action_slots: this.actionSlots
       }
     },
     async write() {
@@ -265,7 +268,7 @@ export default {
             inputErrorMessage: '请填写具体事项'
           })
         ).value
-      } catch (_) {
+      } catch {
         return
       }
       return this.run(async () => {
@@ -312,7 +315,7 @@ export default {
         if (!this.dirty) this.apply(data)
         else this.data = { ...data, version: this.data.version }
         await this.$nextTick()
-        return exportDaily('简云智水C端3.0经营驾驶舱-' + this.date, this.$refs.cockpit.exportSheets())
+        return exportDaily((this.$brand.company_name || this.$brand.short_name) + '经营驾驶舱-' + this.date, this.$refs.cockpit.exportSheets())
       })
     }
   }

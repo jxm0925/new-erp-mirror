@@ -3,7 +3,7 @@
 namespace App\Services\Erp;
 
 use App\Domain\Finance\Money;
-use App\Models\Erp\{Bom, Item, PurchaseOrder, PurchasePlan, PurchaseReceipt, PurchaseRequest, Sku};
+use App\Models\Erp\{Bom, Item, MfgWorkOrder, PurchaseOrder, PurchasePlan, PurchaseReceipt, PurchaseRequest, SalesOrder, Sku};
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -22,18 +22,18 @@ class ConsoleDashboardQueryService
         'cash' => ['erp_finance_cash_documents', 'document_no', 'operator_name_snapshot', 'created_at', '资金单', '待确认', '去确认', '资金单草稿等待确认'],
     ];
 
-    public function dashboard(array $filters, array $codes, bool $super = false, ?int $userId = null): array
+    public function dashboard(array $filters, array $codes, bool $super = false, ?object $user = null): array
     {
         // One read snapshot prevents a concurrent submit/post from producing
         // mismatched counts and rows in this response. No business writes occur.
-        return DB::transaction(fn () => $this->projection($filters, $codes, $super, $userId));
+        return DB::transaction(fn () => $this->projection($filters, $codes, $super, $user));
     }
 
-    private function projection(array $filters, array $codes, bool $super, ?int $userId = null): array
+    private function projection(array $filters, array $codes, bool $super, ?object $user): array
     {
         $can = fn (string $code): bool => $super || in_array($code, $codes, true);
         $now = CarbonImmutable::now(config('app.timezone'));
-        $queries = $this->todoQueries($can, $super ? null : $userId, $codes, $super);
+        $queries = $this->todoQueries($can, $super ? null : $user, $codes, $super);
         $counts = array_map(fn ($q) => $q?->count(), $queries);
         $todo = $this->todos($queries, $filters);
         $canViewRelations = $can('master.sku_item_relation.view') || $can('master.sku_item_relation') || $can('sku_item_relation.view');
@@ -46,6 +46,8 @@ class ConsoleDashboardQueryService
             'as_of' => $now->toIso8601String(), 'timezone' => $now->timezoneName,
             'counts' => $counts, 'total_todo' => array_sum($counts), 'todos' => $todo,
             'master' => $master, 'purchase' => $purchase, 'inventory' => $inventory, 'bom' => $bom, 'finance' => $finance,
+            'sales' => $can('sales_order.view') && $user ? $this->sales($user) : null,
+            'production' => $can('production.work_order.view') ? $this->production() : null,
             'warnings' => $this->warnings($can, $master), 'warning_available' => $canViewRelations || $can('purchase.quality.view') || $can('inventory.alert.view'),
             'recent' => $this->recent($can),
             'trends' => [
@@ -55,12 +57,12 @@ class ConsoleDashboardQueryService
         ];
     }
 
-    private function todoQueries(callable $can, ?int $actorId = null, array $codes = [], bool $super = false): array
+    private function todoQueries(callable $can, ?object $actor, array $codes, bool $super): array
     {
         // A draft's default audit_status=pending is not a submitted approval.
         // The same builders feed counts and paginated details to prevent drift.
         // 待办只统计“当前账号能处理”的事项：需要对应的执行/审核权限，草稿只算自己的。
-        $actor = $actorId ? DB::table('erp_legacy_admin_users')->where('legacy_id', $actorId)->first(['legacy_id', 'username', 'nickname']) : null;
+        $actorId = $actor?->legacy_id;
         $actorName = $actor ? ($actor->nickname ?: $actor->username) : null;
         $cashDirections = array_keys(array_filter(['payment' => $can('finance.payment.confirm'), 'receipt' => $can('finance.receipt.confirm')]));
         return [
@@ -136,7 +138,7 @@ class ConsoleDashboardQueryService
             $to = match ($r->kind) {
                 'receipts' => ['path' => '/inventory/posting', 'query' => ['keyword' => $r->no, 'receipt_id' => $r->id]],
                 'adjustments' => ['path' => '/inventory/adjustments', 'query' => ['adjustment_no' => $r->no]],
-                'boms' => ['path' => "/bom/{$r->id}/detail"],
+                'boms' => ['path' => '/bom/boms', 'query' => ['view_id' => $r->id]],
                 'approvals' => ['path' => "/approvals/tasks/{$r->id}"],
                 'cash' => ['path' => ($r->hint === 'receipt' ? '/finance/receipts/' : '/finance/payments/').$r->id],
                 default => ['path' => "/purchase/{$r->kind}/{$r->id}/detail"],
@@ -169,6 +171,32 @@ class ConsoleDashboardQueryService
         ];
     }
 
+    private function sales(object $actor): array
+    {
+        $orders = SalesOrder::query();
+        // 与销售订单列表一致，非管理员的统计仅含本人、部门或授权共享与代班范围内的订单。
+        app(SalesOrderVisibilityService::class)->apply($orders, $actor, true);
+        $counts = $orders->toBase()->selectRaw('order_status, COUNT(*) AS total')->groupBy('order_status')->pluck('total', 'order_status');
+        return [
+            'total' => $counts->sum(), 'draft' => (int) $counts->get('draft'),
+            'confirmed' => (int) $counts->get('confirmed'), 'closed' => (int) $counts->get('closed'),
+            'cancelled' => (int) $counts->get('cancelled'),
+        ];
+    }
+
+    private function production(): array
+    {
+        // 与工单列表“全部”一致，不把已取消计入工单总数，暂停单单列。
+        $counts = MfgWorkOrder::query()->where('status', '<>', 'cancelled')->selectRaw('status, COUNT(*) AS total')
+            ->groupBy('status')->pluck('total', 'status');
+        return [
+            'total' => $counts->sum(), 'planned' => (int) $counts->get('planned'),
+            'released' => (int) $counts->get('released'), 'in_progress' => (int) $counts->get('in_progress'),
+            'paused' => (int) $counts->get('paused'), 'completed' => (int) $counts->get('completed'),
+            'closed' => (int) $counts->get('closed'),
+        ];
+    }
+
     private function purchase(callable $can, CarbonImmutable $now, array $counts): array
     {
         $period = fn ($q) => $q->where('created_at', '>=', $now->startOfMonth())->where('created_at', '<', $now->startOfMonth()->addMonth());
@@ -181,6 +209,7 @@ class ConsoleDashboardQueryService
             'orders_month' => $orders ? $period(PurchaseOrder::query())->count() : null,
             'awaiting_delivery' => $orders ? PurchaseOrder::query()->where('audit_status', 'approved')->whereNotIn('purchase_status', ['draft', 'submitted', 'closed', 'cancelled'])->whereIn('receipt_status', ['not_received', 'partial'])->count() : null,
             'receipts_to_post' => $counts['receipts'], 'approved_amounts_month' => $money,
+            'summary_by_currency' => $money,
             'defects' => $can('purchase.quality.view') ? DB::table('erp_purchase_defect_handlings')->whereNotIn('handling_status', ['completed', 'cancelled'])->count() : null,
         ];
     }
@@ -188,16 +217,19 @@ class ConsoleDashboardQueryService
     /** 财务岗位的控制台概览：应付未付、未收票、本月收付款与待确认资金单；无权限的指标返回 null 由前端隐藏。 */
     private function finance(callable $can, CarbonImmutable $now): array
     {
-        $payables = $can('finance.payable.view') ? app(PurchasePayableQueryService::class)->payables([], 1)['summary'] : null;
+        $payables = $can('finance.payable.view') ? app(PurchasePayableQueryService::class)->payables([], 1)['summary_by_currency'] : null;
+        $metric = fn (string $field) => $payables === null ? null : array_map(
+            fn (array $row) => ['currency' => $row['currency'], 'amount' => $row[$field]], $payables
+        );
         $cash = $can('finance.view');
         $month = fn (string $direction) => DB::table('erp_finance_cash_documents')->where('direction', $direction)->where('status', 'confirmed')
             ->where('business_date', '>=', $now->startOfMonth()->toDateString())->where('business_date', '<', $now->startOfMonth()->addMonth()->toDateString())
             ->select('currency')->selectRaw('SUM(amount) AS amount')->groupBy('currency')->get()
             ->map(fn ($r) => ['currency' => $r->currency, 'amount' => Money::normalize((string) $r->amount)])->all();
         return [
-            // 应付按人民币口径汇总（与应付管理页一致）。
-            'unpaid_payable' => $payables ? [['currency' => 'CNY', 'amount' => $payables['unpaid_amount']]] : null,
-            'unreceived_invoice' => $payables ? [['currency' => 'CNY', 'amount' => $payables['unreceived_invoice_amount']]] : null,
+            'summary_by_currency' => $payables,
+            'unpaid_payable' => $metric('unpaid_amount'),
+            'unreceived_invoice' => $metric('unreceived_invoice_amount'),
             'payments_month' => $cash ? $month('payment') : null,
             'receipts_month' => $cash ? $month('receipt') : null,
             'draft_cash_documents' => $cash ? DB::table('erp_finance_cash_documents')->where('status', 'draft')->count() : null,
@@ -213,7 +245,7 @@ class ConsoleDashboardQueryService
         return [
             'stock_items' => $balances ? DB::table('erp_inventory_balances')->where('quantity_on_hand', '>', 0)->distinct()->count('item_id') : null,
             'quantity_by_unit' => $units,
-            'today_in' => $can('inventory.transaction.view') ? (clone $today)->whereIn('transaction_type', ['purchase_receipt_posting', 'purchase_receipt_quality_release'])->count() : null,
+            'today_in' => $can('inventory.transaction.view') ? (clone $today)->whereIn('transaction_type', ['purchase_receipt_posting', 'purchase_receipt_quality_release', 'opening_inbound'])->count() : null,
             'today_transactions' => $can('inventory.transaction.view') ? $today->count() : null,
             'adjustments' => $counts['adjustments'],
             'alerts' => $can('inventory.alert.view') ? DB::table('erp_inventory_alerts')->where('is_active', true)->count() : null,
@@ -285,23 +317,32 @@ class ConsoleDashboardQueryService
             ->get(['l.created_at as time', 'l.created_by as operator', 'l.message as content', 'b.bom_no as object'])->map(fn ($r) => [...(array) $r, 'module' => 'BOM']));
         if ($can('inventory.transaction.view')) $rows = $rows->concat(DB::table('erp_inventory_transactions')->where('posting_status', 'posted')->whereNotNull('posted_at')->orderByDesc('posted_at')->orderByDesc('id')->limit(10)
             ->get(['posted_at as time', 'posted_by as operator', 'transaction_no as object'])->map(fn ($r) => [...(array) $r, 'content' => '库存事务已过账', 'module' => '库存']));
-        if ($can('finance.view')) $rows = $rows->concat(DB::table('erp_finance_cash_documents')->where('status', 'confirmed')->whereNotNull('confirmed_at')->orderByDesc('confirmed_at')->orderByDesc('id')->limit(10)
-            ->get(['confirmed_at as time', 'operator_name_snapshot as operator', 'document_no as object', 'direction', 'party_name_snapshot', 'currency', 'amount'])
-            ->map(fn ($r) => ['time' => $r->time, 'operator' => $r->operator, 'object' => $r->object, 'module' => '财务',
-                'content' => ($r->direction === 'payment' ? '付款给 ' : '收款自 ').$r->party_name_snapshot.' '.$r->currency.' '.number_format((float) $r->amount, 2).' 已确认']));
-        return $rows->sortByDesc('time')->take(10)->map(fn ($r) => [...$r, 'time' => $this->iso($r['time']), 'operator' => $this->actor($r['operator'])])->values()->all();
+        if ($can('finance.view')) {
+            // 确认资金单的人可能不同于草稿经办人。优先使用确认时的姓名快照，缺失时按确认人 ID 解析。
+            $confirmation = DB::table('erp_finance_operation_logs')->select('operator_name')
+                ->where('document_type', 'cash_document')->whereColumn('document_id', 'd.id')
+                ->where('action', 'confirm')->orderByDesc('id')->limit(1);
+            $rows = $rows->concat(DB::table('erp_finance_cash_documents as d')->where('status', 'confirmed')
+                ->whereNotNull('confirmed_at')->orderByDesc('confirmed_at')->orderByDesc('id')->limit(10)
+                ->select(['confirmed_at as time', 'confirmed_by', 'document_no as object', 'direction', 'party_name_snapshot', 'currency', 'amount'])
+                ->selectSub($confirmation, 'confirmed_name')->get()
+                ->map(fn ($r) => ['time' => $r->time, 'operator' => trim((string) $r->confirmed_name) ?: $r->confirmed_by, 'object' => $r->object, 'module' => '财务',
+                    'content' => ($r->direction === 'payment' ? '付款给 ' : '收款自 ').$r->party_name_snapshot.' '.$r->currency.' '.number_format((float) $r->amount, 2).' 已确认']));
+        }
+        return $rows->sortByDesc('time')->take(10)->map(fn ($r) => [...$r, 'time' => $this->iso($r['time']), 'operator' => $this->actor($r['operator'], '系统')])->values()->all();
     }
 
-    private function actor(string|int|null $value): string
+    private function actor(string|int|null $value, string $fallback = '未记录'): string
     {
-        if (!$value) return '未记录';
+        $value = trim((string) $value);
+        if (!$value || $value === '未记录') return $fallback;
         if (!ctype_digit((string) $value)) {
             // 部分采购日志记录的是登录账号，统一显示为姓名。
             $user = DB::table('erp_legacy_admin_users')->where('username', (string) $value)->first(['nickname']);
             return $user && $user->nickname ? $user->nickname : (string) $value;
         }
         $user = DB::table('erp_legacy_admin_users')->where('legacy_id', (int) $value)->first(['nickname', 'username']);
-        return $user ? ($user->nickname ?: $user->username) : '未记录';
+        return $user ? ($user->nickname ?: $user->username ?: $fallback) : $fallback;
     }
 
     private function iso(?string $time): ?string

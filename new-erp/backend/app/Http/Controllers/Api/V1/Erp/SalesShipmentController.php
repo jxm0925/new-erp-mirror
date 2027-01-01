@@ -139,11 +139,25 @@ class SalesShipmentController extends Controller
         $this->applySalesOrderVisibility($query, $request, true);
         $shipment = $query->firstOrFail();
         $this->setCapabilities(collect([$shipment]), $actor);
-        foreach ($shipment->lines as $line) $line->setAttribute('serial_tracking_mode', $line->item?->serialTrackingMode() ?? 'none');
+        // 移位后明细的 warehouse_id 会变为待发仓，只有待拣配行可据此划分来源仓。
+        $pendingWarehouses = $shipment->lines->where('line_status', 'pending_outbound')->pluck('warehouse_id')->unique();
+        $warehouses = $pendingWarehouses->isEmpty() ? collect() : DB::table('erp_warehouses')->whereIn('id', $pendingWarehouses)
+            ->get(['id', 'warehouse_name', 'warehouse_code'])->keyBy('id');
+        foreach ($shipment->lines as $line) {
+            $line->setAttribute('serial_tracking_mode', $line->item?->serialTrackingMode() ?? 'none');
+            if ($line->line_status === 'pending_outbound') {
+                $warehouse = $warehouses->get($line->warehouse_id);
+                $line->setAttribute('warehouse_name', $warehouse?->warehouse_name);
+                $line->setAttribute('warehouse_code', $warehouse?->warehouse_code);
+            }
+        }
         $shipment->setAttribute('funding_gate', app(SalesShipmentApplicationService::class)->fundingGate($shipment));
         $shipment->setAttribute('pending_lines', app(PendingShipmentLines::class)->forShipment($shipment));
         $shipment->setAttribute('serial_results', app(\App\Services\Erp\ShipmentSerialApplicationService::class)->projection($shipment, $actor));
         $shipment->setAttribute('dispatchable_packages', app(\App\Services\Erp\ShipmentPackingApplicationService::class)->dispatchablePackages($shipment));
+        // 包裹就绪判断加载的作业明细由打包面板单独读取，详情只返回投影。
+        $shipment->unsetRelation('packingContents');
+        $shipment->unsetRelation('packingOperations');
         return $this->costSafeJson(['data' => $shipment]);
     }
 
@@ -214,7 +228,10 @@ class SalesShipmentController extends Controller
     public function postOutbound(Request $request, int $id, SalesShipmentApplicationService $service)
     {
         $actor = $this->authorizePermission($request, 'sales_order.shipment.post');
-        $data = $this->command($request) + $request->validate(['staging_location_id' => 'required|integer|min:1']);
+        $data = $this->command($request) + $request->validate([
+            'staging_location_id' => 'required|integer|min:1',
+            'line_ids' => 'sometimes|array|min:1|max:200', 'line_ids.*' => 'required|integer|min:1|distinct',
+        ]);
         $shipment = $service->postOutbound($this->visibleShipment($request, $id), $this->operator($request), $data, $actor);
         return $this->costSafeJson(['message' => '已移至待发区并锁定库存', 'data' => $shipment]);
     }
@@ -224,7 +241,8 @@ class SalesShipmentController extends Controller
         $actor = $this->authorizePermission($request, 'sales_order.shipment.dispatch');
         $data = $this->command($request) + $request->validate(['package_ids' => 'required|array|min:1|max:100',
             'package_ids.*' => 'required|integer|min:1|distinct', 'delivery_mode' => 'required|in:dispatch,pickup',
-            'carrier_name' => 'nullable|string|max:120', 'tracking_no' => 'nullable|string|max:120']);
+            'carrier_name' => 'nullable|string|max:120', 'tracking_no' => 'nullable|string|max:120',
+            'clear_tracking_no' => 'sometimes|boolean']);
         $shipment = $service->dispatch($this->visibleShipment($request, $id), $this->operator($request), $data, $actor);
         return $this->costSafeJson(['message' => '本次包裹已正式发出', 'data' => $shipment]);
     }
@@ -314,7 +332,9 @@ class SalesShipmentController extends Controller
                 ->orWhere(fn ($waiting) => $waiting->where('result.status', 'waiting')
                     ->whereExists(fn ($op) => $op->selectRaw('1')->from('erp_shipment_packing_operations as operation')
                         ->whereColumn('operation.id', 'result.operation_id')->where('operation.status', 'IN_PROGRESS')
-                        ->where('operation.shipment_operation_type_snapshot', 'water_test')->where('operation.owner_legacy_id', $actor->legacy_id))))->exists();
+                        ->where(fn ($query) => \App\Services\Erp\ShipmentOperationCapabilities::whereCapability(
+                            $query, 'supports_inspect_complete', true, 'operation'))
+                        ->where('operation.owner_legacy_id', $actor->legacy_id))))->exists();
         abort_unless($pending, 403, '当前设备不在可办理的发货质检作业中。');
         return response()->json(['data' => $service->reworkOperations($shipment, $lineId, $request->all())]);
     }

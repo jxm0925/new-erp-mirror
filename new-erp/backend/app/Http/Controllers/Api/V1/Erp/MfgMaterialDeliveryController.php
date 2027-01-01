@@ -9,6 +9,7 @@ use App\Services\Erp\Manufacturing\MaterialDeliveryService;
 use App\Services\Erp\Manufacturing\ShortageService;
 use App\Services\Erp\Manufacturing\WorkOrderQueryService;
 use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Http\Request;
 
 /** 仓库配料配送：库管配料、发出、重新送达、收回、取消（production.material_delivery.manage）；车间签收、拒收（报工或编辑工单权限）。 */
@@ -55,7 +56,9 @@ class MfgMaterialDeliveryController extends Controller
     {
         $this->user($request, self::MANAGE);
         $filters = $request->validate(self::PICKER_RULES);
-        return response()->json($deliveries->pending($filters));
+        return response()->json($deliveries->pending($filters) + [
+            'order_priorities' => app(SystemSettingService::class)->salesRules()['order_priorities'],
+        ]);
     }
 
     public function index(Request $request, MaterialDeliveryService $deliveries)

@@ -51,16 +51,34 @@ class PurchaseCostInventoryRecalculator
         if ($source->isEmpty() || $source->contains(fn ($row) => $row->posting_status !== 'posted' || bccomp((string) $row->change_qty, '0', 8) <= 0))
             $this->fail('找不到该到货明细完整、有效的原入库流水。');
         $unitId = (int) ($line->base_unit_id ?: $this->items[$line->item_id]->unit_id);
-        if ($source->contains(fn ($row) => $row->transaction_source_type !== 'purchase_receipt'
-            || (int) $row->transaction_source_id !== (int) $line->receipt_id || (int) $row->item_id !== (int) $line->item_id
+        // 返修、让步补入库的流水头引用处置单，流水行仍引用原到货。只能接纳本行已完成的处置，
+        // 不能仅因流水行物料和批次相同就把其他到货单的成本并入重估。
+        $releaseIds = $source->where('transaction_type', 'purchase_receipt_quality_release')
+            ->where('transaction_source_type', 'purchase_defect_handling')->pluck('transaction_source_id');
+        $releases = $releaseIds->isEmpty() ? [] : DB::table('erp_purchase_defect_handlings')
+            ->whereIn('id', $releaseIds)->where('receipt_id', $line->receipt_id)->where('receipt_item_id', $line->id)
+            ->where('item_id', $line->item_id)->where('handling_status', 'completed')
+            ->whereIn('handling_method', ['repair', 'concession'])->orderBy('id')->lockForUpdate()->pluck('id', 'id')->all();
+        $matchesSource = fn ($row) => ($row->transaction_source_type === 'purchase_receipt'
+                && (int) $row->transaction_source_id === (int) $line->receipt_id)
+            || ($row->transaction_type === 'purchase_receipt_quality_release' && $row->transaction_source_type === 'purchase_defect_handling'
+                && isset($releases[$row->transaction_source_id]));
+        if ($source->contains(fn ($row) => !$matchesSource($row) || (int) $row->item_id !== (int) $line->item_id
             || (int) $row->unit_id !== $unitId || (string) $row->batch_no !== (string) $line->batch_no))
             $this->fail('原采购入库的单据来源、物料、批次或基本单位与该到货明细不一致。');
         $qty = $source->reduce(fn ($sum, $row) => bcadd($sum, (string) $row->change_qty, 8), '0');
         if (bccomp($qty, (string) $line->final_stockable_base_qty, 8) !== 0) $this->fail('原采购入库数量与到货明细不一致，不能推测来源。');
         $seed = []; $amountLeft = $newCost; $qtyLeft = $qty;
+        // 从冻结到货重新分配费用，避免先调低再调高实际金额时永久丢失被截减的运费。
+        $charges = app(PurchaseFinancialFactService::class)->landedCharges($line->receipt)[$line->id];
+        $parts = [];
         $oldSourceCost = $source->reduce(fn ($sum, $row) => bcadd($sum, (string) $row->cost_amount, 4), '0');
         foreach ($source as $row) {
             $seed[$row->id] = CuttingDecimal::share($amountLeft, $qtyLeft, (string) $row->change_qty);
+            foreach (['freight', 'other'] as $key) {
+                $parts[$row->id][$key] = CuttingDecimal::share($charges[$key], $qtyLeft, (string) $row->change_qty);
+                $charges[$key] = Money::sub($charges[$key], $parts[$row->id][$key]);
+            }
             $amountLeft = bcsub($amountLeft, $seed[$row->id], 4); $qtyLeft = bcsub($qtyLeft, (string) $row->change_qty, 8);
         }
         // 旧实现只允许整批在库补差；折入原来源后把其金额重估为零，保留原流水与审计，避免再次计入。
@@ -105,7 +123,7 @@ class PurchaseCostInventoryRecalculator
         }
         if (! $stable) $this->fail('成本来源重算尚未收敛，请核对制造及退回的实际来源。');
         $this->physicalCosts = $this->derivePhysicalCosts($costs);
-        $updates = $this->inventoryUpdates($costs);
+        $updates = $this->inventoryUpdates($costs, $parts);
         $manufacturingChanges = $this->manufacturing->plannedChanges($costs);
         $purchaseChanges = app(PurchaseCostPurchaseProjectionService::class)->plannedChanges($costs);
         $summary = array_replace($this->summary(array_merge($updates, $manufacturingChanges)), $this->sales->impactSummary($costs));
@@ -417,7 +435,7 @@ class PurchaseCostInventoryRecalculator
         return $result;
     }
 
-    private function inventoryUpdates(array $costs): array
+    private function inventoryUpdates(array $costs, array $parts): array
     {
         $updates = []; $totals = []; $affected = []; $cuttingReceipts = [];
         foreach ($this->rows as $id => $row) {
@@ -435,7 +453,16 @@ class PurchaseCostInventoryRecalculator
                 $cuttingReceipts[$key] = true;
                 $unit = Money::normalize(bcdiv($costs[$id], $quantity, 9), 8);
             }
-            $updates[] = $this->update('erp_inventory_transaction_items', $row, ['cost_amount' => $costs[$id], 'unit_cost' => $unit]);
+            $after = ['cost_amount' => $costs[$id], 'unit_cost' => $unit];
+            if ($row->source_type === 'purchase_receipt' && $row->purchase_amount_snapshot !== null
+                && in_array($row->transaction_type, ['purchase_receipt_posting', 'purchase_receipt_quality_release'], true)) {
+                // 分项随正式重估在采购日志保留前后值，其他来源不触碰其原始快照。
+                $after += PurchaseFinancialFactService::costBreakdown(
+                    $costs[$id], $parts[$id]['freight'] ?? $row->freight_amount_snapshot,
+                    $parts[$id]['other'] ?? $row->other_purchase_cost_amount_snapshot
+                );
+            }
+            $updates[] = $this->update('erp_inventory_transaction_items', $row, $after);
         }
         foreach (InventoryBalance::query()->whereIntegerInRaw('item_id', array_keys($this->items))->orderBy('id')->lockForUpdate()->get() as $balance) {
             $total = $totals[$this->locator($balance)] ?? ['qty' => '0', 'old' => '0', 'new' => '0'];

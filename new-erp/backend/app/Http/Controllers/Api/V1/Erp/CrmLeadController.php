@@ -18,7 +18,6 @@ use App\Services\Erp\Crm\CrmProgressApplicationService;
 use App\Services\Erp\Crm\CrmCustomerPoolService;
 use App\Services\Erp\Crm\CrmSalesDelegationService;
 use App\Services\Erp\Crm\CrmListViewQueryService;
-use App\Services\Erp\Crm\CrmSalesStaffService;
 use App\Services\Erp\Crm\CrmTeamApplicationService;
 use App\Services\Erp\TradePlatformApplicationService;
 use Illuminate\Http\Request;
@@ -29,22 +28,35 @@ final class CrmLeadController extends Controller
 {
     public function __construct(private readonly CrmLeadApplicationService $leads) {}
 
-    public function metadata(Request $request, CrmAssignmentAccessService $assignments, CrmSalesStaffService $staff, CrmCustomerAccessService $access)
+    public function metadata(Request $request, CrmAssignmentAccessService $assignments, CrmCustomerAccessService $access)
     {
         $actor = $this->user($request, 'crm.lead.view');
-        $dept = $staff->departmentOf((int) $actor->legacy_id);
+        $dept = $assignments->salesDepartment((int) $actor->legacy_id);
         $grant = $assignments->activeGrant($actor);
         $entryDepartmentIds = $assignments->expandDepartments(array_unique(array_filter(array_merge([$dept], $grant?->department_ids ?? [], $assignments->managedDepartments($actor)))));
         $poolDepartmentIds = $assignments->visiblePoolDepartments($actor, $dept, $access->dataScope($actor, 'crm.lead.view'));
         $ids = array_unique(array_merge($entryDepartmentIds, $poolDepartmentIds));
         $query = CrmLead::query();
         $this->leads->applyVisible($query, $actor);
-        $metadata = CrmNineStepCatalog::metadata('lead');
-        $channels = array_values(array_unique(array_merge($metadata['source_channels'], $grant?->channels ?? [], (clone $query)->whereNotNull('source_channel')->distinct()->pluck('source_channel')->all())));
+        $metadata = CrmNineStepCatalog::metadataForDepartment('lead', $dept);
+        // 历史字典只扫描一次授权范围。筛选兼容历史币种，新增表单只使用启用币种。
+        $fields = DB::query()->selectRaw("'source_channel' AS field_name")
+            ->unionAll(DB::query()->selectRaw("'lead_type'"))->unionAll(DB::query()->selectRaw("'trade_type'"))
+            ->unionAll(DB::query()->selectRaw("'currency'"));
+        $values = (clone $query)->toBase()->crossJoinSub($fields, 'fields')
+            ->selectRaw("fields.field_name, CASE fields.field_name
+                WHEN 'source_channel' THEN source_channel WHEN 'lead_type' THEN lead_type WHEN 'currency' THEN currency ELSE trade_type END AS field_value")
+            ->groupBy('fields.field_name', 'field_value')->havingRaw('field_value IS NOT NULL')
+            ->orderByRaw('MIN(erp_crm_leads.id)')->get()->groupBy('field_name');
+        $channels = array_values(array_unique(array_merge($metadata['source_channels'], $grant?->channels ?? [], $values->get('source_channel', collect())->pluck('field_value')->all())));
         $dictionaries = [];
-        foreach (['lead_type', 'trade_type'] as $field) $dictionaries[$field] = (clone $query)->whereNotNull($field)->distinct()->limit(100)->pluck($field)->all();
-        $dictionaries['customer_tags'] = (clone $query)->whereNotNull('customer_tags')->select('customer_tags')->limit(500)->get()->pluck('customer_tags')->flatten()->unique()->values()->all();
-        $dictionaries['custom_tags'] = (clone $query)->where('created_by_legacy_id', $actor->legacy_id)->whereNotNull('custom_tags')->select('custom_tags')->limit(500)->get()->pluck('custom_tags')->flatten()->unique()->values()->all();
+        foreach (['lead_type', 'trade_type'] as $field) $dictionaries[$field] = $values->get($field, collect())->take(100)->pluck('field_value')->all();
+        // 空数组也占原先的 500 行样本名额，不能先跳过空数组再取样。
+        foreach (['customer_tags', 'custom_tags'] as $field) {
+            $tags = (clone $query)->when($field === 'custom_tags', fn ($q) => $q->where('created_by_legacy_id', $actor->legacy_id))
+                ->whereNotNull($field)->limit(500)->toBase()->pluck($field);
+            $dictionaries[$field] = $tags->map(fn ($raw) => json_decode($raw, true))->flatten()->unique()->values()->all();
+        }
         $dictionaries['business_lines'] = CrmBusinessLineOptions::forVisibleRecords(leads: $query);
         $abilities = [];
         foreach (['create', 'edit', 'assign', 'transfer', 'recycle', 'claim', 'follow', 'pool', 'invalidate'] as $action) $abilities[$action] = $access->can($actor, 'crm.lead.'.$action);
@@ -57,9 +69,10 @@ final class CrmLeadController extends Controller
         $abilities['claim'] = $abilities['claim'] && ($super || ($isSales && $assignments->accepting((int) $actor->legacy_id))
             || ($grant && in_array('claim', $grant->actions, true)));
         return response()->json(['data' => [
-            'can_self_delegate' => $isSales,
+            'can_self_delegate' => app(CrmSalesDelegationService::class)->canSelfDelegate($actor),
             ...$metadata, 'statuses' => CrmLeadApplicationService::STATUSES,
-            'source_channels' => $channels, 'trade_types' => array_values(array_unique(array_merge(['内贸销售', '内贸业务', '外贸'], $dictionaries['trade_type']))),
+            'source_channels' => $channels, 'trade_types' => array_values(array_unique(array_merge($metadata['trade_types'], $dictionaries['trade_type']))),
+            'currency_filters' => array_values(array_unique(array_merge($metadata['currencies'], $values->get('currency', collect())->pluck('field_value')->filter()->all()))),
             'lead_types' => array_values(array_unique(array_merge(['普通咨询'], $dictionaries['lead_type']))),
             'customer_tags' => $dictionaries['customer_tags'], 'custom_tags' => $dictionaries['custom_tags'],
             'dictionaries' => ['business_lines' => $dictionaries['business_lines']],
@@ -70,7 +83,8 @@ final class CrmLeadController extends Controller
             'entry_methods' => ['self' => '销售自录', 'operations' => '运营代录'],
             'entry_department_ids' => $entryDepartmentIds,
             'departments' => DB::table('erp_departments')->whereIn('legacy_id', $ids)->whereNull('deleted_at')->where('status', 'normal')
-                ->orderBy('sort')->orderBy('legacy_id')->get(['legacy_id as id', 'parent_legacy_id as parent_id', 'name'])->map(fn ($d) => (array) $d + ['trade_type' => CrmNineStepCatalog::tradeType((int) $d->id)]),
+                ->orderBy('sort')->orderBy('legacy_id')->get(['legacy_id as id', 'legacy_id', 'parent_legacy_id as parent_id', 'name', 'trade_type'])
+                ->map(fn ($d) => (array) $d + ['effective_trade_type' => CrmNineStepCatalog::tradeType((int) $d->id)]),
             'current_user' => ['id' => (int) $actor->legacy_id, 'name' => ($actor->nickname ?? null) ?: $actor->username,
                 'department_legacy_id' => $dept, 'department_name' => $access->departmentName($dept), 'is_sales' => $isSales],
             'abilities' => $abilities, 'automatic_recycle_enabled' => false,
@@ -91,7 +105,7 @@ final class CrmLeadController extends Controller
             'customer_tag' => 'nullable|string|max:80', 'custom_tag' => 'nullable|string|max:80',
             'due' => 'nullable|in:today,overdue,pending', 'per_page' => 'nullable|integer|min:1|max:100', 'page' => 'nullable|integer|min:1',
         ] + CrmListViewQueryService::rules('leads'));
-        $query = CrmLead::query()->with(['customer', 'attachments', 'latestFollowup']);
+        $query = CrmLead::query()->with(['customer', 'attachments']);
         $this->leads->applyVisible($query, $actor);
         if (!empty($data['customer_pool'])) $query->whereIn('customer_pool', app(CrmCustomerPoolService::class)->queryNames($data['customer_pool']));
         $handlingOwners = array_merge([(int) $actor->legacy_id], app(CrmSalesDelegationService::class)->activeOwnerIds($actor));
@@ -123,8 +137,8 @@ final class CrmLeadController extends Controller
         elseif (in_array($tab, ['pending_assignment', 'pending_review', 'public_pool', 'draft'], true)) $query->where('status', $tab);
         $query->orderByDesc('id');
         CrmListViewQueryService::apply($query, $data);
-        $this->leads->withRecycleOrigin($query);
-        $page = $query->paginate((int) ($data['per_page'] ?? 10))->through(fn ($lead) => $this->leads->present($lead, $actor));
+        $page = $query->paginate((int) ($data['per_page'] ?? 10), total: $statistics['tabs'][$tab] ?? $statistics['tabs']['all']);
+        $page->setCollection(collect($this->leads->presentMany($page->getCollection(), $actor)));
         return response()->json($page->toArray() + $statistics);
     }
 
@@ -254,7 +268,7 @@ final class CrmLeadController extends Controller
             'detail_address' => 'nullable|string|max:500', 'full_address' => 'nullable|string|max:500', 'trade_type' => 'nullable|string|max:80',
             'department_legacy_id' => 'nullable|integer|min:1', 'source_channel' => 'nullable|string|max:120', 'lead_type' => 'nullable|string|max:80',
             'is_new_inquiry' => 'nullable|boolean', 'customer_pool' => 'nullable|string|max:80',
-            'expected_amount' => 'nullable|numeric|min:0|max:9999999999999999.99', 'currency' => 'nullable|string|size:3',
+            'expected_amount' => 'nullable|numeric|min:0|max:9999999999999999.99', 'currency' => 'nullable|string|max:10',
             'content' => 'nullable|string|max:100000', 'demand_summary' => 'nullable|string|max:5000',
             'platform_legacy_id' => 'nullable|integer|min:1', 'platform_buyer_id' => 'nullable|string|max:160',
             'next_contact_at' => 'nullable|date', 'next_plan' => 'nullable|string|max:5000',

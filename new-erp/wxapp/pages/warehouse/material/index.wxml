@@ -273,6 +273,16 @@
                 bindtap="disposition"
               >{{item.disposition.action === option.value ? '✓ ' : ''}}{{option.label}}</view>
             </view>
+            <block wx:if="{{item.disposition.action === 'supplier_return'}}">
+              <block wx:for="{{supplierReturnFields}}" wx:for-item="field" wx:key="key">
+                <view class="warehouse-title">{{field.label}}</view>
+                <view class="material-choice">
+                  <view wx:for="{{field.options}}" wx:for-item="option" wx:key="code"
+                    class="{{item.disposition[field.key] === option.code ? 'chosen' : ''}}"
+                    data-id="{{item.id}}" data-field="{{field.key}}" data-value="{{option.code}}" bindtap="disposition">{{option.label}}</view>
+                </view>
+              </block>
+            </block>
             <view wx:if="{{item.disposition.action === 'rework'}}" class="warehouse-title">返工起始工序</view>
             <view wx:if="{{item.disposition.action === 'rework'}}" class="material-choice">
               <view wx:for="{{item.rework_operations}}" wx:for-item="op" wx:key="sequence"

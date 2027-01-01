@@ -8,11 +8,13 @@ use App\Models\Erp\CrmDrawingRequest;
 use App\Models\Erp\CrmLead;
 use App\Models\Erp\CrmOpportunity;
 use App\Models\Erp\CrmOpportunityFile;
+use App\Models\Erp\CrmOpportunityOrder;
 use App\Models\Erp\SalesCustomer;
-use App\Models\Erp\SalesOrder;
+use App\Models\Erp\SalesCustomerContact;
 use App\Services\Erp\SalesOrderVisibilityService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -22,6 +24,7 @@ use Illuminate\Validation\ValidationException;
 final class CrmOpportunityApplicationService
 {
     private ?OpportunityOrderEligibilityService $orderEligibilityService = null;
+    private const CONTACT_COLUMNS = ['id', 'contact_name', 'mobile', 'phone', 'email', 'wechat', 'position', 'status'];
     public const STAGES = CrmNineStepCatalog::OPPORTUNITY;
     public const STATUSES = ['open' => '进行中', 'won' => '已成交', 'lost' => '已丢单'];
     public const FILE_CATEGORIES = ['requirement' => '需求', 'solution' => '方案', 'quotation' => '报价', 'contract' => '合同'];
@@ -86,6 +89,11 @@ final class CrmOpportunityApplicationService
         return $this->orderEligibility()->orderCustomerContext($opportunityId, $customerId, $actor, $lock);
     }
 
+    public function preloadCollaborations(iterable $opportunities, object $actor): void
+    {
+        $this->orderEligibility()->preloadCollaborations($opportunities, $actor);
+    }
+
     public function abilities(CrmOpportunity $opportunity, object $actor, bool $lockCollaboration = false): array
     {
         $abilities = $this->orderEligibility()->abilities($opportunity, $actor, $lockCollaboration);
@@ -104,12 +112,12 @@ final class CrmOpportunityApplicationService
             ->orWhere(fn ($delegated) => $this->leads->applyDelegated($delegated, $actor)));
     }
 
-    public function canConvert(CrmLead $lead, object $actor): bool
+    public function canConvert(CrmLead $lead, object $actor, ?bool $hasOpportunity = null): bool
     {
         return $this->customers->can($actor, 'crm.opportunity.create') && $this->customers->can($actor, 'crm.lead.view')
             && $lead->status === 'active'
             && $lead->customer_id && ($this->managesOwner((int) $lead->owner_legacy_id, (int) $lead->department_legacy_id, $actor, 'crm.opportunity.create') || $this->leads->delegated($lead, $actor))
-            && !CrmOpportunity::query()->where('source_lead_id', $lead->id)->exists();
+            && !($hasOpportunity ?? CrmOpportunity::query()->where('source_lead_id', $lead->id)->exists());
     }
 
     public function owners(array $filters, object $actor)
@@ -126,12 +134,124 @@ final class CrmOpportunityApplicationService
         return $this->staff->options(trim((string) ($filters['keyword'] ?? '')), (int) ($filters['per_page'] ?? 10), $ids);
     }
 
+    public function suggestName(array $data, object $actor): array
+    {
+        if (empty($data['opportunity_id']) && empty($data['source_lead_id']) && trim((string) ($data['demand_summary'] ?? '')) === '') {
+            abort(422, '请先填写采购需求，再提炼商机名称。');
+        }
+        $opportunity = null;
+        if (!empty($data['opportunity_id'])) {
+            $this->permission($actor, 'crm.opportunity.view');
+            $opportunity = $this->visible((int) $data['opportunity_id'], $actor);
+        }
+        return $this->nameSuggestion($data, $actor, $opportunity, true);
+    }
+
+    /** 预览显式选择的对象必须可见。转化、代班或编辑并不自动授予整个客户或来源线索的读权。 */
+    private function nameSuggestion(array $data, object $actor, ?CrmOpportunity $opportunity, bool $preview = false, ?string $customerKind = null): array
+    {
+        $context = array_intersect_key($data, array_flip(['demand_summary', 'business_line', 'trade_type']));
+        // 代班编辑可能没有客户详情读权，保存时只带入已核实的类型，不能为提炼绕过可见范围。
+        if ($customerKind) $context['customer_kind'] = $customerKind;
+        if ($opportunity) {
+            $this->permission($actor, 'crm.opportunity.view');
+            $context += $opportunity->only(['demand_summary', 'business_line', 'trade_type', 'customer_name', 'contact_name']);
+            $context['opportunity_id'] = $opportunity->id;
+        }
+        $leadId = (int) ($data['source_lead_id'] ?? $opportunity?->source_lead_id);
+        $lead = null;
+        if ($leadId) {
+            if ($this->customers->can($actor, 'crm.lead.view')) {
+                $query = CrmLead::query();
+                $this->leads->applyVisible($query, $actor);
+                $lead = $query->find($leadId, ['id', 'customer_id']);
+            }
+            abort_if($preview && !empty($data['source_lead_id']) && !$lead, 404, '来源线索不可用。');
+            abort_if($opportunity && $leadId !== (int) $opportunity->source_lead_id, 422, '来源线索与商机不匹配。');
+            if ($lead) $context['source_lead_id'] = $leadId;
+        }
+        $customerId = (int) ($data['customer_id'] ?? $opportunity?->customer_id ?? $lead?->customer_id);
+        if ($customerId) {
+            $visible = false;
+            if ($this->customers->can($actor, 'sales.customer')) {
+                $query = SalesCustomer::query()->whereKey($customerId);
+                $this->customers->applyVisible($query, $actor);
+                $visible = $query->exists();
+            }
+            abort_if($preview && !empty($data['customer_id']) && !$visible, 404, '客户不可用。');
+            abort_if(($opportunity && $customerId !== (int) $opportunity->customer_id)
+                || ($lead && $customerId !== (int) $lead->customer_id), 422, '客户与来源不匹配。');
+            if ($visible) $context['customer_id'] = $customerId;
+        }
+        // 即使将来由另一个业务事务调用，也只能在持锁时使用本地规则。
+        return app(CrmOpportunityNamingService::class)->suggestForPayload($context, DB::transactionLevel() === 0, $actor);
+    }
+
+    private function resolveName(array $data, object $actor, ?CrmOpportunity $current, SalesCustomer $customer): array
+    {
+        if (!$current && empty($data['source_lead_id']) && trim((string) ($data['demand_summary'] ?? '')) === '') {
+            abort(422, '请填写采购需求，以便自动提炼商机名称。');
+        }
+        $regenerate = !empty($data['regenerate_name']);
+        $changed = array_key_exists('demand_summary', $data)
+            && trim((string) $data['demand_summary']) !== trim((string) $current?->demand_summary);
+        $name = trim((string) ($data['name'] ?? ''));
+        unset($data['name']);
+        // 未改需求的普通编辑连历史名称也不重写。显式预览成功后直接使用该次结果，避免二次扣费。
+        if ($current && !$changed && !$regenerate && empty($data['name_previewed'])) return $data;
+        $previewed = !$regenerate && (!$current || !empty($data['name_previewed']) || $name !== $current->name)
+            && app(CrmOpportunityNamingService::class)->isValidName($name, $customer->customer_kind, [
+                $customer->contact_name, $current?->contact_name,
+                $customer->customer_kind === 'enterprise' ? null : $customer->customer_name,
+            ]);
+        $data['name'] = $previewed ? $name : $this->nameSuggestion($data, $actor, $current, customerKind: $customer->customer_kind)['name'];
+        if (trim($data['name']) === '') $data['name'] = '通用 咨询';
+        return $data;
+    }
+
+    private function assertEditable(CrmOpportunity $opportunity, array $data, object $actor, bool $lock): void
+    {
+        $this->version($opportunity, $data);
+        abort_unless($this->abilities($opportunity, $actor, $lock)['edit'], 403, '当前商机状态或归属不允许修改。');
+        abort_if(trim((string) ($data['reason'] ?? '')) === '', 422, '修改商机必须填写原因。');
+        abort_if(isset($data['customer_id']) && (int) $data['customer_id'] !== (int) $opportunity->customer_id, 422, '商机不能更换客户。');
+        abort_if(array_key_exists('source_lead_id', $data) && (int) $data['source_lead_id'] !== (int) $opportunity->source_lead_id, 422, '商机不能更换来源线索。');
+    }
+
     public function save(?int $id, array $data, object $actor): CrmOpportunity
     {
         $this->permission($actor, $id ? 'crm.opportunity.edit' : 'crm.opportunity.create');
         if (!$id && empty($data['source_lead_id'])) {
             abort_unless($this->customers->can($actor, 'sales.customer'), 403, '直接新建商机需要客户查看权限。');
         }
+        // 先只读预检，防止未授权的 ID 进入提炼上下文。外部调用只做一次，锁内再复核版本和权限。
+        $lead = null;
+        $current = $id ? $this->visible($id, $actor) : null;
+        if ($current) {
+            $this->assertEditable($current, $data, $actor, false);
+        } else {
+            $existing = CrmOpportunity::query()->where('request_key', $data['request_key'])->first();
+            if ($existing) return $this->creationReplay($existing, $data, $actor);
+            if (!empty($data['source_lead_id'])) {
+                $this->leads->permission($actor, 'crm.lead.view');
+                $lead = $this->leads->visible((int) $data['source_lead_id'], $actor);
+                $converted = CrmOpportunity::query()->where('source_lead_id', $lead->id)->value('id');
+                if ($converted) return $this->visible((int) $converted, $actor);
+                $this->leads->version($lead, ['version' => $data['source_lead_version'] ?? 0]);
+                abort_unless($this->canConvert($lead, $actor, false), 403, '无权将该线索转为商机。');
+                abort_unless((int) $lead->customer_id === (int) $data['customer_id'], 422, '来源线索不属于当前客户。');
+            }
+        }
+        $customer = SalesCustomer::query()->findOrFail($current?->customer_id ?? $data['customer_id']);
+        if (!$current && empty($data['source_lead_id'])) {
+            abort_unless($this->customers->directOpportunityRelation($customer, $actor, $this->customers->relation($customer, $actor)),
+                403, '无权为该客户新建商机。');
+        }
+        abort_if(in_array($customer->status, ['disabled', 'blacklisted'], true), 422, '该客户已停用或列入黑名单。');
+        // 无效币种先于外部命名调用拦截。事务内按锁定后的来源和商机原值再次核验。
+        if (blank($data['currency'] ?? null)) unset($data['currency']);
+        $this->opportunityCurrency($data['currency'] ?? $lead?->currency, $current?->currency);
+        $data = $this->resolveName($data, $actor, $current, $customer);
         try {
             return DB::transaction(function () use ($id, $data, $actor) {
                 $lead = null;
@@ -150,13 +270,7 @@ final class CrmOpportunityApplicationService
                     }
                 }
                 $opportunity = $id ? $this->visible($id, $actor, true) : new CrmOpportunity;
-                if ($id) {
-                    $this->version($opportunity, $data);
-                    abort_unless($this->abilities($opportunity, $actor, true)['edit'], 403, '当前商机状态或归属不允许修改。');
-                    abort_if(trim((string) ($data['reason'] ?? '')) === '', 422, '修改商机必须填写原因。');
-                    abort_if(isset($data['customer_id']) && (int) $data['customer_id'] !== (int) $opportunity->customer_id, 422, '商机不能更换客户。');
-                    abort_if(array_key_exists('source_lead_id', $data) && (int) $data['source_lead_id'] !== (int) $opportunity->source_lead_id, 422, '商机不能更换来源线索。');
-                }
+                if ($id) $this->assertEditable($opportunity, $data, $actor, true);
                 $customer = SalesCustomer::query()->lockForUpdate()->findOrFail($id ? $opportunity->customer_id : $data['customer_id']);
                 abort_if(in_array($customer->status, ['disabled', 'blacklisted'], true), 422, '该客户已停用或列入黑名单。');
                 $customerRelation = $this->customers->relation($customer, $actor);
@@ -174,8 +288,10 @@ final class CrmOpportunityApplicationService
                 if (!$id) {
                     $defaults = $lead ? ['contact_id' => $lead->contact_id,
                         'expected_amount' => $lead->expected_amount, 'currency' => $lead->currency, 'demand_summary' => $lead->demand_summary,
+                        'first_contact_at' => $lead->first_contact_at, 'last_contact_at' => $lead->last_contact_at,
+                        'latest_followup_summary' => $lead->latest_followup_summary,
                         'next_contact_at' => $lead->next_contact_at, 'next_plan' => $lead->next_plan] : [];
-                    $opportunity->fill($defaults + ['currency' => 'CNY']);
+                    $opportunity->fill($defaults);
                     $opportunity->fill(['opportunity_no' => 'OP'.now()->format('Ymd').strtoupper(Str::random(10)), 'request_key' => $data['request_key'],
                         'customer_id' => $customer->id, 'customer_name' => $customer->customer_name, 'source_lead_id' => $lead?->id,
                         'source_lead_no' => $lead?->lead_no, 'source_snapshot' => $lead?->attributesToArray(), 'trade_type' => $lead?->trade_type, 'status' => 'open',
@@ -434,27 +550,87 @@ final class CrmOpportunityApplicationService
 
     public function present(CrmOpportunity $opportunity, object $actor): array
     {
-        $abilities = $this->abilities($opportunity, $actor);
+        return $this->presentRow($opportunity, $actor, null);
+    }
+
+    /** 只处理已分页、已按商机可见范围过滤且预载 customer 的对象。 */
+    public function presentMany(Collection $opportunities, object $actor): Collection
+    {
+        if ($opportunities->isEmpty()) return collect();
+        $this->preloadCollaborations($opportunities, $actor);
+        $abilities = $opportunities->mapWithKeys(fn ($opportunity) => [$opportunity->id => $this->abilities($opportunity, $actor)]);
+        $visible = $opportunities->filter(fn ($opportunity) => $abilities[$opportunity->id]['view']);
+        $ids = $visible->pluck('id')->all();
+        $page = ['abilities' => $abilities];
+        if ($ids) {
+            $page['followups'] = CrmFollowupTimeline::latest([], $visible->pluck('source_lead_id', 'id')->all());
+            $page['files'] = CrmOpportunityFile::query()->available()->whereIn('opportunity_id', $ids)
+                ->selectRaw('opportunity_id, COUNT(*) AS qty')->groupBy('opportunity_id')->pluck('qty', 'opportunity_id');
+            $page['orders'] = $this->visibleOrderCounts($ids, $actor);
+            $page['customers'] = $this->customers->abilitiesForMany($visible->pluck('customer'), $actor);
+            $page['contacts'] = $this->delegatedContacts($visible, $actor, $page['customers']);
+        }
+        return $opportunities->map(fn ($opportunity) => $this->presentRow($opportunity, $actor, $page));
+    }
+
+    private function visibleOrderCounts(array $ids, object $actor): array
+    {
+        if (!$this->customers->can($actor, 'sales_order.view')) return [];
+        // 关联表对 order_id 唯一。仍从销售订单自身的含共享范围过滤，商机可见不授予订单读权。
+        return CrmOpportunityOrder::query()->whereIn('opportunity_id', $ids)
+            ->whereHas('order', fn ($orders) => app(SalesOrderVisibilityService::class)->apply($orders, $actor, true))
+            ->selectRaw('opportunity_id, COUNT(*) AS qty')->groupBy('opportunity_id')->pluck('qty', 'opportunity_id')->all();
+    }
+
+    private function delegatedContacts(Collection $opportunities, object $actor, array $customers): Collection
+    {
+        $full = $restricted = [];
+        foreach ($opportunities as $opportunity) {
+            if (!$opportunity->customer || !$this->delegated($opportunity, $actor)) continue;
+            if ($customers[$opportunity->customer_id]['view']) $full[] = $opportunity->customer_id;
+            elseif ($opportunity->contact_id) $restricted[] = $opportunity->contact_id;
+        }
+        if (!$full && !$restricted) return collect();
+        return SalesCustomerContact::query()->where('status', 'enabled')
+            ->where(fn ($q) => $q->whereIn('customer_id', array_unique($full))->orWhereIn('id', array_unique($restricted)))
+            ->orderByDesc('is_default')->orderBy('id')->get(['customer_id', ...self::CONTACT_COLUMNS])->groupBy('customer_id');
+    }
+
+    private function presentRow(CrmOpportunity $opportunity, object $actor, ?array $page): array
+    {
+        $abilities = $page['abilities'][$opportunity->id] ?? $this->abilities($opportunity, $actor);
         if (!$abilities['view']) {
             // 保存与幂等重放不能另授查看权；无当前权限时只确认已办结果。
             return $opportunity->only(['id', 'opportunity_no', 'owner_legacy_id', 'owner_name']) + ['abilities' => $abilities];
         }
         $row = $opportunity->attributesToArray();
-        if (!$row['latest_followup_summary']) $row['latest_followup_summary'] = $opportunity->latestFollowup?->content;
-        $row['latest_followup_content'] = $opportunity->latestFollowup?->content;
-        $row['latest_followup_at'] = $opportunity->latestFollowup?->contacted_at?->toDateTimeString() ?? $opportunity->last_contact_at?->toDateTimeString();
+        $followups = $page['followups'] ?? CrmFollowupTimeline::latest([], [$opportunity->id => $opportunity->source_lead_id]);
+        $latest = $followups->get('opportunity:'.$opportunity->id);
+        if ($latest) $row['latest_followup_summary'] = mb_substr((string) $latest->content, 0, 2000);
+        $row['latest_followup_content'] = $latest?->content;
+        $row['latest_followup_at'] = $latest?->contacted_at?->toDateTimeString() ?? $opportunity->last_contact_at?->toDateTimeString();
         unset($row['source_snapshot'], $row['request_key']);
         $customer = $opportunity->customer;
         $row['delegated'] = $this->delegated($opportunity, $actor);
         $row['delegated_owner'] = $row['delegated'] ? ['id' => (int) $opportunity->owner_legacy_id, 'name' => $opportunity->owner_name,
             'department_legacy_id' => $opportunity->department_legacy_id, 'department_name' => $this->customers->departmentName($opportunity->department_legacy_id)] : null;
-        $row['customer'] = $customer && $this->customers->relation($customer, $actor) !== null
+        $customerVisible = $customer && ($page === null
+            ? $this->customers->relation($customer, $actor) !== null
+            : $page['customers'][$customer->id]['view']);
+        $row['customer'] = $customerVisible
             ? $customer->only(['id', 'customer_code', 'customer_name', 'owner_name', 'crm_version']) : ($customer ? $this->customers->masked($customer) : null);
         if ($row['delegated'] && $customer) {
             $row['customer'] = $customer->only(['id', 'customer_code', 'customer_name', 'customer_kind', 'status', 'owner_legacy_id', 'owner_name']);
-            $contacts = $customer->contacts()->where('status', 'enabled');
-            if ($this->customers->relation($customer, $actor) === null) $contacts->whereKey($opportunity->contact_id ?: 0);
-            $row['contacts'] = $contacts->orderByDesc('is_default')->orderBy('id')->get(['id', 'contact_name', 'mobile', 'phone', 'email', 'wechat', 'position', 'status'])->toArray();
+            if ($page === null) {
+                $contacts = $customer->contacts()->where('status', 'enabled');
+                if (!$customerVisible) $contacts->whereKey($opportunity->contact_id ?: 0);
+                $row['contacts'] = $contacts->orderByDesc('is_default')->orderBy('id')->get(self::CONTACT_COLUMNS)->toArray();
+            } else {
+                // 同一客户的不同商机可能指定不同联系人，代班只读本商机指定的联系人。
+                $contacts = $page['contacts']->get($customer->id, collect());
+                if (!$customerVisible) $contacts = $contacts->where('id', $opportunity->contact_id ?: 0);
+                $row['contacts'] = $contacts->map(fn ($contact) => $contact->only(self::CONTACT_COLUMNS))->values()->all();
+            }
         }
         $row['source_lead'] = $opportunity->source_lead_id ? ['id' => $opportunity->source_lead_id, 'lead_no' => $opportunity->source_lead_no] : null;
         $row['stage'] = CrmNineStepCatalog::normalizeStage('opportunity', $opportunity->stage, $opportunity->department_legacy_id);
@@ -464,13 +640,9 @@ final class CrmOpportunityApplicationService
         $row['department_name'] = $this->customers->departmentName($opportunity->department_legacy_id);
         $row['stage_age_days'] = $opportunity->stage_entered_at ? (int) $opportunity->stage_entered_at->diffInDays($opportunity->lost_at ?? $opportunity->won_at ?? now()) : 0;
         $row['stage_days'] = $row['stage_age_days'];
-        $row['files_count'] = $opportunity->files()->available()->count();
-        $row['orders_count'] = 0;
-        if ($this->customers->can($actor, 'sales_order.view')) {
-            $orders = SalesOrder::query()->whereHas('crmOpportunityOrder', fn ($link) => $link->where('opportunity_id', $opportunity->id));
-            app(SalesOrderVisibilityService::class)->apply($orders, $actor, true);
-            $row['orders_count'] = $orders->count();
-        }
+        $row['files_count'] = $page === null ? $opportunity->files()->available()->count() : (int) $page['files']->get($opportunity->id, 0);
+        $orders = $page['orders'] ?? $this->visibleOrderCounts([$opportunity->id], $actor);
+        $row['orders_count'] = (int) ($orders[$opportunity->id] ?? 0);
         $row['abilities'] = $abilities + ['progress' => $abilities['stage']];
         return $row;
     }
@@ -561,11 +733,19 @@ final class CrmOpportunityApplicationService
         $opportunity->department_legacy_id = $department;
     }
 
+    private function opportunityCurrency(?string $currency, ?string $current): string
+    {
+        $code = CrmCurrencyService::forWrite($currency, $current);
+        // 现有商机列仅能保存三位，不能截断较长的财务档案编码。
+        abort_if(mb_strlen($code) > 3, 422, '商机币种编码不能超过三位。');
+
+        return $code;
+    }
+
     private function validateContactAndPlan(CrmOpportunity $opportunity): void
     {
         abort_if(trim((string) $opportunity->name) === '', 422, '请填写商机名称。');
-        $opportunity->currency = strtoupper(trim((string) ($opportunity->currency ?: 'CNY')));
-        abort_unless((bool) preg_match('/^[A-Z]{3}$/', $opportunity->currency), 422, '币种须为三位字母代码。');
+        $opportunity->currency = $this->opportunityCurrency($opportunity->currency, $opportunity->getRawOriginal('currency'));
         if ($opportunity->contact_id) {
             $contact = DB::table('erp_sales_customer_contacts')->where('id', $opportunity->contact_id)->where('customer_id', $opportunity->customer_id)->where('status', 'enabled')->first();
             abort_unless($contact, 422, '联系人不属于当前客户或已停用。');

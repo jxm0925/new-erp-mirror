@@ -7,6 +7,7 @@ namespace App\Services\Erp\Crm;
 use App\Models\Erp\CrmStaffProfile;
 use App\Services\Erp\Ai\{AiEvidenceText, AiGatewayService};
 use App\Services\Erp\BusinessStaffService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\{Cache, DB, Validator};
 use Illuminate\Validation\Rule;
@@ -211,6 +212,7 @@ final class CrmStaffProfileAiService
     private function normalize(array $rows, array $evidence, int $days): array
     {
         $items = [];
+        $extra = !empty($evidence['ai_sessions']) ? $this->industryTermsForTags(array_column($rows, 'tag')) : null;
         foreach ($rows as $row) {
             if (!is_array($row) || !is_string($row['group'] ?? null) || !isset(CrmTeamApplicationService::TAG_GROUPS[$row['group']])
                 || !is_string($row['tag'] ?? null) || !is_string($row['reason'] ?? null)
@@ -224,7 +226,7 @@ final class CrmStaffProfileAiService
                 || AiEvidenceText::unsafe($tag) || AiEvidenceText::unsafe($reason)) continue;
 
             if ($evidence) {
-                $reason = $this->aggregateReason($evidence, $group, $tag, $days);
+                $reason = $this->aggregateReason($evidence, $group, $tag, $days, $extra);
                 if ($reason === null) continue;
             }
             $items[$key] = [
@@ -237,7 +239,7 @@ final class CrmStaffProfileAiService
     }
 
     /** 不透传模型的自由文本依据。逐一核对标签在服务端脱敏样本中的实际出现次数，防止回显提问或虚构业绩。 */
-    private function aggregateReason(array $evidence, string $group, string $tag, int $days): ?string
+    private function aggregateReason(array $evidence, string $group, string $tag, int $days, ?array $extra = null): ?string
     {
         $matches = [];
         foreach ($evidence as $source => $entries) {
@@ -249,13 +251,39 @@ final class CrmStaffProfileAiService
             if ($hits) $matches[$source] = CrmStaffTagSnapshot::SOURCES[$source]."{$hits}条";
         }
         if (!$matches) return null;
-        if (isset($matches['ai_sessions']) && !$this->publicTerm($group, $tag)) return null;
+        if (isset($matches['ai_sessions']) && !$this->publicTerm($group, $tag, $extra)) return null;
 
         return mb_substr("近{$days}天样本中，".implode('、', $matches).'涉及该标签。', 0, 120);
     }
 
+    /** 公共词配置不能将员工或联系人的姓名变成可回显的会话标签。仅批量排除与候选词重名的值。 */
+    private function industryTermsForTags(array $tags): array
+    {
+        $terms = app(SystemSettingService::class)->crmIndustryTerms();
+        $tags = array_map('trim', array_filter($tags, 'is_string'));
+        $candidates = array_unique(array_intersect(array_merge(...array_values($terms)), $tags));
+        if (!$candidates) return $terms;
+
+        $identities = null;
+        foreach ([
+            'erp_legacy_admin_users' => ['username', 'nickname'],
+            'erp_sales_customer_contacts' => ['contact_name'],
+            'erp_sales_customers' => ['customer_name', 'contact_name'],
+            'erp_crm_leads' => ['customer_name', 'contact_name'],
+            'erp_crm_opportunities' => ['customer_name', 'contact_name'],
+            'erp_crm_followups' => ['contact_name'],
+        ] as $table => $fields) {
+            foreach ($fields as $field) {
+                $query = DB::table($table)->select($field.' as identity_name')->whereIn($field, $candidates);
+                $identities = $identities ? $identities->union($query) : $query;
+            }
+        }
+        $private = $identities->pluck('identity_name')->map(fn ($name) => mb_strtolower(trim($name)))->flip();
+        return array_map(fn ($list) => array_filter($list, fn ($term) => !$private->has(mb_strtolower($term))), $terms);
+    }
+
     /** 跟进可能复述提问。只要命中聊天，除了公共词和正式目录名，不允许通过 tag 转述员工输入。 */
-    private function publicTerm(string $group, string $tag): bool
+    private function publicTerm(string $group, string $tag, ?array $extra = null): bool
     {
         $terms = [
             'regions' => ['潮汕', '珠三角', '长三角', '华南', '华北', '华中', '华东', '东北', '西北', '西南'],
@@ -266,6 +294,18 @@ final class CrmStaffProfileAiService
             'businesses' => ['井水', '餐饮井水', '井水处理', '工程配套', '渠道销售', '定制设备', '外贸'],
         ];
         if (in_array($tag, $terms[$group], true)) return true;
+        // 只扩展业务类标签，仍须逐字命中脱敏证据，不能将任意行业词放行成人名、语言或地区。
+        $extra ??= $this->industryTermsForTags([$tag]);
+        $industry = match ($group) {
+            'products' => $extra['products'],
+            'industries', 'businesses' => $extra['scenes'],
+            default => [],
+        };
+        if (in_array($tag, $industry, true)
+            || (in_array($group, ['products', 'industries', 'businesses', 'skills'], true)
+                && in_array($tag, $extra['public_terms'], true))) {
+            return !AiEvidenceText::unsafe($tag) && !preg_match('/微信|手机|电话|联系人|地址|先生|女士|经理|公司|收货人|@/u', $tag);
+        }
         return match ($group) {
             'regions' => DB::table('erp_regions')->whereIn('level', [0, 1, 2])->whereIn('name', [$tag, $tag.'省', $tag.'市'])->exists(),
             'products' => DB::table('erp_products')->where('product_name', $tag)->exists(),

@@ -197,6 +197,7 @@ class PurchaseExchangeApplicationService
                 throw ValidationException::withMessages(['replacement_receipt_id' => '只有尚未确认的零应付替换到货单允许修正单位口径。']);
             }
             $source = $order->sourceReceiptItem;
+            $currency = PurchaseCurrencyService::replacementFields($source->receipt->base_currency);
             $baseUnitId = $source?->base_unit_id ?: $source?->item?->unit_id;
             $baseUnitName = $source?->base_unit_name_snapshot ?: $source?->item?->unit?->unit_name;
             $quantity = round((float) $order->exchange_base_qty, 8);
@@ -205,6 +206,7 @@ class PurchaseExchangeApplicationService
             abort_if(bccomp((string) $unitPrice, '9999999999.9999', 8) > 0, 422, '换货成本反算单价超出系统允许范围');
             foreach ($receipt->items as $line) {
                 $line->update([
+                    'currency_snapshot' => $currency['currency_snapshot'],
                     'purchase_unit_id' => $baseUnitId,
                     'purchase_unit_name_snapshot' => $baseUnitName,
                     'conversion_factor_snapshot' => 1,
@@ -219,6 +221,7 @@ class PurchaseExchangeApplicationService
                 ]);
             }
             $receipt->update([
+                ...$currency,
                 'total_receipt_qty' => $quantity,
                 'total_amount' => $order->replacement_inventory_cost,
             ]);
@@ -441,7 +444,7 @@ class PurchaseExchangeApplicationService
             'total_receipt_qty' => $purchaseQty, 'total_qualified_qty' => 0, 'total_unqualified_qty' => 0,
             'total_amount' => $order->replacement_inventory_cost,
             'settlement_mode' => 'replacement_no_charge',
-            'currency_snapshot' => $order->currency_snapshot ?: $source->currency_snapshot ?: 'CNY',
+            ...PurchaseCurrencyService::replacementFields($source->receipt->base_currency),
             'tax_mode_snapshot' => $source->tax_mode_snapshot ?: 'tax_included',
             'replacement_received_base_qty' => $purchaseQty,
             'contract_fulfilled_base_qty' => 0,
@@ -468,7 +471,7 @@ class PurchaseExchangeApplicationService
             'physical_received_base_qty' => $purchaseQty,
             'contract_fulfilled_base_qty' => 0,
             'replacement_received_base_qty' => $purchaseQty,
-            'currency_snapshot' => $order->currency_snapshot ?: $source->currency_snapshot ?: 'CNY',
+            'currency_snapshot' => $receipt->currency_snapshot,
             'tax_mode_snapshot' => $source->tax_mode_snapshot ?: 'tax_included',
             'finance_fact_status' => 'pending',
             'batch_no' => $source->is_stock_item_snapshot ? $this->numbers->next('inventory_batch', 'BAT') : null,

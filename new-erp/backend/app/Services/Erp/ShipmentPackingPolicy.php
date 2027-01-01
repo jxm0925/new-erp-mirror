@@ -35,7 +35,7 @@ final class ShipmentPackingPolicy
                     && app(ShipmentDirectSourcePolicy::class)->hasDirectEvidence($source))) return false;
             if ($line->sales_order_fulfillment_id && DB::table('erp_mfg_work_orders')
                 ->where('sales_fulfillment_id', $line->sales_order_fulfillment_id)->exists()) return false;
-            // 装车节点保留 SN 事实、不生成试水合格；已有试水/打包节点仍由原路线和发运校验执行。
+            // 直发只保留 SN 事实，不生成虚构的质检结果。
         } elseif ($item->serialTrackingMode() === 'required') return false;
         return $workOrderLineIds !== null ? ! array_key_exists((int) $line->sales_order_line_id, $workOrderLineIds)
             : ! DB::table('erp_mfg_work_orders')->where('sales_order_line_id', $line->sales_order_line_id)->exists();
@@ -59,7 +59,25 @@ final class ShipmentPackingPolicy
 
     public function shipmentNodes(?array $route): \Illuminate\Support\Collection
     {
-        return collect($route['operations'] ?? [])->filter(fn ($node) => ($node['execution_context'] ?? 'production') === 'shipment');
+        return collect($route['operations'] ?? [])->filter(fn ($node) => ($node['execution_context'] ?? 'production') === 'shipment')
+            ->map(function ($node) {
+                // 旧冻结路线缺少类型键时，读和建包使用完全相同的兼容值。显式 null 不回退。
+                if (! array_key_exists('shipment_operation_type', $node)) {
+                    $node['shipment_operation_type'] = ShipmentOperationCapabilities::snapshotAttributes($node)['shipment_operation_type_snapshot'];
+                }
+                return $node;
+            })->sortBy('sequence');
+    }
+
+    public static function isPackagingNode(array|object $node): bool
+    {
+        return ShipmentOperationCapabilities::requiresPackaging($node) && ! ShipmentOperationCapabilities::isDispatchStep($node);
+    }
+
+    /** 方案之间互斥，同一方案的各道包装共同执行。其余节点不参与包装方案筛选。 */
+    public static function matchesScheme(array $node, ?int $schemeId): bool
+    {
+        return ! self::isPackagingNode($node) || (int) ($node['packaging_scheme_id'] ?? 0) === (int) $schemeId;
     }
 
     public static function canReturnRepair(?ShipmentRework $repair): bool

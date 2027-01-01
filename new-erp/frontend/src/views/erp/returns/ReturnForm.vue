@@ -75,8 +75,8 @@
               <el-input :value="selectedSource && selectedSource.supplier_name" placeholder="选择原到货批次后自动带出" disabled />
             </el-form-item>
             <el-form-item label="退货原因" required>
-              <el-select v-model="form.return_reason" placeholder="请选择退货原因" style="width: 100%">
-                <el-option v-for="reason in purchaseReasons" :key="reason" :label="reason" :value="reason" />
+              <el-select v-model="form.return_reason" filterable allow-create default-first-option popper-class="return-reason-options" placeholder="选择或输入退货原因" style="width: 100%" @change="checkReasonLength">
+                <el-option v-for="reason in reasonOptions" :key="reason" :label="reason" :value="reason" />
               </el-select>
             </el-form-item>
             <el-form-item class="remark-field" label="退货备注">
@@ -108,7 +108,7 @@
             </div>
           </div>
 
-          <el-table v-loading="loading" :data="sources" border stripe size="mini" highlight-current-row empty-text="当前管理类型下暂无可退到货批次">
+          <el-table v-loading="loading" :data="sources" class="return-table" :cell-style="returnCellStyle" border stripe size="mini" highlight-current-row empty-text="当前管理类型下暂无可退到货批次">
             <el-table-column label="选择" width="58" align="center">
               <template slot-scope="{row}">
                 <el-tooltip :disabled="!purchaseSourceBlocked(row)" :content="purchaseSourceBlockedReason(row)" placement="top">
@@ -186,7 +186,7 @@
             </div>
           </div>
 
-          <el-table :data="selectedLines" border stripe size="mini" empty-text="请在上方勾选需要退货的原采购到货批次">
+          <el-table :data="selectedLines" class="return-table" :cell-style="returnCellStyle" border stripe size="mini" empty-text="请在上方勾选需要退货的原采购到货批次">
             <el-table-column type="index" label="序号" width="54" align="center" />
             <el-table-column label="管理类型" width="100" align="center">
               <template slot-scope="{row}">
@@ -262,7 +262,7 @@
                 <el-input v-model.trim="row.remark" size="mini" maxlength="100" placeholder="请输入备注（非必填）" />
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="68" align="center" fixed="right">
+            <el-table-column label="操作" width="68" align="center">
               <template slot-scope="{$index}">
                 <el-button type="text" size="mini" class="danger-link" icon="el-icon-delete" @click="removePurchaseLine($index)">移除</el-button>
               </template>
@@ -371,8 +371,8 @@
             </div>
             <div class="sales-header-col">
               <span class="field-lbl">退货原因 <b>*</b></span>
-              <el-select v-model="form.return_reason" size="small" placeholder="请选择退货原因" style="width: 100%">
-                <el-option v-for="reason in salesReasons" :key="reason" :label="reason" :value="reason" />
+              <el-select v-model="form.return_reason" filterable allow-create default-first-option popper-class="return-reason-options" size="small" placeholder="选择或输入退货原因" style="width: 100%" @change="checkReasonLength">
+                <el-option v-for="reason in reasonOptions" :key="reason" :label="reason" :value="reason" />
               </el-select>
               <span class="field-lbl">退货类型 <b>*</b></span>
               <el-select v-model="form.return_type" size="small" style="width: 100%">
@@ -410,15 +410,15 @@
                 <el-button size="small" @click="resetSourceFilters">重置</el-button>
               </div>
             </div>
-            <el-table v-loading="loading" :data="sources" border size="mini" highlight-current-row @current-change="chooseSource">
+            <el-table v-loading="loading" :data="sources" class="return-table" :cell-style="returnCellStyle" border size="mini" highlight-current-row @current-change="chooseSource">
               <el-table-column label="" width="48"><template slot-scope="{row}"><el-radio v-model="selectedSourceId" :label="row.id" @change="chooseSource(row)"><span /></el-radio></template></el-table-column>
               <el-table-column prop="sales_order_no" label="订单号" min-width="160" />
               <el-table-column prop="customer_name" label="客户名称" min-width="180" />
               <el-table-column prop="order_date" label="下单日期" width="110" />
               <template v-if="canViewAmounts">
-                <el-table-column label="订单金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.order_amount) }}</template></el-table-column>
-                <el-table-column label="已发货金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.shipped_amount) }}</template></el-table-column>
-                <el-table-column label="已申请退货金额" width="130" align="right"><template slot-scope="{row}">{{ money(row.returned_amount) }}</template></el-table-column>
+                <el-table-column :key="'order-amount'" label="订单金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.order_amount) }}</template></el-table-column>
+                <el-table-column :key="'shipped-amount'" label="已发货金额" width="120" align="right"><template slot-scope="{row}">{{ money(row.shipped_amount) }}</template></el-table-column>
+                <el-table-column :key="'returned-amount'" label="已申请退货金额" width="130" align="right"><template slot-scope="{row}">{{ money(row.returned_amount) }}</template></el-table-column>
               </template>
               <el-table-column prop="shipment_status" label="发货状态" width="100">
                 <template slot-scope="{row}"><el-tag size="mini" :type="statusTag(row.shipment_status)">{{ shipmentStatusText(row.shipment_status) }}</el-tag></template>
@@ -429,17 +429,17 @@
 
           <div class="card sales-lines-card">
             <h3>所选订单明细 <small>（基于原履约物料 快照）</small></h3>
-            <el-table :data="selectedLines" border size="mini">
+            <el-table :data="selectedLines" class="return-table" :cell-style="returnCellStyle" border size="mini">
               <el-table-column label="选择" width="58" align="center"><template slot-scope="{row}"><el-checkbox v-model="row.selected" /></template></el-table-column>
-              <el-table-column prop="product_name" label="Product" min-width="135" />
-              <el-table-column prop="sku_name" label="SKU" min-width="130" />
+              <el-table-column prop="product_name" label="商品" min-width="135" />
+              <el-table-column prop="sku_name" label="规格 SKU" min-width="130" />
               <el-table-column label="原履约物料" min-width="180"><template slot-scope="{row}">{{ row.item_code }} / {{ row.item_name }}</template></el-table-column>
               <el-table-column prop="base_unit_name" label="销售单位" width="85" />
               <el-table-column prop="shipped_qty" label="已发货" width="85" align="right" />
               <el-table-column prop="reserved_return_qty" label="已申请退货" width="95" align="right" />
               <el-table-column prop="available_return_qty" label="可退" width="80" align="right" />
               <el-table-column label="本次退货数量 *" width="130"><template slot-scope="{row}"><el-input-number v-model="row.requested_qty" size="mini" :min="0" :max="Number(row.available_return_qty)" :precision="2" :controls="false" :disabled="!row.selected" /></template></el-table-column>
-              <el-table-column v-if="canViewAmounts && form.return_type === 'refund'" label="退货单价" width="120">
+              <el-table-column v-if="canViewAmounts && form.return_type === 'refund'" :key="'refund-unit-price'" label="退货单价" width="120">
                 <template slot-scope="{row}">
                   <erp-money-input v-if="row.default_refund_unit_price != null" v-model="row.refund_unit_price" number-control size="mini" :min="0" :max="Number(row.default_refund_unit_price)" :precision="4" :controls="false" :disabled="!row.selected" />
                   <span v-else>无权查看</span>
@@ -469,6 +469,7 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeMatches, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import { createPurchaseReturn, listPurchaseReturnSources, listPurchaseReturnSourceSerials, submitPurchaseReturn } from '@/api/erp/purchase'
@@ -478,6 +479,7 @@ import { shipmentStatusText, statusTag } from '@/utils/erpStatus'
 import PurchaseReturnPhysicalPicker from './PurchaseReturnPhysicalPicker.vue'
 
 export default {
+  mixins: [salesRulesMixin],
   components: { PurchaseReturnPhysicalPicker },
   props: { kind: { type: String, required: true } },
   data: () => ({
@@ -510,6 +512,12 @@ export default {
     }
   }),
   computed: {
+    reasonTooLong() { return Array.from(this.form.return_reason || '').length > 160 },
+    reasonOptions() {
+      const list = this.salesRules.return_reasons?.[this.kind] || (this.kind === 'purchase' ? this.purchaseReasons : this.salesReasons)
+      const reason = this.form.return_reason
+      return reason && !list.includes(reason) ? [reason, ...list] : list
+    },
     canCreate() { return this.$can(`${this.kind}_return.create`) },
     canAdvance() { return this.canCreate && this.$can(this.kind === 'purchase' ? 'purchase_return.submit' : 'sales_return.confirm') },
     canViewAmounts() { return this.$can('sales_order.amount.view') || this.$can('finance.view') },
@@ -545,7 +553,7 @@ export default {
     },
     purchaseChecksWithReason() {
       return [
-        { text: '已选择退货原因', ok: !!this.form.return_reason },
+        { text: '已选择退货原因', ok: !!this.form.return_reason?.trim() && !this.reasonTooLong },
         ...this.purchaseChecks
       ]
     },
@@ -567,6 +575,14 @@ export default {
     this.loadSources()
   },
   methods: {
+    checkReasonLength() {
+      if (this.reasonTooLong) this.$message.error('退货原因不能超过 160 个字')
+      return !this.reasonTooLong
+    },
+    returnCellStyle({ column }) {
+      // 退货金额列受权限裁剪，窄屏各单元格直接复用实际列标题，避免按列序号错配标签。
+      return { '--return-label': JSON.stringify(column.label || '选择') }
+    },
     statusTag,
     shipmentStatusText,
     async reserveNumber() {
@@ -815,11 +831,12 @@ export default {
     money(value) { return value == null ? '—' : `¥ ${displayMoney(value)}` },
     async save(advance) {
       if (!this.canCreate || (advance && !this.canAdvance) || this.saving || this.scopeChanging || !this.reservation) return
+      if (!this.checkReasonLength()) return
       if (this.kind === 'purchase' && (!validPurchaseScope(this.form.management_scope) || this.selectedLines.some(row => !purchaseScopeMatches(row, this.form.management_scope)))) {
         return this.$message.error('采购退货明细必须与单据管理类型一致')
       }
       const validations = this.kind === 'purchase' ? this.purchaseChecks : this.checks
-      if (!this.form.return_reason || !validations.every(item => item.ok)) return this.$message.error('请先补全退货原因、业务来源、合法数量及所需的实物或设备编号')
+      if (!this.form.return_reason?.trim() || !validations.every(item => item.ok)) return this.$message.error('请先补全退货原因、业务来源、合法数量及所需的实物或设备编号')
       this.saving = true
       let draftSaved = false
       try {
@@ -1649,6 +1666,55 @@ export default {
   min-height: 58px !important;
 }
 
+.return-table {
+  container-type: inline-size;
+  container-name: return-lines;
+}
+@container return-lines (max-width: 2050px) {
+  .return-table ::v-deep .el-table__header-wrapper,
+  .return-table ::v-deep colgroup {
+    display: none;
+  }
+  .return-table ::v-deep .el-table__body,
+  .return-table ::v-deep .el-table__empty-block,
+  .return-table ::v-deep tbody {
+    display: block;
+    width: 100% !important;
+  }
+  .return-table ::v-deep .el-table__empty-block {
+    display: flex;
+  }
+  .return-table ::v-deep .el-table__row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+    border-bottom: 1px solid #dce5ed;
+  }
+  .return-table ::v-deep .el-table__row td.el-table__cell {
+    display: block;
+    min-width: 0;
+    padding: 8px 10px;
+    text-align: left;
+    border: 0;
+  }
+  .return-table ::v-deep .el-table__cell::before {
+    display: block;
+    margin-bottom: 4px;
+    color: #64748b;
+    line-height: 18px;
+    content: var(--return-label);
+  }
+  .return-table ::v-deep .cell {
+    padding: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .return-table ::v-deep .item-cell-compact {
+    flex-wrap: wrap;
+  }
+  .return-table ::v-deep .el-input-number {
+    max-width: 100%;
+  }
+}
 @media (max-width: 1350px) {
   .sales-layout {
     grid-template-columns: minmax(0, 1fr) 240px;
@@ -1707,5 +1773,19 @@ export default {
     justify-content: flex-start;
     gap: 12px;
   }
+}
+</style>
+
+<style>
+/* 下拉层挂在 body，长自定义原因须在候选项内换行。 */
+.return-reason-options {
+  max-width: min(440px, calc(100vw - 32px));
+}
+.return-reason-options .el-select-dropdown__item {
+  height: auto;
+  padding-block: 7px;
+  line-height: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>

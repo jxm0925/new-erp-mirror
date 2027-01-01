@@ -40,6 +40,15 @@ final class PurchaseReceiptDraftApplicationService
             $receiptService->assertDraftAllocation($payload, $receipt);
             $sourceOrder = !empty($payload['order_id']) ? PurchaseOrder::query()->lockForUpdate()->findOrFail($payload['order_id']) : null;
             $scope = $scopes->resolveDocumentScope($payload['items'], $payload, $receipt, $sourceOrder);
+            $date = $payload['receipt_date'] ?? $receipt?->receipt_date?->toDateString() ?? now()->toDateString();
+            $replacement = $receipt?->settlement_mode === 'replacement_no_charge';
+            $currencyFields = $replacement ? PurchaseCurrencyService::replacementFields($receipt->base_currency) : null;
+            $lockedCurrency = $replacement ? $currencyFields['currency_snapshot'] : ($sourceOrder?->currency ?: $sourceOrder?->base_currency);
+            abort_if($lockedCurrency && isset($payload['currency']) && strtoupper($payload['currency']) !== $lockedCurrency,
+                422, '到货币种必须与来源单据一致。');
+            $currencyFields ??= app(PurchaseCurrencyService::class)->receiptFields(
+                $sourceOrder, $payload['currency'] ?? $receipt?->currency_snapshot, $date
+            );
             $created = !$receipt;
             if (!$receipt) {
                 $receipt = PurchaseReceipt::create([
@@ -47,7 +56,9 @@ final class PurchaseReceiptDraftApplicationService
                     'receipt_no' => !empty($payload['reservation_token']) ? $this->documents->reservedDocumentNo($payload, 'purchase_receipt', $payload['_operator_id'] ?? null) : ($payload['receipt_no'] ?? $this->documents->nextNo('PRC')),
                     'order_id' => $payload['order_id'] ?? null,
                     'supplier_id' => $payload['supplier_id'],
-                    'receipt_date' => $payload['receipt_date'] ?? now()->toDateString(),
+                    'receipt_date' => $date,
+                    ...$currencyFields,
+                    'tax_mode_snapshot' => $sourceOrder?->tax_mode ?: 'tax_included',
                     'receipt_status' => 'draft',
                     'confirm_status' => 'draft',
                     'stock_post_status' => 'pending',
@@ -60,7 +71,9 @@ final class PurchaseReceiptDraftApplicationService
                     'management_scope' => $scope,
                     'order_id' => $receipt->settlement_mode === 'replacement_no_charge' ? $receipt->order_id : ($payload['order_id'] ?? null),
                     'supplier_id' => $receipt->settlement_mode === 'replacement_no_charge' ? $receipt->supplier_id : $payload['supplier_id'],
-                    'receipt_date' => $payload['receipt_date'] ?? $receipt->receipt_date,
+                    'receipt_date' => $date,
+                    ...$currencyFields,
+                    'tax_mode_snapshot' => $sourceOrder?->tax_mode ?: $receipt->tax_mode_snapshot ?: 'tax_included',
                     'remark' => $payload['remark'] ?? null,
                 ]);
                 PurchaseReceiptItem::where('receipt_id', $receipt->id)->delete();
@@ -127,6 +140,7 @@ final class PurchaseReceiptDraftApplicationService
                 );
                 $receiptItem = PurchaseReceiptItem::create([
                     'receipt_id' => $receipt->id,
+                    'currency_snapshot' => $receipt->currency_snapshot,
                     'order_item_id' => $line['order_item_id'] ?? null,
                     'item_id' => $line['item_id'],
                     'management_scope_snapshot' => $scope,
@@ -167,23 +181,26 @@ final class PurchaseReceiptDraftApplicationService
                     'receipt', $receipt->id, $payload['attachment_draft_token'] ?? null, $payload['_operator_id'] ?? null,
                 );
             }
-            $this->refreshReceiptTotal($receipt->id);
+            $this->refreshReceiptTotal($receipt->id, $sourceOrder && !$replacement);
             $this->documents->log('purchase_receipt', $receipt->id, $action, $action === 'create' ? '新增到货单' : '编辑到货单');
-            return $receipt->fresh(['items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'order', 'supplier', 'attachments']);
+            return $receipt->fresh(['items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.baseUnit.standardUnit',
+                'items.orderItem', 'items.receipt:id,settlement_mode', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'order', 'supplier', 'attachments']);
 
         });
     }
 
-    private function refreshReceiptTotal(int $receiptId): void
+    private function refreshReceiptTotal(int $receiptId, bool $fromOrder): void
     {
         $totals = PurchaseReceiptItem::where('receipt_id', $receiptId)
-            ->selectRaw('COALESCE(SUM(receipt_qty),0) qty, COALESCE(SUM(qualified_qty),0) q, COALESCE(SUM(unqualified_qty),0) uq, COALESCE(SUM(COALESCE(amount_incl_tax, receipt_cost)),0) amount, COALESCE(SUM(tax_amount_snapshot),0) tax_amount')->first();
+            ->selectRaw('COALESCE(SUM(receipt_qty),0) qty, COALESCE(SUM(qualified_qty),0) q, COALESCE(SUM(unqualified_qty),0) uq, COALESCE(SUM(COALESCE(amount_incl_tax, receipt_cost)),0) amount, COALESCE(SUM(tax_amount_snapshot),0) tax_amount')
+            ->selectRaw('COALESCE(SUM(freight_allocated_amount),0) freight')->first();
         PurchaseReceipt::whereKey($receiptId)->update([
             'total_receipt_qty' => $totals->qty,
             'total_qualified_qty' => $totals->q,
             'total_unqualified_qty' => $totals->uq,
             'total_amount' => $totals->amount,
             'tax_amount' => $totals->tax_amount,
+            ...($fromOrder ? ['freight_amount_snapshot' => $totals->freight] : []),
         ]);
         app(\App\Services\Erp\PurchaseReceiptSettlementService::class)->refresh($receiptId);
     }

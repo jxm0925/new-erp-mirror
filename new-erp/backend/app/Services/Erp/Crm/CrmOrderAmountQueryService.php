@@ -214,12 +214,40 @@ final class CrmOrderAmountQueryService
         }
     }
 
+    /** 按原销售归属分组，每单恰好落入一组（含未归属）。总计合并所有组，分页只影响展示。 */
+    public function salesSummaries(Builder $orders, object $actor, array $ids): array
+    {
+        if (!$this->abilities($actor)['view_amounts']) return [];
+        $summaries = $this->groupedSummaries($orders, 'sales_user_legacy_id');
+        $groups = [];
+        foreach ($ids as $id) {
+            $groups[$id ?? ''] = $this->presentSummary($summaries[$id ?? ''] ?? $this->amounts->summarize([]));
+        }
+        return ['groups' => $groups, 'total' => $this->presentSummary($this->amounts->mergeSummaries($summaries))];
+    }
+
+    /** 多值维度不能相加计算总计。无金额权限返回 null，获授权的空组仍是完整的零笔汇总。 */
+    public function dashboardSummaries(Builder $orders, object $actor, array $keys, string $field): array
+    {
+        if (!$keys || !$this->abilities($actor)['view_amounts']) return [];
+        $summaries = $this->groupedSummaries($orders, $field);
+        $result = [];
+        foreach ($keys as $key) {
+            $result[$key ?? ''] = $this->presentSummary($summaries[$key ?? ''] ?? $this->amounts->summarize([]));
+        }
+        return $result;
+    }
+
     public function groupedSummaries(Builder $query, string $field): array
     {
         $summaries = [];
         (clone $query)->chunkById(200, function (Collection $orders) use ($field, &$summaries): void {
             $amounts = $this->amounts->forOrders($orders);
-            foreach ($orders->groupBy($field) as $id => $group) {
+            // 多值维度先按客户聚成组号数组，每张订单只读一次，避免批次边界切掉同一订单的其他分组。
+            $groups = $field === 'dashboard_groups'
+                ? $orders->groupBy(fn (SalesOrder $order) => json_decode($order->dashboard_groups, true, flags: JSON_THROW_ON_ERROR))
+                : $orders->groupBy($field);
+            foreach ($groups as $id => $group) {
                 $rows = $group->map(fn (SalesOrder $order) => $amounts[$order->id]);
                 $summary = $this->amounts->summarize($rows);
                 $summaries[$id] = isset($summaries[$id]) ? $this->amounts->mergeSummaries([$summaries[$id], $summary]) : $summary;

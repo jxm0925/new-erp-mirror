@@ -2,6 +2,16 @@ import api from './master'
 
 const BASE = '/v1/erp/system/third-party-services'
 
+export const getServiceCatalog = () => api.get(`${BASE}/catalog`)
+export const getCrmRuleSettings = () => api.get('/v1/erp/system/settings/crm_rules')
+export const saveCrmRuleSettings = payload => api.put('/v1/erp/system/settings/crm_rules', payload)
+export const getSalesRuleSettings = () => api.get('/v1/erp/system/settings/sales_rules')
+export const saveSalesRuleSettings = payload => api.put('/v1/erp/system/settings/sales_rules', payload)
+export const getAftersalesRuleSettings = () => api.get('/v1/erp/system/settings/aftersales_rules')
+export const saveAftersalesRuleSettings = payload => api.put('/v1/erp/system/settings/aftersales_rules', payload)
+export const readSsoMapping = () => api.get('/v1/erp/system/settings/auth')
+export const saveSsoMapping = payload => api.put('/v1/erp/system/settings/auth', payload)
+
 export const getAliyunOssConfig = () => api.get(`${BASE}/aliyun-oss`)
 
 export const saveAliyunOssConfig = data => api.put(`${BASE}/aliyun-oss`, data)
@@ -21,9 +31,6 @@ export const listCrmAiModels = data => api.post(`${BASE}/crm-ai/models`, data, {
 
 export const checkCrmAiModel = data => api.post(`${BASE}/crm-ai/check`, data, { timeout: 90000 })
 
-// 保留原导出名称，识图检测随厂商目录查询完成。
-export const probeCrmAiVision = listCrmAiModels
-
 export const decryptCrmAiSecret = data => api.post(`${BASE}/crm-ai/decrypt-secret`, data)
 
 export const setDefaultCrmAi = (serviceCode, data = {}) => api.post(`${BASE}/crm-ai/${serviceCode}/default`, data)
@@ -35,6 +42,7 @@ const DINGTALK = `${BASE}/dingtalk`
 const DIRECTORY_TIMEOUT = 120000
 
 export const getDingTalkConfig = () => api.get(DINGTALK)
+export const getDingTalkHolidays = params => api.get(`${DINGTALK}/holidays`, { params })
 export const saveDingTalkConfig = payload => api.put(DINGTALK, payload)
 export const rotateDingTalkSecret = payload => api.post(`${DINGTALK}/rotate-secret`, payload, { timeout: 45000 })
 export const checkDingTalkConnection = payload => api.post(`${DINGTALK}/check-connection`, payload, { timeout: 45000 })

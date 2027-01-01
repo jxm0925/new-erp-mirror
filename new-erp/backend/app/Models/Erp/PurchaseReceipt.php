@@ -23,6 +23,7 @@ class PurchaseReceipt extends PurchaseBaseModel
         'other_purchase_cost_amount' => 'decimal:4',
     ];
     public function order() { return $this->belongsTo(PurchaseOrder::class, 'order_id'); }
+    public function replacementExchange() { return $this->hasOne(PurchaseExchangeOrder::class, 'replacement_receipt_id'); }
     public function supplier() { return $this->belongsTo(Supplier::class); }
     public function items() { return $this->hasMany(PurchaseReceiptItem::class, 'receipt_id'); }
     public function purchaseReturns() { return $this->hasMany(PurchaseReturn::class, 'source_receipt_id'); }

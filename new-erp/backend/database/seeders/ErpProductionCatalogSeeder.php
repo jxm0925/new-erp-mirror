@@ -16,9 +16,9 @@ class ErpProductionCatalogSeeder extends Seeder
     {
         $catalogs = [
             'erp_production_stages' => [
-                ['code' => 'CUTTING', 'name' => '焊接阶段', 'sort' => 5],
-                ['code' => 'ASSEMBLY', 'name' => '总装阶段', 'sort' => 20],
-                ['code' => 'SHIPPING', 'name' => '发货阶段', 'sort' => 30],
+                ['code' => 'CUTTING', 'name' => '焊接阶段', 'sort' => 5, 'execution_context' => 'production', 'show_on_assembly_display' => false],
+                ['code' => 'ASSEMBLY', 'name' => '总装阶段', 'sort' => 20, 'execution_context' => 'production', 'show_on_assembly_display' => true],
+                ['code' => 'SHIPPING', 'name' => '发货阶段', 'sort' => 30, 'execution_context' => 'shipment', 'show_on_assembly_display' => false],
             ],
             'erp_production_packaging_schemes' => [
                 ['code' => 'WOODEN_CASE', 'name' => '木箱', 'sort' => 10],

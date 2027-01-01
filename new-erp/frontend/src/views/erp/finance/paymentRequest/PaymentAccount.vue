@@ -8,9 +8,8 @@
       @visible-change="toggleMenu" @change="choose">
       <el-option v-if="offPage" v-show="false" :value="value.id" :label="offPage" disabled />
       <el-option v-if="offPage && !accounts.length" value="" disabled label="未找到匹配账户" />
-      <el-option v-for="item in accounts" :key="item.id" :value="item.id"
-        :label="item.account_name" :disabled="item.currency !== 'CNY'">
-        {{ item.account_name }} · {{ item.account_no }}{{ item.currency !== 'CNY' ? ' · ' + item.currency : '' }}
+      <el-option v-for="item in accounts" :key="item.id" :value="item.id" :label="item.account_name">
+        {{ item.account_name }} · {{ item.account_no }} · {{ item.currency }}
       </el-option>
       <div v-if="accounts.length && pages > 1" class="account-pages" @mousedown.prevent @click.stop>
         <el-button type="text" size="mini" icon="el-icon-arrow-left" aria-label="上一页"
@@ -34,22 +33,33 @@ export default {
   props: {
     meta: { type: Object, required: true },
     value: { type: Object, required: true },
+    currency: String,
+    allCurrencies: Boolean,
     allowManual: { type: Boolean, default: true },
     disabled: Boolean
   },
   data() {
     return {
       manual: this.allowManual && !this.value.id && (!!this.value.name || !this.meta.accounts.length),
-      page: 1, total: this.meta.pagination.accounts.total, accounts: this.meta.accounts,
+      page: 1, total: this.meta.pagination.accounts.total, rows: this.meta.accounts,
       keyword: '', loading: false, serial: 0
     }
   },
   computed: {
+    accountCurrency() { return this.allCurrencies ? undefined : this.currency || this.meta.base_currency },
+    accounts() { return this.rows.filter(item => !this.accountCurrency || item.currency === this.accountCurrency) },
     pages() { return Math.ceil(this.total / 10) },
     offPage() {
       if (!this.value.id || this.accounts.some(item => item.id === this.value.id)) return ''
       const known = this.meta.accounts.find(item => item.id === this.value.id)
       return this.value.name || known?.account_name || '资金账户 #' + this.value.id
+    }
+  },
+  watch: {
+    manual: { immediate: true, handler(value) { this.$emit('manual', value) } },
+    accountCurrency() {
+      this.update(null, '')
+      this.search('')
     }
   },
   methods: {
@@ -83,15 +93,15 @@ export default {
       this.loading = true
       try {
         const { data } = await getPaymentRequestMeta({
-          account_page: page, account_keyword: this.keyword, per_page: 10
+          account_page: page, account_keyword: this.keyword, account_currency: this.accountCurrency, per_page: 10
         })
         if (serial !== this.serial) return
         this.page = page
-        this.accounts = data.data.accounts
+        this.rows = data.data.accounts
         this.total = data.data.pagination.accounts.total
       } catch (error) {
         if (serial === this.serial) {
-          this.accounts = []
+          this.rows = []
           this.$message.error(error.userMessage || '查询资金账户失败')
         }
       } finally {

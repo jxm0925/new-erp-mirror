@@ -93,7 +93,7 @@ class SalesInvoiceRequestController extends Controller
             'status' => 'nullable|in:pending,issued,rejected,withdrawn', 'keyword' => 'nullable|string|max:160',
             'date_start' => 'nullable|date', 'date_end' => 'nullable|date',
         ]);
-        return response()->json($this->service->paginate($filters, min(100, max(5, (int) $request->input('per_page', 20)))));
+        return response()->json($this->service->paginate($filters, min(100, max(5, (int) $request->input('per_page', 10)))));
     }
 
     public function issue(Request $request, int $id)

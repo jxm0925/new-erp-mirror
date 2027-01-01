@@ -61,6 +61,7 @@ trait OrderCostFacts
             ->join('erp_inventory_transactions as t', 't.id', '=', 'm.inventory_transaction_id')
             ->whereIn('s.sales_order_id', $ids)->where('t.posting_status', 'posted')
             ->where('t.transaction_type', 'shipment_packing_material_outbound')
+            ->whereNull('t.reversed_at')
             ->get(['s.sales_order_id', 'op.packing_content_ids', 'm.cost_amount_snapshot'])->groupBy('sales_order_id');
         $contents = DB::table('erp_shipment_packing_contents as c')
             ->join('erp_sales_shipments as s', 's.id', '=', 'c.shipment_id')

@@ -7,12 +7,12 @@ const num = (value, digits = 4) => {
   return String(Math.round(Number(value || 0) * p) / p);
 };
 const keyOf = () => `wxscut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`;
-const measureUnit = value => value === 'm2' ? 'm²' : value === 'm' ? '米' : value || '';
-const sourceUnit = row => row.unit_kind === 'sheet' ? '张' : row.unit_kind === 'root' ? '根' : measureUnit(row.unit_kind || row.measure_unit);
+const measureUnit = value => value === 'm2' ? 'm²' : value || '';
+const sourceUnit = row => row.unit_name || row.unit_code || (['sheet', 'root'].includes(row.unit_kind) ? '件' : measureUnit(row.unit_kind || row.measure_unit));
 const runLabels = { running: '开料中', awaiting_confirm: '待补齐余料登记', finished: '已结束', cancelled: '已作废' };
 function sizeText(row) {
   const d = row.dimensions || {};
-  if (row.mode === 'length' || row.measure_unit === 'm') return row.unit_kind === 'root' ? `每根 ${num(row.measure_qty, 5)} 米` : (d.length_mm ? `剩余 ${num(Number(d.length_mm) / 1000, 5)} 米` : '按实际长度计');
+  if (row.mode === 'length' || row.measure_unit === 'm') return row.unit_kind === 'root' ? `每${sourceUnit(row)} ${num(row.measure_qty, 5)} m` : (d.length_mm ? `剩余 ${num(Number(d.length_mm) / 1000, 5)} m` : '按实际长度计');
   if (String(row.shape).toUpperCase() === 'AREA_ONLY') return `异形余板 ${num(d.area_m2 || row.measure_qty || row.input_measure)} m²${d.thickness_mm ? ` · 厚 ${Number(d.thickness_mm)} mm` : ''}`;
   return [d.length_mm, d.width_mm, d.thickness_mm].filter(v => v !== null && v !== undefined).map(Number).join(' × ') + ' mm';
 }
@@ -21,7 +21,7 @@ function batchView(batch) {
   const measure = batch.measure_unit || (batch.inputs || [])[0]?.measure_unit || 'm2';
   return Object.assign({}, batch, {
     unitText: measureUnit(measure), editable: batch.status === 'issued' || Boolean(batch.can_resubmit),
-    inputText: ['sheet', 'root'].includes(batch.unit_kind) ? `${num(batch.input_qty)} ${sourceUnit(batch)}（${num(batch.input_measure)} ${measureUnit(measure)}）` : `${num(batch.input_measure)} ${measureUnit(measure)}`, netText: num(batch.net_measure), poolText: num(batch.pool_measure), allocatedText: num(batch.allocated_measure), leftText: num(batch.left_measure),
+    inputText: batch.input_qty != null && sourceUnit(batch) !== measureUnit(measure) ? `${num(batch.input_qty)} ${sourceUnit(batch)}（${num(batch.input_measure, 8)} ${measureUnit(measure)}）` : `${num(batch.input_measure, 8)} ${measureUnit(measure)}`, netText: num(batch.net_measure), poolText: num(batch.pool_measure), allocatedText: num(batch.allocated_measure), leftText: num(batch.left_measure),
     issuedText: String(batch.issued_at || '').replace('T', ' ').slice(5, 16),
     allocations: (batch.allocations || []).map(a => Object.assign({}, a, { measure: num(a.measure) })),
   });
@@ -116,7 +116,17 @@ Page({
     this.setData({ sourceLoading: true, sourceError: '' });
     return production.sharedCuttingSources({ item_id: this.data.current.item_id, cutting_run_id: this.runId, keyword: this.data.keyword, page, per_page: 10 }).then(response => {
       if (sequence !== this.sourceSequence || this.data.panel !== 'sources') return;
-      const rows = (response.data || []).map(row => Object.assign({}, row, { sizeText: sizeText(row), measureText: num(row.measure_qty), unitText: measureUnit(row.measure_unit), countUnitText: sourceUnit(row), availableText: ['m', 'm2'].includes(row.inventory_unit_kind) ? `${num(row.inventory_available_qty)} ${measureUnit(row.inventory_unit_kind)}（可领 ${num(row.available_qty)} ${sourceUnit(row)}）` : `${num(row.available_qty)} ${sourceUnit(row)}`, countable: !row.physical_material_id }));
+      const rows = (response.data || []).map(row => {
+        const available = num(row.available_qty) + ' ' + sourceUnit(row);
+        const inventoryUnit = row.inventory_unit_name || row.inventory_unit_code || measureUnit(row.inventory_unit_kind);
+        const inventoryQty = row.physical_material_id ? Number(row.available_qty) * Number(row.inventory_qty || 1) : row.inventory_available_qty;
+        return Object.assign({}, row, {
+          sizeText: sizeText(row), measureText: num(row.measure_qty, 8), unitText: measureUnit(row.measure_unit),
+          countUnitText: sourceUnit(row), countable: !row.physical_material_id,
+          availableText: inventoryQty != null && inventoryUnit && inventoryUnit !== sourceUnit(row)
+            ? num(inventoryQty) + ' ' + inventoryUnit + '（可领 ' + available + '）' : available,
+        });
+      });
       this.setData({ rows: page === 1 ? rows : this.data.rows.concat(rows), sourcePage: page, sourceLastPage: response.last_page || 1, sourceLoading: false });
     }).catch(error => {
       if (sequence !== this.sourceSequence || this.data.panel !== 'sources') return;
@@ -140,7 +150,7 @@ Page({
     const list = Object.values(this.picks);
     const picked = {};
     list.forEach(r => { picked[r.source_key] = r; });
-    this.setData({ picked, pickedCount: list.length, pickedMeasureText: num(list.reduce((s, r) => s + Number(r.measure_qty || 0) * Number(r.qty || 0), 0)) });
+    this.setData({ picked, pickedCount: list.length, pickedMeasureText: num(list.reduce((s, r) => s + Number(r.measure_qty || 0) * Number(r.qty || 0), 0), 8) });
   },
   commandKey(name, payload) {
     const signature = JSON.stringify(payload);
@@ -237,7 +247,7 @@ Page({
     const rows = this.data.remnants;
     for (const row of rows) {
       const qty = String(row.measure_qty).trim();
-      if (qty === '' || !/^\d+(\.\d{1,8})?$/.test(qty)) { wx.showToast({ title: `${row.physical_no} 余料请填写有效数值（无余料填 0）`, icon: 'none' }); return; }
+      if (qty === '' || !/^\d+(\.\d{1,12})?$/.test(qty)) { wx.showToast({ title: `${row.physical_no} 余料请填写有效数值（无余料填 0）`, icon: 'none' }); return; }
       if (Number(qty) > row.input_measure + 1e-8) { wx.showToast({ title: `${row.physical_no} 余料不可超过实际投入`, icon: 'none' }); return; }
       if (Number(qty) > 0 && !row.location_id) { wx.showToast({ title: `${row.physical_no} 存在余料，请选择回库库位`, icon: 'none' }); return; }
     }

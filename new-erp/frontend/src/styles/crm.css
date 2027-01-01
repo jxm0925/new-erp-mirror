@@ -126,7 +126,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 10px;
-  margin: 6vh auto !important;
+  margin: 0 !important;
 }
 .crm-dialog .el-dialog__header {
   padding: 18px 22px;

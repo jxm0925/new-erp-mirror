@@ -19,7 +19,7 @@ final class CuttingRunItems
     public function materialCategories(array $filters): array
     {
         $keyword = trim((string) ($filters['keyword'] ?? ''));
-        $query = $this->categories()->select(['id', 'parent_id', 'category_name'])
+        $query = $this->categories()->select(ItemCategory::TREE_COLUMNS)
             ->when($keyword !== '', fn ($q) => $q->where('category_name', 'like', "%{$keyword}%"))
             ->orderBy('sort_order')->orderBy('id');
         return $this->page($query, $filters, fn ($row) => $row->toArray());
@@ -80,7 +80,7 @@ final class CuttingRunItems
     {
         $ids = $this->categoryIds(isset($filters['category_id']) ? (int) $filters['category_id'] : null);
         $query = $this->eligible($output)->whereIn('erp_items.category_id', $ids)
-            ->with(['unit:id,unit_name', 'category:id,category_name'])->select('erp_items.*');
+            ->with(['unit.standardUnit', 'category:id,category_name'])->select('erp_items.*');
         if (!$output) {
             $query->leftJoinSub(app(MaterialIssueService::class)->freeStockTotals($ids), 'free', 'free.item_id', '=', 'erp_items.id')
                 ->selectRaw('COALESCE(free.available_qty, 0) AS available_qty')
@@ -95,8 +95,8 @@ final class CuttingRunItems
             });
         }
         return $this->page($query->orderBy('erp_items.item_code')->orderBy('erp_items.id'), $filters,
-            fn (Item $item) => $item->only(['id', 'item_code', 'item_name', 'spec', 'model', 'material_grade', 'category_id'])
-                + ['category_name' => $item->category?->category_name, 'unit_name' => $item->unit?->unit_name]
+            fn (Item $item) => $item->only(['id', 'item_code', 'item_name', 'spec', 'model', 'material_grade', 'category_id', 'standard_stock_length_mm'])
+                + ['category_name' => $item->category?->category_name, 'cutting_mode' => $item->cuttingMode()] + $item->cuttingSpec()
                 + ($output ? [] : ['available_qty' => (float) $item->available_qty]));
     }
 

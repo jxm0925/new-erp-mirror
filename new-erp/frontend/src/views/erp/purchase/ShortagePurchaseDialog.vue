@@ -32,7 +32,12 @@
         <span>没有需要采购的缺料物料</span>
       </div>
 
-      <div v-else class="line-card-list">
+      <div v-if="!workOrderId && lines.length > 100" class="batch-limit">
+        <span>每张采购需求最多 100 种物料，其余勾选可留到下一批。</span>
+        <el-button size="mini" type="success" plain :disabled="saving" @click="lines = lines.slice(0, 100)">本次保留前 100 种</el-button>
+      </div>
+
+      <div v-if="lines.length" class="line-card-list">
         <div v-for="(l, i) in lines" :key="l.item_id" class="shortage-line-card">
           <div class="line-left">
             <div class="line-head">
@@ -263,8 +268,10 @@ export default {
       }
     },
     async submit() {
+      if (this.saving || this.loading || !this.lines.length) return
       if (this.lines.length > 100) return this.$message.warning('每张采购需求最多 100 种物料，请移除多余物料后分批生成')
       if (this.lines.some(l => !(Number(l.qty) > 0))) return this.$message.warning('采购数量要大于 0')
+      const submittedIds = this.lines.map(line => line.item_id)
       this.saving = true
       try {
         const { data } = await createShortagePurchaseRequest({
@@ -280,7 +287,7 @@ export default {
         })
         this.$message.success(data.message || '已生成采购需求')
         this.$emit('update:visible', false)
-        this.$emit('done', data.data)
+        this.$emit('done', data.data, submittedIds)
       } catch (e) {
         this.$message.error(errorText(e, '生成采购需求失败'))
       } finally {
@@ -346,6 +353,16 @@ export default {
 
 .dialog-tip {
   margin-bottom: 0;
+}
+
+.batch-limit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+  color: #92400e;
 }
 
 .empty-state {

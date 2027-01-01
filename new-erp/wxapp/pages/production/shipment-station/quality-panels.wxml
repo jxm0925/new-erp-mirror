@@ -1,10 +1,10 @@
-<!-- 试水检验 / 作业质检弹窗 -->
+<!-- 发货作业质检弹窗 -->
 <view wx:if="{{inspectionOpen}}" class="packing-overlay packing-selector-overlay" catchtouchmove="stop">
   <view class="packing-dialog station-inspection">
     <view class="packing-dialog-accent"></view>
     <view class="packing-dialog-head">
       <view class="packing-dialog-head-left">
-        <view class="packing-dialog-title">{{station === 'pack' ? '打包质检' : operation.waterInspection ? '试水检验并完工' : '试水检验'}}</view>
+        <view class="packing-dialog-title">{{stationName}} · {{operation.inspectComplete ? '检验并完工' : '检验'}}</view>
         <view class="packing-dialog-sub">{{operationSerialIds.length ? '本次检验设备：' + operationSerialIds.length + ' 台' : '请确认本次质检结论'}}</view>
       </view>
       <view class="packing-close-btn" bindtap="closeInspection"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
@@ -20,7 +20,7 @@
           <radio value="passed" checked="{{inspectionResult === 'passed'}}" color="#d81e06"/>
           <view class="packing-radio-info">
             <text class="packing-radio-title">检验合格</text>
-            <text class="packing-radio-desc">{{station === 'pack' ? '登记包装合格，按发货路线继续流转' : '设备流转至下一道发货工序'}}</text>
+            <text class="packing-radio-desc">{{detail.flowNext || '按发货路线继续流转'}}</text>
           </view>
         </label>
         <label class="packing-radio-card {{inspectionResult === 'failed' ? 'active-fail' : ''}}">
@@ -53,7 +53,7 @@
     </scroll-view>
     <view class="packing-dialog-footer">
       <view class="packing-btn-cancel" bindtap="closeInspection">取消</view>
-      <view class="packing-btn-confirm {{busy || pending || mediaBusy ? 'disabled' : ''}}" bindtap="saveInspection">{{operation.waterInspection && inspectionResult === 'passed' ? '合格并完工' : '确认检验结果'}}</view>
+      <view class="packing-btn-confirm {{busy || pending || mediaBusy ? 'disabled' : ''}}" bindtap="saveInspection">{{operation.inspectComplete && inspectionResult === 'passed' ? '合格并完工' : '确认检验结果'}}</view>
     </view>
   </view>
 </view>

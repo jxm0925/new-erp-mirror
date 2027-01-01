@@ -1,91 +1,102 @@
 <template>
-  <div class="third-party-page" v-loading="loading && activeService !== 'dingtalk'">
-    <!-- 顶部标准白底页头 -->
+  <div class="third-party-page" v-loading="catalogLoading || (loading && activePanel !== 'dingtalk')">
     <header class="page-head">
       <div class="head-left">
-        <span class="head-icon"><i class="el-icon-connection" /></span>
+        <span class="head-icon"><i class="el-icon-setting" aria-hidden="true" /></span>
         <div class="head-title-wrap">
           <div class="title-row">
-            <h1 class="page-title">第三方服务配置</h1>
-            <el-tag size="small" type="success" effect="plain" class="head-tag">
-              共 {{ totalServiceCount }} 项服务
-            </el-tag>
-            <el-tag size="small" :type="enabledServiceCount > 0 ? 'success' : 'info'" effect="plain" class="head-tag">
-              已启用 {{ enabledServiceCount }} 项
-            </el-tag>
-            <el-tag v-if="!canManage" size="small" type="info" effect="plain" class="head-tag">
-              只读查看模式
-            </el-tag>
+            <h1 class="page-title">系统配置</h1>
+            <span v-if="canViewServices && services.length" class="head-tag enabled-count">
+              第三方服务 {{ enabledServiceCount }}/{{ services.length }} 已启用
+            </span>
+            <span v-if="baseItems.length" class="head-tag">系统配置 {{ baseItems.length }} 项</span>
+            <span v-if="activePanel && !canManage && !baseComponent" class="head-tag">只读</span>
           </div>
+          <p>集中管理外部第三方服务接入与 ERP 内部业务规则、字典及基础设置</p>
         </div>
       </div>
-
-      <div class="head-actions">
-        <el-button
-          size="small"
-          icon="el-icon-refresh"
-          class="btn-refresh"
-          :loading="loading || refreshing"
-          @click="refreshAll"
-        >
-          刷新
-        </el-button>
-      </div>
+      <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="loading || refreshing"
+        :disabled="catalogLoading" @click="refreshAll">刷新</el-button>
     </header>
 
-    <!-- 主体双栏：左侧服务目录 + 右侧配置工作区 -->
+    <el-alert v-if="catalogError" :title="catalogError" type="error" :closable="false" />
     <div class="service-layout">
-      <!-- 左侧服务目录 -->
-      <aside class="service-nav-card">
-        <div class="nav-card-title">服务目录</div>
-
-        <div
-          v-for="group in serviceGroups"
-          :key="group.key"
-          class="nav-group"
-        >
-          <div class="nav-group-label">
-            <i :class="group.icon" />
-            <span>{{ group.label }}</span>
-          </div>
-
-          <button
-            v-for="svc in group.items"
-            :key="svc.code"
-            type="button"
-            :aria-pressed="String(activeService === svc.code)"
-            class="nav-service-item"
-            :class="{ active: activeService === svc.code }"
-            @click="activeService = svc.code"
-          >
-            <span class="nav-item-main">
-              <span class="status-dot" :class="svc.dotClass" />
-              <span class="nav-item-text">
-                <span class="nav-item-name">{{ svc.name }}</span>
-                <span v-if="svc.subText" class="nav-item-sub" :title="svc.subText">{{ svc.subText }}</span>
+      <aside class="service-nav-card" aria-label="配置目录">
+        <el-input v-model="search" class="nav-search" size="small" prefix-icon="el-icon-search"
+          placeholder="搜索配置，如税率、钉钉、字典" aria-label="搜索配置项" clearable />
+        <section v-if="filteredServices.length" class="nav-section">
+          <h2>第三方服务<small>外部接入</small></h2>
+          <div class="nav-services">
+            <button v-for="svc in filteredServices" :key="svc.code" type="button"
+              :aria-pressed="String(activeService === svc.code)" class="nav-service-item"
+              :class="{ active: activeService === svc.code }" @click="selectService(svc.code)">
+              <span class="nav-item-main">
+                <span class="status-dot" :class="svc.dotClass" />
+                <span class="nav-item-text">
+                  <span class="nav-item-name">{{ svc.name }}</span>
+                  <span v-if="svc.subText" class="nav-item-sub" :title="svc.subText">{{ svc.subText }}</span>
+                </span>
               </span>
-            </span>
-            <span class="nav-item-badge" :class="svc.badgeClass">{{ svc.statusText }}</span>
-          </button>
-        </div>
+              <span class="nav-item-badge" :class="svc.badgeClass">{{ svc.statusText }}</span>
+            </button>
+          </div>
+        </section>
+        <section v-if="baseGroups.length" class="nav-section">
+          <h2>系统配置<small>内部规则与字典</small></h2>
+          <div class="base-nav">
+            <div v-for="group in baseGroups" :key="group.key" class="nav-group" :class="{ 'wide-group': group.items.length > 2 }">
+              <h3>{{ group.label }}</h3>
+              <button v-for="item in group.items" :key="item.code" type="button" class="nav-service-item"
+                :aria-pressed="String(activeService === item.code)" :class="{ active: activeService === item.code }"
+                @click="selectService(item.code)">
+                <span class="nav-item-main">
+                  <i :class="item.icon" aria-hidden="true" />
+                  <span class="nav-item-name">{{ item.title }}</span>
+                </span>
+                <span class="nav-item-detail">{{ item.detail }}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+        <p v-if="!catalogLoading && !catalogError && !baseGroups.length && !filteredServices.length"
+          class="nav-empty" role="status">{{ catalog.length ? '未匹配到相关配置项' : '暂无可查看的配置项' }}</p>
       </aside>
 
       <!-- 右侧配置工作区 -->
       <section class="service-workspace">
+        <keep-alive>
+          <component v-if="baseComponent" :is="baseComponent" :key="activeService" ref="basePanel" />
+        </keep-alive>
+        <section v-if="activePanel === 'ai' && aiEmpty" class="workspace-card">
+          <div class="workspace-head">
+            <div class="workspace-head-left">
+              <div class="workspace-title-row">
+                <h2 class="workspace-title">AI 模型服务</h2>
+                <el-tag size="small" type="info" effect="plain">未配置</el-tag>
+              </div>
+            </div>
+            <div class="workspace-head-actions">
+              <el-switch :value="false" disabled aria-label="AI 模型服务未配置" />
+              <el-button v-if="canManage" size="small" type="success" @click="creatingAiProvider = true">配置厂商</el-button>
+            </div>
+          </div>
+        </section>
         <crm-ai-provider-settings
+          v-if="canViewServices"
           ref="ai"
-          v-show="activeService === 'crm_ai'"
+          v-show="activePanel === 'ai' && !aiEmpty"
           :can-manage="canManage"
           @state="aiStatus = $event"
         />
         <ding-talk-settings
+          v-if="canViewServices"
           ref="dingtalk"
-          v-show="activeService === 'dingtalk'"
+          v-show="activePanel === 'dingtalk'"
           :can-manage="canManage"
           @state="dingtalkStatus = $event"
         />
 
-        <section v-if="activeService === 'aliyun_oss'" class="workspace-card">
+        <section v-if="activePanel === 'oss'" class="workspace-card">
           <!-- 服务顶部状态与操作栏 -->
           <div class="workspace-head">
             <div class="workspace-head-left">
@@ -224,7 +235,7 @@
                 <el-form-item label="存储空间 Bucket" prop="bucket">
                   <el-input
                     v-model.trim="form.bucket"
-                    placeholder="3~63 位小写字母、数字或短横线，如 sdjiantan-erp-prod"
+                    placeholder="3~63 位小写字母、数字或短横线，如 example-erp-prod"
                   />
                 </el-form-item>
               </div>
@@ -509,7 +520,7 @@
                   <el-form-item label="自定义访问域名 Domain" prop="domain">
                     <el-input
                       v-model.trim="form.domain"
-                      placeholder="例如：media.sdjiantan.com（开启 CNAME 时必填）"
+                      placeholder="例如：media.example.com（开启 CNAME 时必填）"
                     />
                   </el-form-item>
                 </div>
@@ -683,14 +694,47 @@
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import CrmAiProviderSettings from '@/components/system/CrmAiProviderSettings.vue'
+import SsoMappingSettings from './SsoMappingSettings.vue'
+import BrandSettings from './BrandSettings.vue'
+import FinanceRuleSettings from './FinanceRuleSettings.vue'
+import CrmRuleSettings from './CrmRuleSettings.vue'
+import SalesRuleSettings from './SalesRuleSettings.vue'
+import AftersalesRuleSettings from './AftersalesRuleSettings.vue'
+import InventoryDictSettings from './InventoryDictSettings.vue'
+import PaymentBaseSettings from '@/views/erp/finance/paymentRequest/PaymentBaseSettings.vue'
 import DingTalkSettings from './DingTalkSettings.vue'
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
 import { copyPlainText } from '@/utils/clipboard'
-import { getAliyunOssConfig, saveAliyunOssConfig, rotateAliyunOssSecret, checkAliyunOssConnection, decryptAliyunOssSecret } from '../../../api/erp/thirdPartyService'
+import { getServiceCatalog, getAliyunOssConfig, saveAliyunOssConfig, rotateAliyunOssSecret, checkAliyunOssConnection, decryptAliyunOssSecret } from '../../../api/erp/thirdPartyService'
+
+// 目录和可见范围以服务端为准。仅补充面板内可搜索的业务词，不预置条数或启用状态。
+const panelDetails = {
+  brand: '名称 · 域名',
+  sso: '登录组 · 角色',
+  finance_rules: '税率 · 限额',
+  finance: '主体 · 费用',
+  inventory: '质检 · 库位',
+  crm_rules: '画像 · 词库',
+  sales_rules: '优先级 · 附件',
+  aftersales_rules: '字典 · 附件'
+}
+const searchTerms = {
+  ai: '第三方服务 外部接入 厂商 识图 DeepSeek 千问',
+  oss: '第三方服务 外部接入 对象存储 附件 图片 图纸 Bucket',
+  dingtalk: '第三方服务 外部接入 考勤 审批 员工映射 绑定',
+  brand: '系统名称 简称 媒体域名 公司名 公司显示名',
+  sso: '权限组 默认角色 部门负责人 销售员',
+  finance_rules: '发票 含税上限 采购 收款 付款 过账 流水 账户类型 手续费类型',
+  finance: '费用大类 钉钉 报销 关键词 主体匹配 别名 回退',
+  inventory: '库存调整原因 质检责任方 质检问题分类 库位用途 调拨目标 仓库类型',
+  crm_rules: '线索 经营驾驶舱 超期 休息日 客户画像 等级 行业 跟进记录 重点动作',
+  sales_rules: '订单 退货原因 允许格式 文件上限',
+  aftersales_rules: '故障 问题分类 允许格式 文件上限'
+}
 
 export default {
   mixins: [createTabRefreshMixin(function () {
-    if (this.refreshing) return
+    if (this.refreshing || !this.canViewServices) return
     const { ai, dingtalk } = this.$refs
     if (ai && !ai.busy) ai.load({ preserveDraft: true })
     if (dingtalk && !dingtalk.busy) {
@@ -700,7 +744,22 @@ export default {
     if (!this.loading && !this.saving && !this.checking && !this.hasOssDraft()) this.loadOss({ preserveDraft: true })
   })],
   name: 'SystemThirdPartyServices',
-  components: { CrmAiProviderSettings, DingTalkSettings, SecretDecryptDialog },
+  components: {
+    DingTalkSettings,
+    SecretDecryptDialog,
+    // 共享表单在无记录时也会自动建立首个预设草稿。仅本页将首家厂商默认关闭，
+    // 选择其他预设时同样保持关闭，已有配置仍按服务端状态回显。
+    CrmAiProviderSettings: {
+      extends: CrmAiProviderSettings,
+      data: () => ({ form: { enabled: false } }),
+      methods: {
+        enterDraftFromPreset(...args) {
+          CrmAiProviderSettings.methods.enterDraftFromPreset.apply(this, args)
+          if (!this.providers.length) this.form.enabled = false
+        }
+      }
+    }
+  },
   data() {
     const validateDomain = (rule, value, callback) => {
       if (this.form.is_cname && !String(value || '').trim()) {
@@ -743,11 +802,15 @@ export default {
       if (value !== this.rotate.encryption_password) return callback(new Error('两次输入的加密密码不一致'))
       callback()
     }
-    const queryService = this.$route && this.$route.query && this.$route.query.service
-    const initialService = ['crm_ai', 'aliyun_oss', 'dingtalk'].includes(queryService) ? queryService : 'crm_ai'
     return {
-      activeService: initialService,
+      activeService: '',
+      search: '',
+      ossLoadError: false,
+      catalog: [],
+      catalogLoading: false,
+      catalogError: '',
       aiStatus: {},
+      creatingAiProvider: false,
       dingtalkStatus: {},
       refreshing: false,
       advancedPanels: [],
@@ -839,76 +902,76 @@ export default {
     }
   },
   computed: {
+    canViewServices() {
+      return this.$can(['system.third_party_service.view', 'system.third_party_service.manage'])
+    },
     canManage() {
       return this.$can('system.third_party_service.manage')
     },
-    totalServiceCount() {
-      return this.serviceGroups.reduce((sum, g) => sum + (g.items ? g.items.length : 0), 0)
+    aiConfigured() {
+      return Array.isArray(this.aiStatus.providers) && this.aiStatus.providers.length > 0
+    },
+    aiEmpty() {
+      return Array.isArray(this.aiStatus.providers) && !this.aiConfigured && !this.creatingAiProvider
+    },
+    aiEnabled() {
+      return this.aiConfigured && this.aiStatus.providers.some(provider => !!provider.enabled)
+    },
+    activePanel() {
+      return this.catalog.find(item => item.code === this.activeService)?.panel
+    },
+    baseItems() {
+      return this.catalog.filter(item => item.category === 'base')
+    },
+    baseComponent() {
+      return {
+        brand: BrandSettings,
+        finance: PaymentBaseSettings,
+        finance_rules: FinanceRuleSettings,
+        crm_rules: CrmRuleSettings,
+        sales_rules: SalesRuleSettings,
+        aftersales_rules: AftersalesRuleSettings,
+        inventory: InventoryDictSettings,
+        sso: SsoMappingSettings
+      }[this.activePanel]
     },
     enabledServiceCount() {
-      const aiEnabled = (this.aiStatus.enabled_count != null)
-        ? (Number(this.aiStatus.enabled_count) > 0 ? 1 : 0)
-        : Number(!!this.aiStatus.enabled)
-      return Number(!!(this.meta.configured && this.form.enabled)) + aiEnabled + Number(!!this.dingtalkStatus.enabled)
+      return this.services.filter(item => item.enabled).length
     },
-    serviceGroups() {
-      const ossEnabled = this.meta.configured && this.form.enabled
-      const ossStatusText = !this.meta.configured ? '未配置' : (ossEnabled ? '已启用' : '未启用')
-      const aiConfigured = !!(this.aiStatus.configured || this.aiStatus.version || (Array.isArray(this.aiStatus.providers) && this.aiStatus.providers.length))
-      const aiEnabledCount = Number(this.aiStatus.enabled_count || 0)
-      const aiEnabled = aiEnabledCount > 0 || !!this.aiStatus.enabled
-      const aiStatusText = !aiConfigured ? '未配置' : (aiEnabled ? '已启用' : '未启用')
+    services() {
+      if (!this.canViewServices) return []
       const ding = this.dingtalkStatus
-      const dingState = ding.enabled ? 'active' : (ding.configured ? 'paused' : 'idle')
-      const aiSubText = this.aiStatus.active_vendor_name && this.aiStatus.active_model
-        ? `${this.aiStatus.active_vendor_name} · ${this.aiStatus.active_model}`
-        : (this.aiStatus.active_model || '')
-      return [
-        {
-          key: 'ai',
-          label: '人工智能',
-          icon: 'el-icon-data-analysis',
-          items: [
-            {
-              code: 'crm_ai',
-              name: 'AI 模型服务',
-              subText: aiSubText,
-              statusText: aiStatusText,
-              dotClass: aiEnabled ? 'dot-active' : (aiConfigured ? 'dot-paused' : 'dot-idle'),
-              badgeClass: aiEnabled ? 'badge-active' : (aiConfigured ? 'badge-paused' : 'badge-idle')
-            }
-          ]
-        },
-        {
-          key: 'storage',
-          label: '对象存储',
-          icon: 'el-icon-cloudy',
-          items: [
-            {
-              code: 'aliyun_oss',
-              name: '阿里云 OSS',
-              statusText: ossStatusText,
-              dotClass: ossEnabled ? 'dot-active' : (this.meta.configured ? 'dot-paused' : 'dot-idle'),
-              badgeClass: ossEnabled ? 'badge-active' : (this.meta.configured ? 'badge-paused' : 'badge-idle')
-            }
-          ]
-        },
-        {
-          key: 'oa',
-          label: '协同与考勤',
-          icon: 'el-icon-date',
-          items: [
-            {
-              code: 'dingtalk',
-              name: '钉钉企业应用',
-              subText: ding.binding_summary ? `已绑定 ${ding.binding_summary.bound_count} 人` : '',
-              statusText: ding.error ? '加载失败' : (ding.enabled ? '已启用' : '未启用'),
-              dotClass: `dot-${dingState}`,
-              badgeClass: `badge-${dingState}`
-            }
-          ]
+      const model = [this.aiStatus.active_vendor_name, this.aiStatus.active_model].filter(Boolean).join(' · ')
+      const status = {
+        ai: { enabled: this.aiEnabled, configured: this.aiConfigured, subText: this.aiConfigured ? model : '' },
+        oss: { enabled: this.meta.configured && this.meta.enabled, configured: this.meta.configured,
+          subText: this.meta.configured ? this.meta.region : '', error: this.ossLoadError },
+        dingtalk: { ...ding, subText: ding.binding_summary ? `已绑定 ${ding.binding_summary.bound_count} 人` : '' }
+      }
+      return this.catalog.filter(item => item.category !== 'base').map(item => {
+        const { configured, enabled, subText, error } = status[item.panel] || {}
+        const state = error ? 'idle' : enabled ? 'active' : configured ? 'paused' : 'idle'
+        return {
+          ...item, enabled: enabled && !error, subText,
+          statusText: error ? '加载失败' : enabled ? '已启用' : configured ? '未启用' : '未配置',
+          dotClass: `dot-${state}`,
+          badgeClass: `badge-${state}`
         }
-      ]
+      })
+    },
+    filteredServices() {
+      return this.services.filter(this.matchesSearch)
+    },
+    baseGroups() {
+      const groups = new Map()
+      this.baseItems.forEach(item => {
+        const key = item.group_key || 'base'
+        const entry = { ...item, title: item.name.replace(/配置$/, ''), detail: panelDetails[item.panel] }
+        if (!this.matchesSearch(entry)) return
+        if (!groups.has(key)) groups.set(key, { key, label: item.group_label || '内部配置', items: [] })
+        groups.get(key).items.push(entry)
+      })
+      return Array.from(groups.values())
     },
     serviceHeaderBadge() {
       if (!this.meta.configured) return '尚未配置'
@@ -931,14 +994,50 @@ export default {
   },
   created() {
     this._savedOssForm = { ...this.form }
-    this.loadOss()
+    this.loadCatalog()
+    if (this.canViewServices) this.loadOss()
   },
   watch: {
-    activeService(next) {
-      if (next !== 'dingtalk') this.$refs.dingtalk.hideSecrets()
+    aiStatus() {
+      if (this.aiConfigured) this.creatingAiProvider = false
+    },
+    '$route.query.service'(code) {
+      if (this.$route.path === '/system/third-party-services') this.applyService(code)
+    },
+    activePanel(next) {
+      if (next !== 'dingtalk') this.$refs.dingtalk?.hideSecrets()
+      if (next !== 'oss') this.hideRevealedSecrets()
     }
   },
   methods: {
+    matchesSearch(item) {
+      const words = this.search.trim().toLowerCase()
+      if (!words) return true
+      const haystack = [item.name, item.label, item.code, item.group_label, item.detail, item.subText,
+        item.category === 'base' ? '系统配置 内部规则与字典' : '', searchTerms[item.panel]].join(' ').toLowerCase()
+      return words.split(/\s+/).every(word => haystack.includes(word))
+    },
+    applyService(code) {
+      this.activeService = (this.catalog.find(item => item.code === code) || this.catalog[0])?.code || ''
+    },
+    selectService(code) {
+      if (code === this.activeService) return
+      this.$router.replace({ path: this.$route.path, query: { ...this.$route.query, service: code } })
+    },
+    async loadCatalog() {
+      if (this.catalogLoading) return
+      this.catalogLoading = true
+      try {
+        const { data } = await getServiceCatalog()
+        this.catalog = data.data
+        this.catalogError = ''
+        this.applyService(this.$route.query.service)
+      } catch (error) {
+        this.catalogError = this.extractError(error, '读取服务目录失败，请刷新重试')
+      } finally {
+        this.catalogLoading = false
+      }
+    },
     extractError(error, fallback) {
       const resp = error && error.response && error.response.data
       if (resp && resp.errors) {
@@ -954,8 +1053,11 @@ export default {
       const cfg = data.config || {}
       const creds = data.credentials || {}
       this.regions = Array.isArray(data.regions) ? data.regions : this.regions
+      this.ossLoadError = false
       this.meta = {
         configured: !!data.configured,
+        enabled: !!data.enabled,
+        region: cfg.region || '',
         effective_source: data.effective_source || 'unconfigured',
         env_fallback_configured: !!data.env_fallback_configured,
         has_credentials: !!creds.has_credentials,
@@ -1008,6 +1110,7 @@ export default {
         const { data } = await getAliyunOssConfig()
         if (!preserveDraft || !this.hasOssDraft()) this.applyPayload(data.data)
       } catch (e) {
+        this.ossLoadError = true
         this.$message.error(this.extractError(e, '加载阿里云 OSS 配置失败'))
       } finally {
         this.loading = false
@@ -1015,6 +1118,9 @@ export default {
     },
     async refreshAll() {
       if (this.refreshing) return
+      if (this.catalogError) return this.loadCatalog()
+      if (this.$refs.basePanel) return this.$refs.basePanel.reload()
+      if (!this.canViewServices) return this.loadCatalog()
       if (this.$refs.dingtalk.busy) return this.$message.info('钉钉配置处理中，请稍后刷新')
       this.refreshing = true
       try {
@@ -1236,7 +1342,7 @@ export default {
   background: #f8fafc;
   min-height: calc(100vh - 90px);
   box-sizing: border-box;
-  overflow-x: clip;
+  color: #1e293b;
 }
 
 /* 顶部标准白底页头 */
@@ -1248,10 +1354,10 @@ export default {
   gap: 14px;
   background: #ffffff;
   padding: 14px 20px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid #e2e8f0;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 .head-left {
@@ -1265,7 +1371,7 @@ export default {
 .head-icon {
   width: 38px;
   height: 38px;
-  background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%);
+  background: #eaf7ef;
   color: #008b4b;
   border-radius: 8px;
   display: flex;
@@ -1292,98 +1398,139 @@ export default {
 
 .page-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
   color: #1e293b;
   line-height: 1.3;
 }
 
+.head-title-wrap p {
+  margin: 0;
+  font-size: 12px;
+  color: #64748b;
+  text-wrap: balance;
+}
+
 .head-tag {
+  padding: 2px 8px;
+  font-size: 12px;
   font-weight: 500;
+  color: #475569;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f1f5f9;
+  white-space: nowrap;
 }
 
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.enabled-count {
+  color: #00763f;
+  background: #eaf7ef;
+  border-color: #bbf7d0;
 }
 
-/* 全局统一页面提示条 */
-.erp-page-tip {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 14px;
-  margin-bottom: 14px;
-  background: #f0f9f4;
-  border: 1px solid #cce8d8;
-  border-radius: 8px;
-  color: #1f4d36;
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.erp-page-tip i {
-  color: #008b4b;
-  font-size: 16px;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-/* 主体左右布局：左侧服务目录 + 右侧配置工作区 */
 .service-layout {
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
+  grid-template-columns: 260px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 
-/* 左侧服务目录卡片 */
 .service-nav-card {
-  background: #ffffff;
+  background: #fff;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 14px 12px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
-  box-sizing: border-box;
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .035);
   min-width: 0;
 }
 
-.nav-card-title {
-  font-size: 14px;
-  font-weight: 700;
+.nav-search ::v-deep .el-input__inner {
+  font-size: 12px;
+  background-color: #f8fafc;
+  border-radius: 8px;
+  border-color: #e2e8f0;
+}
+
+.nav-search ::v-deep .el-input__inner:focus {
+  background-color: #fff;
+}
+
+.nav-section {
+  margin-top: 12px;
+}
+
+.nav-section + .nav-section {
+  border-top: 1px solid #edf1f5;
+  padding-top: 12px;
+}
+
+.nav-section h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 8px 6px;
+  font-size: 13px;
   color: #1e293b;
-  padding: 0 6px 10px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid #f1f5f9;
+}
+
+.nav-section small,
+.nav-item-detail {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.base-nav,
+.nav-services {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.nav-services {
+  gap: 3px;
 }
 
 .nav-group {
-  margin-bottom: 12px;
+  min-width: 0;
 }
 
-.nav-group-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.nav-group h3 {
+  margin: 0 10px 3px;
   font-size: 12px;
-  font-weight: 600;
   color: #64748b;
-  padding: 4px 8px;
-  margin-bottom: 4px;
+  font-weight: 500;
+}
+
+.nav-group i {
+  color: #64748b;
+  font-size: 15px;
+}
+
+.nav-group .nav-service-item.active i {
+  color: #008b4b;
+}
+
+.nav-empty {
+  font-size: 12px;
+  text-align: center;
+  color: #64748b;
+  margin: 24px 0;
 }
 
 .nav-service-item {
   display: flex;
   width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
   text-align: left;
   background: transparent;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 10px;
-  border-radius: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
   cursor: pointer;
   border: 1px solid transparent;
   transition: background-color .15s, border-color .15s, transform .18s cubic-bezier(.22, 1, .36, 1);
@@ -1425,9 +1572,7 @@ export default {
   font-size: 11px;
   color: #64748b;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   margin-top: 1px;
 }
 
@@ -1452,15 +1597,14 @@ export default {
 
 .nav-item-name {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: #1e293b;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .nav-service-item.active .nav-item-name {
   color: #00763f;
+  font-weight: 600;
 }
 
 .nav-item-badge {
@@ -1486,25 +1630,53 @@ export default {
   color: #64748b;
 }
 
-.nav-card-foot {
-  margin-top: 10px;
-  padding: 10px 8px 2px;
-  border-top: 1px dashed #e2e8f0;
-  font-size: 12px;
-  color: #94a3b8;
-  line-height: 1.5;
+.service-workspace,
+.service-workspace > * {
+  min-width: 0;
 }
 
-/* 右侧工作区 */
-.service-workspace {
-  min-width: 0;
+.service-workspace > .ai-workspace,
+.service-workspace > .ding-settings {
+  border-radius: 10px;
+  padding: 18px 20px;
+}
+
+@media (min-width: 1181px) and (max-height: 920px) {
+  .service-nav-card {
+    padding-block: 10px;
+  }
+
+  .nav-service-item {
+    padding-block: 6px;
+  }
+
+  .nav-section {
+    margin-top: 8px;
+  }
+
+  .nav-section + .nav-section {
+    padding-top: 8px;
+  }
+
+  .base-nav {
+    gap: 5px;
+  }
+}
+
+@media (min-width: 1181px) and (max-height: 800px) {
+  .nav-service-item {
+    padding-block: 4px;
+  }
+  .nav-section h2 {
+    margin-bottom: 3px;
+  }
 }
 
 .workspace-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 18px 22px 12px;
+  border-radius: 10px;
+  padding: 18px 20px 12px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
   box-sizing: border-box;
 }
@@ -1923,20 +2095,66 @@ export default {
   .service-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-}
 
-@media (min-width: 920px) and (max-width: 1180px) {
-  .service-nav-card {
-    display: grid;
+  .nav-services {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    column-gap: 8px;
+    gap: 6px;
   }
-  .nav-card-title {
+
+  .nav-service-item {
+    padding: 5px 6px;
+    gap: 4px;
+  }
+
+  .nav-item-detail {
+    display: none;
+  }
+
+  .nav-group h3 {
+    margin-left: 6px;
+  }
+
+  .wide-group {
+    display: grid;
+    grid-column: span 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+  }
+
+  .wide-group h3 {
     grid-column: 1 / -1;
   }
-  .nav-group {
-    min-width: 0;
-    margin-bottom: 0;
+
+  .base-nav {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 760px) and (max-width: 900px) {
+  .base-nav,
+  .nav-item-main {
+    gap: 4px;
+  }
+  .nav-service-item {
+    padding-inline: 4px;
+  }
+}
+
+@media (max-width: 759px) {
+  .nav-services {
+    grid-template-columns: repeat(auto-fit, minmax(min(174px, 100%), 1fr));
+  }
+
+  .base-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .base-nav,
+  .wide-group {
+    grid-template-columns: minmax(0, 1fr);
+    grid-column: auto;
   }
 }
 
@@ -1948,10 +2166,19 @@ export default {
 }
 
 @media (max-width: 780px) {
+  .page-head {
+    gap: 8px;
+    padding: 12px;
+  }
+  .head-left {
+    gap: 8px;
+  }
   .third-party-page {
     padding: 12px 10px 20px;
   }
-  .workspace-card {
+  .workspace-card,
+  .service-workspace > .ai-workspace,
+  .service-workspace > .ding-settings {
     padding: 14px 14px 10px;
   }
   .form-grid-2,

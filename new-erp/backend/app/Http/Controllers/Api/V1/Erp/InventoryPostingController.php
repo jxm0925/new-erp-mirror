@@ -16,7 +16,7 @@ class InventoryPostingController extends Controller
     public function pendingReceipts(Request $request, PurchaseReceiptPostingEligibilityService $eligibility, PurchaseReceiptPostingRepairApplicationService $repair)
     {
         $this->authorizePermission($request, 'inventory.post.view');
-        $query = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries'])
+        $query = $this->receipts()
             ->where('stock_post_status', 'pending')
             ->where('receipt_status', 'confirmed')
             ->where('confirm_status', 'confirmed')
@@ -29,7 +29,10 @@ class InventoryPostingController extends Controller
             $keyword = $request->input('keyword');
             $query->where(function ($q) use ($keyword) {
                 $q->where('receipt_no', 'like', "%{$keyword}%")
-                    ->orWhereHas('order', fn ($oq) => $oq->where('purchase_order_no', 'like', "%{$keyword}%"));
+                    ->orWhereHas('order', fn ($oq) => $oq->where('purchase_order_no', 'like', "%{$keyword}%"))
+                    ->orWhereHas('replacementExchange', fn ($eq) => $eq->where('exchange_no', 'like', "%{$keyword}%"))
+                    ->orWhere('legacy_code', 'like', "%{$keyword}%")
+                    ->orWhere('sync_batch_no', 'like', "%{$keyword}%");
             });
         }
         if ($request->filled('supplier_id')) $query->where('supplier_id', $request->input('supplier_id'));
@@ -40,7 +43,7 @@ class InventoryPostingController extends Controller
         $page = $query->paginate($this->perPage($request));
         $page->getCollection()->transform(function (PurchaseReceipt $receipt) use ($eligibility, $repair): PurchaseReceipt {
             $receipt->setAttribute('posting_eligibility', $eligibility->evaluate($receipt));
-            return $repair->presentAllocations($receipt);
+            return $this->presentReceipt($receipt, $repair);
         });
         $payload = $page->toArray();
         $payload['stats'] = [
@@ -59,8 +62,37 @@ class InventoryPostingController extends Controller
     public function showReceipt(Request $request, int $id, PurchaseReceiptPostingRepairApplicationService $repair)
     {
         $this->authorizePermission($request, 'inventory.post.view');
-        $receipt = PurchaseReceipt::with(['supplier', 'order', 'items.item.unit.standardUnit', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries'])->findOrFail($id);
-        return response()->json($repair->presentAllocations($receipt));
+        return response()->json($this->presentReceipt($this->receipts()->findOrFail($id), $repair));
+    }
+
+    private function receipts(): \Illuminate\Database\Eloquent\Builder
+    {
+        return PurchaseReceipt::with([
+            'supplier', 'order', 'replacementExchange:id,replacement_receipt_id,exchange_no',
+            'items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.warehouse', 'items.location',
+            'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries',
+        ]);
+    }
+
+    private function presentReceipt(PurchaseReceipt $receipt, PurchaseReceiptPostingRepairApplicationService $repair): PurchaseReceipt
+    {
+        // 补发单可能仍关联原采购订单。只认换货单的替换到货关联，原货退回不能改变原单来源。
+        $exchange = $receipt->replacementExchange;
+        $externalNo = filled($receipt->legacy_code) ? $receipt->legacy_code : $receipt->sync_batch_no;
+        [$type, $label, $number] = match (true) {
+            $exchange !== null || $receipt->settlement_mode === 'replacement_no_charge'
+                => ['replacement', '退换补货', $exchange?->exchange_no],
+            (bool) $receipt->order_id => ['purchase_order', '采购订单到货', $receipt->order?->purchase_order_no],
+            $receipt->data_source !== 'manual' || filled($receipt->legacy_system) || filled($externalNo)
+                => ['external_sync', '外部同步到货', $externalNo],
+            default => ['manual', '手工到货', null],
+        };
+        $receipt->unsetRelation('replacementExchange');
+        $receipt->receipt_source_type = $type;
+        $receipt->receipt_source_label = $label;
+        $receipt->receipt_source_no = filled($number) ? $number : null;
+
+        return $repair->presentAllocations($receipt);
     }
 
     public function repairReceiptAllocations(
@@ -84,8 +116,8 @@ class InventoryPostingController extends Controller
             'items.*.allocations.*.physical_entries.*.dimensions' => 'required_with:items.*.allocations.*.physical_entries|array',
             'items.*.allocations.*.physical_entries.*.dimensions.length_mm' => ['required_with:items.*.allocations.*.physical_entries', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
             'items.*.allocations.*.physical_entries.*.dimensions.width_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
-            'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
-            'items.*.allocations.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
+            'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,3})?$/'],
+            'items.*.allocations.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,3})?$/'],
         ]);
 
         try {
@@ -98,7 +130,7 @@ class InventoryPostingController extends Controller
             ], $exception->status);
         }
 
-        return response()->json(['message' => '入库分配已补充，可返回工作台执行过账。', 'data' => $service->presentAllocations($receipt)]);
+        return response()->json(['message' => '入库分配已补充，可返回工作台执行过账。', 'data' => $this->presentReceipt($receipt->loadMissing(['order', 'replacementExchange:id,replacement_receipt_id,exchange_no']), $service)]);
     }
 
     public function postReceipt(Request $request, int $id, PurchaseInventoryPosting $service)

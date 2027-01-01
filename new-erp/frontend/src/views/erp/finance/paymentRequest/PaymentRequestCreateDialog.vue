@@ -19,7 +19,14 @@
       </div>
 
       <div class="create-card">
-        <payment-channel-fields :key="draft.channel" :draft="draft" :meta="meta" :disabled="saving"
+        <div class="currency-field">
+          <label>付款币种</label>
+          <el-select v-model="form.currency" :disabled="saving" size="small" placeholder="请选择币种" @change="changeCurrency">
+            <el-option v-for="item in meta.currencies" :key="item.currency_code"
+              :value="item.currency_code" :label="item.currency_code + ' · ' + item.currency_name" />
+          </el-select>
+        </div>
+        <payment-channel-fields :key="draft.channel" :draft="draft" :meta="meta" :currency="form.currency" :disabled="saving"
           @busy="uploadingQr = $event" @refresh="$emit('refresh')" />
       </div>
 
@@ -28,13 +35,13 @@
         <div class="pr-grid form-columns">
           <div class="pr-field">
             <label>付款 / 开票主体 <b>*</b></label>
-            <el-select v-model="form.payment_entity" filterable allow-create default-first-option placeholder="请选择或输入付款主体">
+            <el-select v-model="form.payment_entity" filterable placeholder="请选择付款主体">
               <el-option v-for="item in meta.payment_entities" :key="item" :label="item" :value="item" />
             </el-select>
           </div>
           <div class="pr-field">
             <label>费用类别 <b>*</b></label>
-            <el-select v-model="form.expense_category" filterable allow-create default-first-option placeholder="请选择或输入费用类别">
+            <el-select v-model="form.expense_category" filterable placeholder="请选择费用类别">
               <el-option v-for="item in meta.expense_categories" :key="item" :label="item" :value="item" />
             </el-select>
           </div>
@@ -96,7 +103,7 @@
       </div>
     </div>
     <div slot="footer" class="create-bar">
-      <div class="total">本单申请总额 <strong>{{ money(total || 0) }}</strong></div>
+      <div class="total">本单申请总额 <strong>{{ money(total || 0, form.currency) }}</strong></div>
       <div class="create-actions">
         <el-button @click="close">取消</el-button>
         <el-button type="success" :loading="saving" :disabled="uploadingQr || uploadingVoucher" @click="submit">提交付款申请</el-button>
@@ -122,8 +129,9 @@ export default {
       active: 'link',
       drafts: { link: channelDraft('link') },
       form: {
-        payment_entity: this.meta.default_payment_entity,
-        expense_category: this.meta.expense_categories[0] || '',
+        currency: this.meta.base_currency,
+        payment_entity: this.meta.default_payment_entity || '',
+        expense_category: this.meta.default_expense_category || this.meta.expense_categories[0] || '',
         invoice_type: '普票',
         title: '',
         related_label: '',
@@ -144,6 +152,10 @@ export default {
   },
   methods: {
     money,
+    changeCurrency() {
+      // 号码簿的默认充值额按本位币维护，切换币种后由申请人按实际金额重新填写。
+      this.drafts.phone?.payload_json.phones.forEach(item => { item.amount = '' })
+    },
     close() {
       if (!this.saving) this.$emit('close')
     },
@@ -169,6 +181,9 @@ export default {
     },
     async submit() {
       if (this.saving || this.uploadingQr || this.uploadingVoucher) return
+      if (!this.meta.payment_entities.includes(this.form.payment_entity) || !this.meta.expense_categories.includes(this.form.expense_category)) {
+        return this.$message.warning('请重新选择有效的付款主体和费用类别')
+      }
       const message = validateDraft(this.draft, this.form)
       if (message) return this.$message.warning(message)
       // 创建接口没有可重放的幂等键。禁止并发提交，结果不明时提示先查单，不自动重试。
@@ -176,10 +191,13 @@ export default {
       try {
         const { data } = await createPaymentRequest(createPayload(this.draft, this.form))
         if (this._isDestroyed) return
-        this.$message.success('付款申请已提交')
+        this.$message.success(data.data.status === 'pending_approval'
+          ? '付款申请已提交，已进入审批中心审核' : '付款申请已提交，待财务付款')
         this.$emit('saved', data.data)
       } catch (error) {
         if (this._isDestroyed) return
+        const errors = error.response?.data?.errors
+        if (errors?.payment_entity || errors?.expense_category) this.$emit('refresh')
         this.$message.error(!error.response || error.response.status >= 500
           ? '提交结果未确认，请先核对申请列表，避免重复提交' : error.userMessage)
       } finally {
@@ -202,6 +220,18 @@ export default {
   gap: 10px;
 }
 .create-bar { justify-content: space-between; }
+.currency-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+  font-weight: 600;
+}
+.currency-field .el-select {
+  width: 178px;
+  max-width: 100%;
+}
 .create-bar > *, .create-title > *, .create-content > *, .channel-card {
   min-width: 0;
 }
@@ -297,6 +327,12 @@ export default {
 .presets { gap: 6px; }
 .create-bar .el-button + .el-button { margin-left: 0; }
 .create-card > .create-bar { margin-bottom: 12px; }
+.create-card > .file-wall {
+  grid-template-columns: repeat(auto-fill, minmax(min(110px, 100%), 1fr));
+}
+.create-card ::v-deep .add-file span {
+  white-space: nowrap;
+}
 .total {
   color: #64748b;
   font-size: 12.5px;

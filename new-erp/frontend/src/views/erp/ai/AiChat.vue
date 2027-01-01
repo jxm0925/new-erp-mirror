@@ -97,7 +97,7 @@
           <button v-else-if="permissions.model_usage_scope || permissions.model_policy_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp?tab=models')"><i class="el-icon-data-analysis" aria-hidden="true"></i>模型权限与用量</button>
           <button v-else-if="permissions.storage_manage" class="ai-button accent" @click="$router.push('/ai/tools-mcp?tab=storage')"><i class="el-icon-folder-opened" aria-hidden="true"></i>空间与额度管理</button>
           <button v-if="permissions.audit_view" class="ai-button" @click="openAudit">调用审计</button>
-          <button v-if="bootReady && !runtime.configured && !runtime.no_authorized_model && $can('system.third_party_service.view')" class="ai-button" @click="configureModel">配置模型</button>
+          <button v-if="bootReady && !runtime.configured && !runtime.no_authorized_model && canViewServices()" class="ai-button" @click="configureModel">配置模型</button>
         </div>
       </header>
       <div v-if="isL3Mode" class="l3-banner" role="status">
@@ -114,8 +114,8 @@
         <button class="text-button" @click="refreshModelUsage">刷新权限</button>
       </div>
       <div v-else-if="bootReady && !runtime.configured" class="configuration-notice">
-        <span>当前尚未启用 AI 模型服务，请先在「系统管理 → 第三方服务」启用 DeepSeek 或其他模型后即可对话</span>
-        <button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">前往配置</button>
+        <span>当前尚未启用 AI 模型服务，请先在「系统配置 → 第三方服务」启用 DeepSeek 或其他模型后即可对话</span>
+        <button v-if="canViewServices()" class="text-button" @click="configureModel">前往配置</button>
       </div>
       <div v-if="sessionAgentUnavailable" class="configuration-notice" role="status">
         <span>该对话原使用的智能体「{{ activeAgent.name }}」已停用、删除或暂无权限，无法继续用原智能体续聊；请点击下方任意可用智能体开启新对话。</span>
@@ -123,7 +123,7 @@
       <div v-if="bootError" class="notice error-text" role="alert">{{ bootError }} <button class="text-button" :disabled="bootLoading" @click="loadBootstrap">重新加载</button></div>
       <div v-if="notice.text" class="notice" :class="{ 'error-text': notice.error }" role="status">
         <span>{{ notice.text }}</span>
-        <button v-if="notice.vision && permissions.third_party_manage" class="text-button" @click="configureModel">前往配置</button>
+        <button v-if="notice.vision && canViewServices()" class="text-button" @click="configureModel">前往配置</button>
         <button class="icon-button" aria-label="关闭提示" @click="notice.text = ''">×</button>
       </div>
       <div v-if="pendingTurn" class="configuration-notice" role="status">
@@ -212,6 +212,11 @@
                     <span>{{ proposalProgress }}</span>
                   </div>
                   <ai-proposal-card v-if="!isL3Mode && proposalCard(row.message.structured_card_json)" :card="proposalCard(row.message.structured_card_json)" />
+                  <ai-attendance-card
+                    v-if="!isL3Mode && attendanceCard(row.message.structured_card_json) && !row.message.streaming && row.message.status === 'completed'"
+                    :card="attendanceCard(row.message.structured_card_json)" :validate-actor="isCurrentLogin"
+                    :receipt-key="'erp:attendance:review:' + storageUid + ':' + activeSessionId + ':' + row.message.id"
+                  />
                   <ai-prefill-card
                     v-if="!isL3Mode && isPrefill(row.message.structured_card_json)"
                     :card="row.message.structured_card_json"
@@ -638,7 +643,7 @@
             <strong>{{ item.label }}已用</strong> {{ item.value }}
           </span>
         </div>
-        <div class="model-panel-foot"><button v-if="$can('system.third_party_service.view')" class="text-button" @click="configureModel">配置更多厂商请前往第三方服务 <i class="el-icon-top-right" aria-hidden="true"></i></button><span v-else>配置更多厂商请联系管理员</span><button class="icon-button" aria-label="关闭模型选择" @click="closeModelPanel(true)">×</button></div>
+        <div class="model-panel-foot"><button v-if="canViewServices()" class="text-button" @click="configureModel">前往系统配置 → 第三方服务 <i class="el-icon-top-right" aria-hidden="true"></i></button><span v-else>配置更多厂商请联系管理员</span><button class="icon-button" aria-label="关闭模型选择" @click="closeModelPanel(true)">×</button></div>
       </div>
     </transition>
     <transition name="popover-scale" @before-leave="disableLeavingControls">
@@ -693,6 +698,8 @@ import CrmLeadFormDialog from '@/components/crm/CrmLeadFormDialog.vue'
 import CrmLeadActionDialog from '@/components/crm/CrmLeadActionDialog.vue'
 import AiMcpPager from './AiMcpPager.vue'
 import AiPrefillCard from './AiPrefillCard.vue'
+import AiAttendanceCard from './AiAttendanceCard.vue'
+import { takeAttendanceEntry } from '../hr/attendance/attendanceAiNavigation'
 import AiProposalCard from './AiProposalCard.vue'
 import AiPagedTableCard from './AiPagedTableCard.vue'
 import AiPersonalKbDialog from './AiPersonalKbDialog.vue'
@@ -711,6 +718,7 @@ function quotaAmount(period, unit) {
 }
 
 const builtinQuickPrompts = {
+  attendance_assistant: ['昨天谁迟到了？请结合打卡和审批核对', '汇总本月考勤和未绑定钉钉的人员', '哪些补休将在 15 天内过期？', '查看本月排班和近三个月轮值次数'],
   general: ['列出本周待交付的销售订单，标明交期与当前进度', '帮我查看近期商机的跟进记录和待确认事项', '查看双滤高配智能款的现有 SKU 与默认 BOM', '梳理当前生产工单中需要协调的缺件问题'],
   crm_reply: [
     '粘贴一段客户聊天记录或截图，帮我分析客户性格、提取行业地区和标签，并整理录线索',
@@ -747,7 +755,7 @@ const costCommands = [
   { name: '毛利测算', prompt: '按默认 BOM 测算预计成本与不同折扣档位的毛利，标出采购涨跌异常物料' },
   { name: '亏损排查', prompt: '排查近期低毛利或亏损订单的主要原因，区分已证实原因与待核实因素' }
 ]
-const builtinOrder = ['general', 'crm_reply', 'proposal_writer', 'daily_report', 'mfg_insight', 'cost_advisor']
+const builtinOrder = ['general', 'crm_reply', 'proposal_writer', 'daily_report', 'attendance_assistant', 'mfg_insight', 'cost_advisor']
 const ordinaryToolLevels = { L1: ['L1'], L2: ['L1', 'L2'] }
 const toolSources = { builtin: 'ERP 内置', dify_kb: '公司知识库', erp_view: '自定义视图', http_readonly: '外部接口', mcp_remote: '远端 MCP' }
 const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp']
@@ -758,7 +766,7 @@ const costArchiveNotice = '成本分析对话请直接上传文档或图片，�
 const MB = 1024 * 1024
 const usesVision = file => ['image', 'scanned_pdf'].includes(file.metadata.kind)
 const contextLabels = { opportunity: '商机', customer: '客户', lead: '线索', sales_order: '销售订单' }
-const visionNotice = '已自动检测当前已启用的模型，均不支持识图。请在「系统管理 → 第三方服务 → AI 模型服务」添加并启用支持看图的模型（如通义千问 VL、豆包视觉、Gemini、GPT-4o）。'
+const visionNotice = '已自动检测当前已启用的模型，均不支持识图。请在「系统配置 → 第三方服务 → AI 模型服务」添加并启用支持看图的模型（如通义千问 VL、豆包视觉、Gemini、GPT-4o）。'
 const unwrap = response => response.data.data
 const emptyMemory = () => ({ total_count: 0, enabled_count: 0, max_items: 20, enabled_chars: 0, max_chars: 1500, stale_count: 0, recent_sessions_since_update: 0, suggest_refresh: false })
 
@@ -798,7 +806,7 @@ function syncCopyFeedback(el, { value, oldValue }) {
 export default {
   name: 'AiChat',
   components: {
-    AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiProposalCard,
+    AiPagedTableCard, AiPersonalKbDialog, AiMyTokensDialog, AiPersonalMemoryDialog, AiPrefillCard, AiProposalCard, AiAttendanceCard,
     AiMcpPager, CrmFollowupDialog, CrmLeadFormDialog, CrmLeadActionDialog
   },
   directives: {
@@ -1156,12 +1164,24 @@ export default {
     this.localSequence = 0
     this.markdownCache = new Map()
     this.sessionsRefreshQueued = false
+    takeAttendanceEntry('/ai/chat')
     this.readEntryContext(this.$route.query)
     this.restoreSessionDraft()
     this.loadBootstrap()
     this.loadSessions()
   },
   beforeRouteUpdate(to, from, next) {
+    if (to.query.agent === 'attendance_assistant' && to.query.agent !== from.query.agent) {
+      if (this.creatingSession || this.loadingSession) {
+        this.notify('请等待当前对话加载完成后再切换考勤助手。', true)
+        return next(false)
+      }
+      // 清理旧业务对象时不要通过 clearContext 再次 replace 路由，避免中断本次跳转。
+      this.pendingContext = null
+      this.newConversation({ agentCode: to.query.agent })
+      if (this.bootReady && !this.agents.some(agent => agent.code === to.query.agent)) this.findAttendanceAgent()
+      return next()
+    }
     // 清理关联参数不重建组件。相同智能体再次带着业务对象进入时仍须隔离前一个会话。
     if (to.query.agent === from.query.agent && to.query.context_id && to.query.context_type) {
       if (this.creatingSession || this.loadingSession) {
@@ -1191,7 +1211,11 @@ export default {
   activated() {
     if (this.chatVisible) return
     this.chatVisible = true
-    this.refreshModelUsage()
+    // 相同 URL 会复用工作台实例。仅从考勤助手明确跳转时新开对话，普通标签切换仍保留原会话。
+    if (takeAttendanceEntry('/ai/chat') && this.$route.query.agent === 'attendance_assistant') {
+      this.newConversation({ agentCode: 'attendance_assistant' })
+      this.loadBootstrap()
+    } else this.refreshModelUsage()
     this.loadChatPreferences()
     this.onVisibilityChange()
   },
@@ -1350,6 +1374,10 @@ export default {
     proposalCard(card) {
       return card?.type === 'proposal_doc' ? card : null
     },
+    attendanceCard(card) {
+      const review = card?.attendance_card || card
+      return review?.type === 'attendance_workbench_card' ? review : null
+    },
     intentSuggestions(card) {
       if (this.isL3Mode || this.selectedAgentCode === 'agent_builder' || this.sessionAgentUnavailable) return null
       const suggestions = card?.intent_suggestions
@@ -1366,7 +1394,7 @@ export default {
       return [action.reason, target].filter(Boolean).join(' · ')
     },
     pagedCard(card) {
-      const page = this.isPrefill(card) || this.proposalCard(card) ? card.secondary_paged_tables : card
+      const page = card?.secondary_paged_tables || card
       return page?.type === 'paged_tables' && page.tables?.length ? page : null
     },
     loginUnchanged() {
@@ -1562,15 +1590,18 @@ export default {
     dismissHistory(event) {
       if (this.narrow && this.historyOpen && !event.target.closest('.history-toggle')) this.historyOpen = false
     },
+    canViewServices() {
+      return this.$can(['system.third_party_service.view', 'system.third_party_service.manage'])
+    },
     configureModel() {
-      if (!this.$can('system.third_party_service.view')) return this.notify('当前账号缺少第三方服务查看权限，请联系管理员。', true)
+      if (!this.canViewServices()) return this.notify('当前账号缺少系统配置查看权限，请联系管理员。', true)
       this.closeModelPanel()
       this.$router.push({ path: '/system/third-party-services', query: { service: 'crm_ai' } })
     },
     agentIcon(code) {
       return {
         general: 'el-icon-magic-stick', crm_reply: 'el-icon-chat-dot-round', proposal_writer: 'el-icon-document-checked',
-        daily_report: 'el-icon-data-analysis', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock',
+        daily_report: 'el-icon-data-analysis', attendance_assistant: 'el-icon-date', mfg_insight: 'el-icon-setting', cost_advisor: 'el-icon-lock',
         agent_builder: 'el-icon-circle-plus-outline', water_config: 'el-icon-water-cup' // 旧会话快照
       }[code] || 'el-icon-user'
     },
@@ -1849,9 +1880,33 @@ export default {
       if (wasCost && !this.authorizedCostAgent) {
         this.newConversation({ discardDraft: true, agentCode: this.defaultAgentCode() })
       } else if (!this.currentSession && !this.agents.some(agent => agent.code === this.selectedAgentCode) && this.selectedAgentCode !== 'agent_builder') {
+        if (this.selectedAgentCode === 'attendance_assistant' && this.agentPage < this.agentLastPage) {
+          this.findAttendanceAgent()
+          return
+        }
+        if (this.selectedAgentCode === 'attendance_assistant') this.notify('考勤与排班助手当前不可用，请核对考勤权限。', true)
         this.selectedAgentCode = this.defaultAgentCode()
       }
-      if (this.currentSession) this.scrollSelectedAgentIntoView()
+      if (this.currentSession || this.selectedAgentCode === 'attendance_assistant') this.scrollSelectedAgentIntoView()
+    },
+    async findAttendanceAgent() {
+      const version = this.requests.bootstrap
+      const current = () => this.loginUnchanged() && version === this.requests.bootstrap &&
+        !this.currentSession && this.selectedAgentCode === 'attendance_assistant'
+      try {
+        const data = unwrap(await listAiAgents({ keyword: '考勤与排班助手', workspace_only: 1, per_page: 10 }))
+        if (!current()) return
+        const agent = data.data.find(item => item.code === 'attendance_assistant')
+        if (agent) {
+          this.mergeAgent(agent)
+          this.scrollSelectedAgentIntoView()
+          return
+        }
+        this.notify('考勤与排班助手当前不可用，请核对考勤权限。', true)
+      } catch (error) {
+        if (current()) this.notify(this.errorText(error), true)
+      }
+      if (current()) this.selectedAgentCode = this.defaultAgentCode()
     },
     async loadMoreAgents() {
       if (this.loadingMoreAgents) return
@@ -2465,7 +2520,7 @@ export default {
         const isImage = imageExtensions.some(ext => file.name.toLowerCase().endsWith(ext))
         if (isImage && !this.runtime.vision_configured && !this.runtime.vision_unprobed) {
           if (this.runtime.configured) this.notice = { text: visionNotice, error: false, vision: true }
-          else this.notify(this.runtime.no_authorized_model ? this.noModelNotice : '请先在第三方服务中配置并启用可用的 AI 模型。', true)
+          else this.notify(this.runtime.no_authorized_model ? this.noModelNotice : '请先在「系统配置 → 第三方服务」中配置并启用可用的 AI 模型。', true)
           continue
         }
         await this.uploadAttachment(file, isImage)

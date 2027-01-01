@@ -19,17 +19,9 @@ use Illuminate\Validation\ValidationException;
 
 class InventoryAdjustmentApplicationService
 {
-    public const REASONS = [
-        'stocktaking_difference' => '盘点差异',
-        'quality_recheck' => '质检复核修正',
-        'warehouse_correction' => '仓储录入修正',
-        'system_correction' => '系统数据修正',
-        'other' => '其他',
-    ];
-
     public static function reasonLabel(?string $reason): ?string
     {
-        return self::REASONS[$reason] ?? $reason;
+        return app(SystemSettingService::class)->adjustmentReasonLabel($reason) ?? $reason;
     }
 
     public function __construct(private readonly MaterialPhysicalService $physicalMaterials) {}
@@ -37,11 +29,18 @@ class InventoryAdjustmentApplicationService
     public function save(array $payload, ?int $id = null, ?int $operatorId = null, bool $allowCostEdits = true): InventoryAdjustment
     {
         return DB::transaction(function () use ($payload, $id, $operatorId, $allowCostEdits): InventoryAdjustment {
+            // 与配置保存保持字典在前、单据在后的锁顺序。停用只限制新选择，不改写草稿已存原因。
+            $enabledReasons = array_column(app(SystemSettingService::class)->adjustmentReasons(true), 'code');
             $adjustment = $id
                 ? InventoryAdjustment::query()->lockForUpdate()->findOrFail($id)
                 : null;
             if ($adjustment && $adjustment->adjustment_status !== 'draft') {
                 throw ValidationException::withMessages(['status' => '只有草稿调整单可以编辑。']);
+            }
+            $reason = $payload['reason'] ?? null;
+            if (!is_string($reason) || trim($reason) === ''
+                || ($reason !== $adjustment?->reason && !in_array($reason, $enabledReasons, true))) {
+                throw ValidationException::withMessages(['reason' => '请选择已启用的库存调整原因。']);
             }
             if (! $allowCostEdits) $this->preservePhysicalCosts($payload, $adjustment);
 

@@ -80,12 +80,12 @@
           <strong class="highlight-green">{{ totalQuantitySummary }}</strong>
         </el-descriptions-item>
         <template v-if="type==='orders'">
-          <el-descriptions-item :label="doc.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）'">¥{{ money((doc.items || []).reduce((sum, line) => sum + Number(line.amount || 0), 0)) }}</el-descriptions-item>
-          <el-descriptions-item label="整单优惠">¥{{ money(doc.discount_amount) }}</el-descriptions-item>
-          <el-descriptions-item label="运费">¥{{ money(doc.freight_amount) }}</el-descriptions-item>
-          <el-descriptions-item label="未税金额">¥{{ money(doc.amount_excl_tax) }}</el-descriptions-item>
-          <el-descriptions-item label="税额">¥{{ money(doc.tax_amount) }}</el-descriptions-item>
-          <el-descriptions-item label="含税应付"><strong class="highlight-green">¥{{ money(doc.amount_incl_tax ?? doc.total_amount) }}</strong></el-descriptions-item>
+          <el-descriptions-item :label="doc.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）'">{{ doc.currency || 'CNY' }} {{ money((doc.items || []).reduce((sum, line) => sum + Number(line.amount || 0), 0)) }}</el-descriptions-item>
+          <el-descriptions-item label="整单优惠">{{ doc.currency || 'CNY' }} {{ money(doc.discount_amount) }}</el-descriptions-item>
+          <el-descriptions-item label="运费">{{ doc.currency || 'CNY' }} {{ money(doc.freight_amount) }}</el-descriptions-item>
+          <el-descriptions-item label="未税金额">{{ doc.currency || 'CNY' }} {{ money(doc.amount_excl_tax) }}</el-descriptions-item>
+          <el-descriptions-item label="税额">{{ doc.currency || 'CNY' }} {{ money(doc.tax_amount) }}</el-descriptions-item>
+          <el-descriptions-item label="含税应付"><strong class="highlight-green">{{ doc.currency || 'CNY' }} {{ money(doc.amount_incl_tax ?? doc.total_amount) }}</strong></el-descriptions-item>
         </template>
         <el-descriptions-item label="备注说明" :span="2">
           <span class="text-muted">{{ doc.remark || '无备注' }}</span>
@@ -240,13 +240,13 @@
             </template>
           </el-table-column>
           <el-table-column :label="doc.tax_mode === 'tax_excluded' ? '采购单价（未税）' : '采购单价（含税）'" width="135" align="right">
-            <template slot-scope="{row}">¥{{ purchasePrice(row.purchase_unit_price ?? row.unit_price) }}</template>
+            <template slot-scope="{row}">{{ doc.currency || 'CNY' }} {{ purchasePrice(row.purchase_unit_price ?? row.unit_price) }}</template>
           </el-table-column>
           <el-table-column :label="doc.tax_mode === 'tax_excluded' ? '成交总额（未税）' : '成交总额（含税）'" width="135" align="right">
-            <template slot-scope="{row}">¥{{ $money(row.amount || 0) }}</template>
+            <template slot-scope="{row}">{{ doc.currency || 'CNY' }} {{ $money(row.amount || 0) }}</template>
           </el-table-column>
-          <el-table-column label="优惠分摊" width="95" align="right"><template slot-scope="{row}">¥{{ money(row.discount_allocated_amount) }}</template></el-table-column>
-          <el-table-column label="含税应付" width="105" align="right"><template slot-scope="{row}">¥{{ money(row.amount_incl_tax ?? row.amount) }}</template></el-table-column>
+          <el-table-column label="优惠分摊" width="95" align="right"><template slot-scope="{row}">{{ doc.currency || 'CNY' }} {{ money(row.discount_allocated_amount) }}</template></el-table-column>
+          <el-table-column label="含税应付" width="105" align="right"><template slot-scope="{row}">{{ doc.currency || 'CNY' }} {{ money(row.amount_incl_tax ?? row.amount) }}</template></el-table-column>
           <el-table-column label="到货数量" width="85" align="left">
             <template slot-scope="{row}">{{ row.received_qty || 0 }}</template>
           </el-table-column>
@@ -362,7 +362,7 @@ export default {
         { title: '入库过账', status: confirmed.length && posted.length + notRequired.length === confirmed.length && received ? 'finish' : confirmed.length ? 'process' : 'wait',
           desc: confirmed.length ? `已过账 ${posted.length} 张 · 待过账 ${pendingPosting.length} 张 · 无需过账 ${notRequired.length} 张` : '到货确认后按库存管理要求过账', links: [] },
         { title: '付款', status: payable > 0 && paid + 0.005 >= payable && received ? 'finish' : paid > 0 ? 'process' : 'wait',
-          desc: payable > 0 ? `已付 ¥${money(paid)} / 应付 ¥${money(payable)}` : '到货确认后形成应付',
+          desc: payable > 0 ? `已付 ${doc.currency || 'CNY'} ${money(paid)} / 应付 ${doc.currency || 'CNY'} ${money(payable)}` : '到货确认后形成应付',
           links: canFinance && payable > 0 ? [{ text: '查看应付', to: { path: '/finance/payables', query: { view: 'documents', purchase_order_no: doc.purchase_order_no } } }] : [] }
       ]
     },
@@ -414,7 +414,7 @@ export default {
         const res = await getPurchase(this.type, this.$route.params.id)
         this.doc = res.data
         if (this.type === 'orders') this.loadPriceCheck()
-      } catch (error) {
+      } catch {
         this.$message.error(this.doc ? '单据详情刷新失败，请重新打开单据' : '获取单据详情失败')
       }
     },

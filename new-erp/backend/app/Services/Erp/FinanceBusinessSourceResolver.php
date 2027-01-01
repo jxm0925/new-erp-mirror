@@ -125,9 +125,7 @@ class FinanceBusinessSourceResolver
 
     private function purchaseSettlementSource(PurchaseSettlementSource $source, string $purpose): array
     {
-        if ($source->currency !== 'CNY') {
-            throw ValidationException::withMessages(['currency' => '采购财务联动 V1 当前仅允许 CNY 结算来源。']);
-        }
+        app(FinanceExchangeRateService::class)->assertEnabledCurrency((string) $source->currency);
         if ($purpose === 'payment' && ! in_array($source->status, ['open', 'partially_paid'], true)) {
             throw ValidationException::withMessages(['source_document_id' => '该采购结算来源当前不可付款：'.$source->status]);
         }

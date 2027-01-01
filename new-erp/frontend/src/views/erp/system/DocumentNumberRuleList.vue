@@ -124,7 +124,7 @@
             <el-option
               v-for="type in types"
               :key="type.code"
-              :label="`${type.label} (${type.code})`"
+              :label="typeName(type.code, type.label)"
               :value="type.code"
             />
           </el-select>
@@ -150,8 +150,9 @@
       </div>
 
       <!-- 表格主体 -->
-      <div class="main-table-wrap">
+      <div ref="tableWrap" class="main-table-wrap">
         <el-table
+          :key="compactTable ? 'compact' : 'wide'"
           v-loading="loading"
           :data="rows"
           border
@@ -159,42 +160,45 @@
           class="custom-item-table"
           empty-text="暂无编号规则数据，请点击右上角“新增规则”创建。"
         >
-          <el-table-column label="业务类型" min-width="165">
+          <el-table-column :label="compactTable ? '业务类型 / 规则名称' : '业务类型'" min-width="126">
             <template slot-scope="{ row }">
-              <div class="type-name-cell">
-                <span class="type-name-text">{{ row.business_type_label }}</span>
-                <span class="type-code-sub code-mono">{{ row.document_type }}</span>
-              </div>
-            </template>
-          </el-table-column>
-
-          <el-table-column prop="name" label="规则名称" min-width="165" show-overflow-tooltip>
-            <template slot-scope="{ row }">
-              <span class="rule-name-text">{{ row.name }}</span>
-            </template>
-          </el-table-column>
-
-          <el-table-column label="编号前缀" width="115" align="center">
-            <template slot-scope="{ row }">
-              <span class="item-code-chip code-mono">
-                <i class="el-icon-postcard" /> {{ row.prefix }}
+              <span class="type-name-text">{{ typeName(row.document_type, row.business_type_label) }}</span>
+              <span v-if="compactTable && (row.display_name || row.name) !== row.business_type_label" class="rule-subline">
+                {{ row.display_name || row.name }}
               </span>
             </template>
           </el-table-column>
 
-          <el-table-column label="日期格式" width="115" align="center">
+          <el-table-column v-if="!compactTable" prop="name" label="规则名称" min-width="120">
+            <template slot-scope="{ row }">
+              <span class="rule-name-text">{{ row.display_name || row.name }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column :label="compactTable ? '前缀 / 日期' : '编号前缀'" :width="compactTable ? 110 : 92" align="center">
+            <template slot-scope="{ row }">
+              <span class="item-code-chip code-mono">
+                <i class="el-icon-postcard" /> <span>{{ row.prefix }}</span>
+              </span>
+              <span v-if="variantPrefixes(row).length" class="rule-subline">{{ variantPrefixes(row).slice(1).join(' / ') }}</span>
+              <span v-if="compactTable" class="rule-subline code-mono">{{ dateLabel(row.date_format) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column v-if="!compactTable" label="日期格式" width="96" align="center">
             <template slot-scope="{ row }">
               <span class="type-badge code-mono">{{ dateLabel(row.date_format) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="流水位数" width="90" align="center">
+          <el-table-column :label="compactTable ? '位数 / 重置' : '流水位数'" :width="compactTable ? 90 : 72" align="center">
             <template slot-scope="{ row }">
               <span class="unit-badge code-mono">{{ row.sequence_length }}位</span>
+              <span v-if="compactTable" class="rule-subline">{{ cycleLabel(row.reset_cycle) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="重置周期" width="100" align="center">
+          <el-table-column v-if="!compactTable" label="重置周期" width="72" align="center">
             <template slot-scope="{ row }">
               <el-tag size="mini" :type="cycleTagType(row.reset_cycle)" effect="plain" class="cycle-tag">
                 {{ cycleLabel(row.reset_cycle) }}
@@ -202,7 +206,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="当前流水" width="95" align="right">
+          <el-table-column v-if="!compactTable" label="当前流水" width="76" align="right">
             <template slot-scope="{ row }">
               <span class="font-tabular stat-count" :class="{ 'has-val': Number(row.current_sequence || 0) > 0 }">
                 {{ Number(row.current_sequence || 0).toLocaleString() }}
@@ -210,7 +214,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="格式示例" min-width="190">
+          <el-table-column :label="compactTable ? '格式示例 / 当前流水' : '格式示例'" min-width="184">
             <template slot-scope="{ row }">
               <span
                 class="example-code-pill code-mono"
@@ -218,12 +222,13 @@
                 @click="copyExample(row.format_example)"
               >
                 <i class="el-icon-document-copy copy-icon" />
-                {{ row.format_example }}
+                <span>{{ row.format_example }}</span>
               </span>
+              <span v-if="compactTable" class="rule-subline font-tabular">流水 {{ Number(row.current_sequence || 0).toLocaleString() }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="状态" width="80" align="center">
+          <el-table-column label="状态" width="60" align="center">
             <template slot-scope="{ row }">
               <span class="status-pill" :class="row.enabled ? 'enabled' : 'disabled'">
                 {{ row.enabled ? '启用' : '停用' }}
@@ -231,7 +236,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column v-if="canEditRule()" label="操作" width="130" fixed="right" align="center">
+          <el-table-column v-if="canEditRule()" label="操作" width="108" align="center">
             <template slot-scope="{ row }">
               <el-button
                 type="text"
@@ -290,7 +295,7 @@
         <div class="banner-text">
           <p class="banner-title">{{ editing ? '修改单据编号生成规则' : '创建业务单据编号规则' }}</p>
           <p class="banner-sub">
-            {{ editing ? `当前配置业务：${form.document_type}。规则保存后对后续新开单据生效，不修改历史编号。` : '为指定业务对象配置编码前缀、时间序列与流水号规则。' }}
+            {{ editing ? `当前配置业务：${typeName(form.document_type)}。规则保存后对后续新开单据生效，不修改历史编号。` : '为指定业务对象配置编码前缀、时间序列与流水号规则。' }}
           </p>
         </div>
       </div>
@@ -314,23 +319,25 @@
           <div class="section-title"><i class="el-icon-info" /> 业务与基础属性</div>
           <div class="form-grid-2col">
             <el-form-item label="业务类型" prop="document_type">
+              <el-input v-if="editing" :value="typeName(form.document_type)" disabled />
               <el-select
+                v-else
                 v-model="form.document_type"
-                :disabled="editing"
                 filterable
                 placeholder="请选择业务类型"
                 class="full-width"
+                @change="applyTypeDefaults"
               >
                 <el-option
                   v-for="type in types"
                   :key="type.code"
-                  :label="`${type.label} (${type.code})`"
+                  :label="typeName(type.code, type.label)"
                   :value="type.code"
-                  :disabled="!editing && type.configured"
+                  :disabled="type.configured"
                 />
               </el-select>
               <div v-if="!editing && types.length && types.every(type => type.configured)" class="field-help text-warning">
-                当前固定业务类型均已配置；新增业务类型需先纳入固定字典。
+                当前业务类型均已配置，可在列表中编辑已有规则。
               </div>
               <div v-else-if="!editing" class="field-help">已被其他规则配置的业务类型将置灰不可选</div>
               <div v-else class="field-help">业务类型在创建后固定，不可修改</div>
@@ -340,11 +347,14 @@
               <el-input
                 v-model.trim="form.prefix"
                 maxlength="20"
-                placeholder="如 PO、SO、WO、PR"
+                placeholder="如 PO、JT、WO、PR"
                 class="code-mono"
                 @input="form.prefix = form.prefix.toUpperCase()"
               />
-              <div class="field-help">必须以字母开头，支持大写字母、数字和短横线</div>
+              <div v-if="variantPrefixes(form).length" class="field-help">
+                默认按实物种类使用 {{ variantPrefixes(form).join(' / ') }}，共用流水。修改前缀后统一使用新前缀。
+              </div>
+              <div v-else class="field-help">必须以字母开头，支持大写字母、数字和短横线</div>
             </el-form-item>
           </div>
 
@@ -496,9 +506,9 @@
       <div class="disable-body">
         <dl v-if="disableTarget" class="disable-info-grid">
           <dt>业务类型</dt>
-          <dd><strong>{{ disableTarget.business_type_label }}</strong> <span class="code-mono text-muted">({{ disableTarget.document_type }})</span></dd>
+          <dd><strong>{{ typeName(disableTarget.document_type, disableTarget.business_type_label) }}</strong></dd>
           <dt>规则名称</dt>
-          <dd>{{ disableTarget.name }}</dd>
+          <dd>{{ disableTarget.display_name || disableTarget.name }}</dd>
           <dt>编号前缀</dt>
           <dd><span class="item-code-chip code-mono"><i class="el-icon-postcard" /> {{ disableTarget.prefix }}</span></dd>
         </dl>
@@ -549,6 +559,7 @@ export default {
   name: 'DocumentNumberRuleList',
   data: () => ({
     loading: false,
+    compactTable: false,
     refreshing: false,
     refreshSerial: 0,
     loadSerial: 0,
@@ -635,8 +646,7 @@ export default {
       if (this.query.enabled === '1') return '状态：正常启用'
       if (this.query.enabled === '0') return '状态：已停用'
       if (this.query.document_type) {
-        const item = this.types.find(t => t.code === this.query.document_type)
-        return `类型：${item ? item.label : this.query.document_type}`
+        return `类型：${this.typeName(this.query.document_type)}`
       }
       return ''
     }
@@ -644,7 +654,36 @@ export default {
   created () {
     this.refresh()
   },
+  mounted () {
+    // 侧栏也会改变可用宽度。窄表把相关字段分两行展示，随表头一起切换列。
+    this.compactTable = this.$refs.tableWrap.clientWidth < 1024
+    this.tableObserver = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      cancelAnimationFrame(this.tableResizeFrame)
+      if (!width || this.compactTable === (width < 1024)) return
+      this.tableResizeFrame = requestAnimationFrame(() => {
+        this.compactTable = width < 1024
+      })
+    })
+    this.tableObserver.observe(this.$refs.tableWrap)
+  },
+  beforeDestroy () {
+    this.tableObserver?.disconnect()
+    cancelAnimationFrame(this.tableResizeFrame)
+  },
   methods: {
+    typeName (code, suppliedLabel) {
+      const label = suppliedLabel || this.types.find(type => type.code === code)?.label
+      return label && label !== code ? label : '其他业务类型'
+    },
+    applyTypeDefaults (code) {
+      const type = this.types.find(item => item.code === code)
+      if (type?.defaults) Object.assign(this.form, type.defaults)
+    },
+    variantPrefixes (row) {
+      const variants = row.prefix_variants || this.types.find(item => item.code === row.document_type)?.prefix_variants || []
+      return variants[0] === row.prefix ? variants : []
+    },
     canEditRule () {
       return this.$can('document_number_rule.edit')
     },
@@ -838,7 +877,7 @@ export default {
       try {
         document.execCommand('copy')
         this.$message.success(`已复制格式示例：${text}`)
-      } catch (e) {
+      } catch {
         this.$message.info(`编号格式示例：${text}`)
       } finally {
         document.body.removeChild(input)
@@ -1016,13 +1055,14 @@ export default {
 /* 顶部概览指标卡片网格 (100% 对齐 SkuList / 用户截图) */
 .metric-overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 14px;
 }
 
 .metric-card {
   position: relative;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1080,6 +1120,7 @@ export default {
 
 .metric-info {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 3px;
   flex: 1;
@@ -1190,11 +1231,30 @@ export default {
 /* 主表格区域 */
 .main-table-wrap {
   width: 100%;
+  min-width: 0;
   overflow-x: auto;
 }
 
 .custom-item-table {
   width: 100%;
+}
+
+.main-table-wrap ::v-deep .el-table .cell {
+  padding-left: 6px;
+  padding-right: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.main-table-wrap ::v-deep .el-button + .el-button {
+  margin-left: 8px;
+}
+
+.rule-subline {
+  display: block;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .main-table-wrap ::v-deep .el-table th {
@@ -1212,20 +1272,9 @@ export default {
   font-size: 13px;
 }
 
-.type-name-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .type-name-text {
   font-weight: 600;
   color: #0f172a;
-}
-
-.type-code-sub {
-  font-size: 11px;
-  color: #64748b;
 }
 
 .rule-name-text {
@@ -1249,7 +1298,9 @@ export default {
   border: 1px solid #bbf7d0;
   transition: all 0.15s ease;
   line-height: 1.4;
-  white-space: nowrap;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .item-code-chip i {
@@ -1294,6 +1345,9 @@ export default {
 /* 格式示例仿真单号胶囊 */
 .example-code-pill {
   display: inline-flex;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
@@ -1315,6 +1369,7 @@ export default {
 }
 
 .copy-icon {
+  flex-shrink: 0;
   font-size: 13px;
   color: #64748b;
 }
@@ -1744,7 +1799,21 @@ export default {
    ========================================================================== */
 @media (max-width: 1024px) {
   .metric-overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filter-input-search {
+    width: auto;
+    min-width: 145px;
+    flex: 1;
+  }
+
+  .table-pagination-footer ::v-deep .el-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-width: 100%;
+    padding: 0;
   }
 }
 
@@ -1793,13 +1862,6 @@ export default {
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
-  }
-
-  .table-pagination-footer ::v-deep .el-pagination {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 0;
   }
 }
 

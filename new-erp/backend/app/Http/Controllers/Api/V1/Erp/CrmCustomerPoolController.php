@@ -26,7 +26,7 @@ final class CrmCustomerPoolController extends Controller
         app(BusinessStaffService::class)->applyActive($user, 'sales');
         $department = $user->exists() ? app(CrmSalesStaffService::class)->departmentOf($actor->legacy_id) : null;
 
-        return response()->json(['data' => CrmNineStepCatalog::metadata('all') + ['customer_owner_department_legacy_id' => $department]]);
+        return response()->json(['data' => CrmNineStepCatalog::metadataForDepartment('all', $department) + ['customer_owner_department_legacy_id' => $department]]);
     }
 
     public function index(Request $request, CrmCustomerPoolService $service)
@@ -70,6 +70,7 @@ final class CrmCustomerPoolController extends Controller
         return $r->validate([
             'pool_code' => 'required|string|max:64', 'pool_name' => 'required|string|max:80', 'group_code' => 'required|in:lead,opportunity,customer',
             'applicable_scopes' => 'required|array|min:1|max:3', 'applicable_scopes.*' => 'required|in:lead,opportunity,customer|distinct',
+            'default_scopes' => 'nullable|array|list|max:3', 'default_scopes.*' => 'required|string|in:lead,opportunity,customer|distinct',
             'department_legacy_ids' => 'nullable|array|max:1|list', 'department_legacy_ids.*' => 'required|integer|min:1|distinct',
             'legacy_aliases' => 'nullable|array|max:50', 'legacy_aliases.*' => 'required|string|max:80|distinct',
             'sort_order' => 'nullable|integer|min:0', 'status' => 'nullable|in:enabled,disabled',

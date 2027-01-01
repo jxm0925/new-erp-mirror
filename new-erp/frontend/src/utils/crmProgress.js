@@ -33,6 +33,19 @@ export function poolNames(metadata = {}, scope, current, department) {
   return optionNames(metadata, pools, current, department, 'pool_name')
 }
 
+export function defaultCustomerPool(metadata, scope, departmentId, options) {
+  // 服务端已按部门、上级、公司及适用范围依次解析。切换部门时，不能沿用前一部门的默认值。
+  const defaults = metadata.default_customer_pools_by_department?.[departmentId] || metadata.default_customer_pools
+  const name = defaults?.[scope]
+  return name && options.includes(name) ? name : ''
+}
+
+export function crmCurrencyOptions(metadata, savedCurrency) {
+  const currencies = metadata.currencies || []
+  // 已停用币种只允许原单保留，不向新单开放。
+  return savedCurrency && !currencies.includes(savedCurrency) ? [...currencies, savedCurrency] : currencies
+}
+
 export function sourceChannelOptions(metadata = {}, department, current) {
   return optionNames(metadata, metadata.source_channel_catalog || metadata.source_channels || [], current, department)
 }
@@ -41,8 +54,7 @@ export function isOnlineSourceChannel(metadata = {}, channelName) {
   const channel = (metadata.source_channel_catalog || []).find(item => item.name === channelName)
   if (channel) return !!channel.requires_platform_identity
   // 旧草稿可能引用已停用的渠道，仍按档案的线上标记补填身份。
-  if (metadata.registered_source_channels?.includes(channelName)) return !!metadata.platform_identity_channels?.includes(channelName)
-  return channelName === '线上平台'
+  return !!metadata.registered_source_channels?.includes(channelName) && !!metadata.platform_identity_channels?.includes(channelName)
 }
 
 export function businessLineOptions(metadata = {}, department, current) {
@@ -97,9 +109,9 @@ export function stageOptions(metadata = {}, scope, department, current, currentL
   return stages
 }
 
-export function inferTradeType(department = {}, values = []) {
-  if (department.trade_type) return department.trade_type
-  const name = department.pathLabel || department.department_path || department.department_name || department.name || ''
-  const choices = /外贸/.test(name) ? ['外贸', 'foreign'] : /B端|B 端|内贸业务/.test(name) ? ['内贸业务', 'domestic'] : ['内贸销售', 'domestic']
-  return choices.find(value => !values.length || values.includes(value)) || choices[0]
+export function inferTradeType(source = {}, metadata = {}) {
+  const id = Number(source.department_legacy_id || source.owner_department_legacy_id || source.legacy_id || source.id)
+  const departments = metadata.stage_template_departments || metadata.departments || []
+  const department = departments.find(item => Number(item.legacy_id || item.id) === id)
+  return source.effective_trade_type || source.trade_type || department?.effective_trade_type || department?.trade_type || '内贸销售'
 }

@@ -10,7 +10,7 @@
         </div>
         <div class="summary-meta">
           <span>线索编号：{{ lead.lead_no || '—' }}</span>
-          <span>当前负责人：<b>{{ lead.owner_name || lead.pending_user_name || '待分配' }}</b></span>
+          <span>{{ lead.status === 'pending_acceptance' ? '待接收销售' : '当前负责人' }}：<b>{{ lead.owner_name || lead.pending_user_name || '待分配' }}</b></span>
           <span>所属部门：{{ lead.department_name || '—' }}</span>
           <span v-if="action === 'recycle'">最近联系：{{ date(lead.last_contact_at) }}</span>
           <span v-if="action === 'recycle'" :class="{ 'crm-overdue': lead.next_contact_at && new Date(lead.next_contact_at) < new Date() }">
@@ -52,7 +52,7 @@
           </el-table-column>
           <el-table-column label="承接状态" min-width="105">
             <template slot-scope="{row}">
-              <el-tag size="mini" :type="selectable(row) ? 'success' : 'info'">{{ selectable(row) ? '可接收' : '暂停接收' }}</el-tag>
+              <el-tag size="mini" :type="selectable(row) ? 'success' : 'info'">{{ isPendingRecipient(row) ? '当前待接收' : (selectable(row) ? '可接收' : '暂停接收') }}</el-tag>
             </template>
           </el-table-column>
         </el-table>
@@ -114,7 +114,7 @@
     <span slot="footer" class="crm-footer">
       <el-button size="small" :disabled="saving" @click="close">取消</el-button>
       <el-button size="small" type="success" :loading="saving" :disabled="loading || peopleLoading || uploading || !!error || !allowed[action]" @click="save">
-        {{ action === 'recycle' ? (selfRelease ? '确认释放' : '确认回收') : '确认' + (labels[action] || '') }}
+        {{ action === 'recycle' ? (selfRelease ? '确认释放' : '确认回收') : '确认' + (reassigning ? '改派' : labels[action] || '') }}
       </el-button>
     </span>
 
@@ -172,7 +172,9 @@ export default {
     labels
   }),
   computed: {
+    reassigning() { return this.action === 'assign' && this.lead.status === 'pending_acceptance' },
     title() {
+      if (this.reassigning) return '改派线索'
       return this.action === 'recycle' ? (this.selfRelease ? '释放到公海' : '回收到公海') : (labels[this.action] || '') + (['pool', 'invalidate'].includes(this.action) ? '' : '线索')
     },
     allowed() { return this.lead.abilities || {} },
@@ -185,6 +187,7 @@ export default {
         : this.selfRelease ? ['暂缓采购', '暂时无法跟进', '客户暂无需求', '其他'] : ['超期未跟进', '暂缓采购', '原负责人停用', '客户无需求', '其他']
     },
     explanation() {
+      if (this.reassigning) return '改派后原接收通知作废，新销售仍需接收线索。已有的客户负责人保持不变。'
       return ({
         assign: '分配后进入新负责人的待接收列表，销售可确认接收或填写原因退回。',
         transfer: '转交后进入新负责人的待接收列表；已产生订单的销售归属和历史成交不变。',
@@ -206,8 +209,11 @@ export default {
     allTags(row) {
       return [...new Set(Object.values(row.tags || {}).flat())]
     },
+    isPendingRecipient(row) {
+      return this.reassigning && Number(row.id) === Number(this.lead.pending_user_legacy_id)
+    },
     selectable(row) {
-      return row.id !== this.lead.owner_legacy_id && row.is_effective !== false && row.accepting !== false && row.selectable !== false
+      return !this.isPendingRecipient(row) && row.id !== this.lead.owner_legacy_id && row.is_effective !== false && row.accepting !== false && row.selectable !== false
     },
     personRowClass({ row }) {
       if (this.form.to_user_legacy_id && row.id === this.form.to_user_legacy_id) return 'crm-selected-row'

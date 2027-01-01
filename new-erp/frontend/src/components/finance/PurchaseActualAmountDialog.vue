@@ -11,7 +11,7 @@
           <div v-loading="loading">
             <div class="actual-summary"><span>原到货金额<strong>{{ money(facts ? facts.original_amount : source.original_amount) }}</strong></span><span>当前实际金额<strong>{{ money(facts ? facts.current_actual_amount : source.current_actual_amount) }}</strong></span><span>当前应付<strong>{{ money(facts ? facts.current_payable_amount : source.current_payable_amount) }}</strong></span></div>
             <el-form label-position="top" class="actual-form" @submit.native.prevent>
-              <el-form-item label="最终实际总额（元）" required :error="amountError">
+              <el-form-item :label="'最终实际总额（' + currency + '）'" required :error="amountError">
                 <el-input v-model.trim="actualAmount" inputmode="decimal" maxlength="32" @blur="normalizeAmount" placeholder="输入本行最终总额" :disabled="loading || saving || Boolean(pendingRequest) || Boolean(recoveryError)" @input="invalidatePreview" />
               </el-form-item>
               <el-form-item label="修正原因" required>
@@ -23,8 +23,8 @@
               <div class="actual-summary actual-impact">
                 <span>应付金额<strong>{{ money(preview.current_payable_amount) }} → {{ money(preview.target_payable_amount) }}</strong></span>
                 <span>实际金额变动<strong>{{ money(preview.actual_amount_delta) }}</strong></span>
-                <span>采购入库成本<strong>{{ money(preview.old_inventory_cost) }} → {{ money(preview.target_inventory_cost) }}</strong></span>
-                <span>自动重算成本变动<strong>{{ money(preview.cost_adjustment_amount) }}</strong></span>
+                <span>采购入库成本<strong>{{ money(preview.old_inventory_cost, baseCurrency) }} → {{ money(preview.target_inventory_cost, baseCurrency) }}</strong></span>
+                <span>自动重算成本变动<strong>{{ money(preview.cost_adjustment_amount, baseCurrency) }}</strong></span>
                 <span v-if="preview.current_order_payment_amount != null">订单付款总额<strong>{{ money(preview.current_order_payment_amount) }} → {{ money(preview.target_order_payment_amount) }}</strong></span>
                 <span v-for="impact in impactCounts(preview.impact_summary)" :key="impact.key">{{ impact.label }}<strong>{{ impact.count }}</strong></span>
               </div>
@@ -39,8 +39,8 @@
           <el-table v-loading="historyLoading" :data="historyRows" border size="small" empty-text="暂无实际金额修正记录">
             <el-table-column prop="business_date" label="业务日期" width="105" />
             <el-table-column prop="operator_name" label="操作人" min-width="95" />
-            <el-table-column label="实际金额（元）" min-width="180" align="right"><template slot-scope="{ row }">{{ money(row.old_actual_amount) }} → {{ money(row.new_actual_amount) }}</template></el-table-column>
-            <el-table-column label="采购入库成本（元）" min-width="180" align="right"><template slot-scope="{ row }">{{ money(row.old_inventory_cost_amount) }} → {{ money(row.new_inventory_cost_amount) }}</template></el-table-column>
+            <el-table-column :label="'实际金额（' + currency + '）'" min-width="180" align="right"><template slot-scope="{ row }">{{ money(row.old_actual_amount) }} → {{ money(row.new_actual_amount) }}</template></el-table-column>
+            <el-table-column :label="'采购入库成本（' + baseCurrency + '）'" min-width="180" align="right"><template slot-scope="{ row }">{{ money(row.old_inventory_cost_amount, baseCurrency) }} → {{ money(row.new_inventory_cost_amount, baseCurrency) }}</template></el-table-column>
             <el-table-column label="自动重算影响" min-width="220"><template slot-scope="{ row }">{{ impactText(row.impact_summary) }}</template></el-table-column>
             <el-table-column prop="reason" label="修正原因" min-width="210" />
           </el-table>
@@ -64,6 +64,8 @@ export default {
     previewing: false, saving: false, error: '', recoveryError: '', pendingRequest: null, contextRevision: 0, previewRevision: 0,
     historyRows: [], historyPage: 1, historyTotal: 0, historyLoading: false, historyError: '', historyRevision: 0, historyVisited: false }),
   computed: {
+    currency() { return this.source.currency || 'CNY' },
+    baseCurrency() { return this.source.base_currency || 'CNY' },
     contextKey() { return `${this.visible}:${this.source.id}` },
     editable() { return this.$can('finance.payable.view') && this.$can('finance.payment.confirm') },
     amountError() { return this.actualAmount && !/^\d{1,10}\.\d{2}$/.test(settlementAmount(this.actualAmount)) ? '请输入非负最终总额，整数最多十位' : '' },
@@ -73,7 +75,7 @@ export default {
   beforeDestroy() { this.contextRevision += 1; this.previewRevision += 1; this.historyRevision += 1 },
   methods: {
     normalizeAmount() { this.actualAmount = settlementAmount(this.actualAmount) || this.actualAmount },
-    money,
+    money(amount, currency = this.currency) { return currency + ' ' + money(amount) },
     impactCounts(summary) {
       if (!summary || typeof summary !== 'object') return []
       return [['inventory_balance_count', '库存批次'], ['work_order_count', '生产工单'], ['finished_receipt_count', '成品及半成品入库'],

@@ -5,8 +5,13 @@ namespace App\Models\Erp;
 class ProductionRoutingOperation extends MasterModel
 {
     protected $table = 'erp_production_routing_operations';
+    protected $fillable = [
+        'routing_id', 'operation_id', 'sequence', 'parameters', 'is_key_operation', 'output_item_id',
+        'output_mode', 'quality_mode', 'work_mode', 'allow_continue_without_warehouse', 'remark',
+        'production_stage_id', 'execution_context', 'shipment_operation_type', 'packaging_scheme_id', 'packaging_materials',
+    ];
     protected $casts = [
-        'sequence' => 'integer', 'parameters' => 'array', 'is_key_operation' => 'boolean',
+        'sequence' => 'integer', 'parameters' => 'array', 'shipment_operation_type' => 'string', 'is_key_operation' => 'boolean',
         'allow_continue_without_warehouse' => 'boolean', 'packaging_materials' => 'array',
     ];
 

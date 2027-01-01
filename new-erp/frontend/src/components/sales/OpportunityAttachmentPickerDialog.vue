@@ -14,7 +14,7 @@
       <label>
         归入合同附件类型
         <el-select v-model="attachmentType" size="small" :disabled="submitting" @change="changeType">
-          <el-option v-for="type in types" :key="type.type" :value="type.type" :label="type.label" />
+          <el-option v-for="type in types" :key="type.type" :value="type.type" :label="type.label" :disabled="type.disabled" />
         </el-select>
       </label>
       <span class="format-hint">{{ formatHint }}</span>
@@ -124,7 +124,6 @@
 <script>
 import { importSalesOrderOpportunityAttachments, listSalesOrderOpportunityAttachments, readSalesOrderOpportunityAttachment } from '@/api/erp/sales'
 import { erpDateTime } from '@/utils/dateTime'
-import { contractAttachmentRules } from './attachmentRules'
 import SalesOrderAttachmentPreviewDialog from './SalesOrderAttachmentPreviewDialog.vue'
 
 export default {
@@ -132,13 +131,14 @@ export default {
   components: { SalesOrderAttachmentPreviewDialog },
   props: {
     visible: Boolean,
+    types: { type: Array, required: true },
     opportunityId: [Number, String],
     salesOrderId: [Number, String],
     draftToken: String,
     existingCrmAttachmentIds: { type: Array, default: () => [] }
   },
   data: () => ({
-    types: contractAttachmentRules, limit: 20,
+    limit: 20,
     attachmentType: 'customer_agreement',
     category: '', keyword: '', filter: '', rows: [], selected: [],
     page: 1, pageSize: 10, total: 0, sequence: 0,
@@ -148,11 +148,7 @@ export default {
   computed: {
     context() { return [this.opportunityId, this.salesOrderId, this.draftToken].join(':') },
     params() { return { opportunity_id: this.opportunityId, sales_order_id: this.salesOrderId || null } },
-    formatHint() {
-      // 商机导入按后端白名单，合同与技术协议都支持完整 Office 格式。
-      const type = this.attachmentType === 'contract' ? 'customer_agreement' : this.attachmentType
-      return this.types.find(rule => rule.type === type).title
-    },
+    formatHint() { return this.types.find(rule => rule.type === this.attachmentType).title },
     existingIds() { return new Set(this.existingCrmAttachmentIds.map(Number)) },
     selectedIds() { return new Set(this.selected.map(row => row.crm_attachment_id)) },
     eligible() { return this.rows.filter(this.selectable) },
@@ -172,7 +168,8 @@ export default {
         this.previewVisible = false
         this.previewFile = null
         if (open) {
-          this.attachmentType = 'customer_agreement'
+          this.attachmentType = this.types.find(rule => rule.type === 'customer_agreement' && !rule.disabled)?.type
+            || this.types.find(rule => !rule.disabled)?.type || 'customer_agreement'
           this.reset()
         }
       }

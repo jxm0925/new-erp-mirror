@@ -22,7 +22,7 @@ function sourceTag(file) {
     if (!kind) {
       if (/(^|·)\s*客户(确认|过审)\s*(·|$)/.test(source)) kind = 'customer_confirmed';
       else if (/^(关联|本)?工单(\s|·|$)/.test(source)) kind = 'work_order_upload';
-      else if (/^(SO\d+|订单)|订单资料/.test(source)) kind = 'order_upload';
+      else if (/^(?:(?:SO|JT)\d+|订单)|订单资料/.test(source)) kind = 'order_upload';
     }
   }
   if (!Object.prototype.hasOwnProperty.call(badges, kind)) return { source_kind: 'unknown', source_badge: '技术资料' };

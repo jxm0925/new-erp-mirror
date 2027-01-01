@@ -6,6 +6,7 @@ namespace App\Services\Erp\Ai;
 
 use App\Models\Erp\{CrmDailyReport, MfgLaborSession, MfgWorkOrder, MfgWorkOrderOperation, SalesOrder, Sku};
 use App\Services\Erp\{AuthContextService, BomExplosionEngine, SalesOrderVisibilityService};
+use App\Services\Erp\Attendance\{AttendanceAccessService, AttendanceAiQueryTools, AttendanceAiWorkbenchService, AttendanceRuleService, AttendanceScheduleAndLedgerService};
 use App\Services\Erp\Crm\{CrmAssignmentAccessService, CrmDailyFacts, CrmDailyReportService, CrmDashboardScopeService};
 use App\Services\Erp\DingTalk\DingTalkAttendanceService;
 use App\Services\Erp\Manufacturing\{OrderProgressQueryService, TaskService};
@@ -55,6 +56,46 @@ final class AiErpReadTools
     public function dingtalkAttendance(array $args, object $actor): array
     {
         return app(DingTalkAttendanceService::class)->queryForActor($args, $actor);
+    }
+
+    public function attendanceWorkbench(string $code, array $args, object $actor, array $attendanceContext = []): array
+    {
+        // 上下文取自工作台已鉴权的消息，不能与模型传来的参数合并。
+        return app(AttendanceAiWorkbenchService::class)->execute($code, $args, $actor, $attendanceContext);
+    }
+
+    public function attendanceRules(array $args, object $actor): array
+    {
+        $access = app(AttendanceAccessService::class);
+        $access->authorize($actor, 'attendance.view');
+        $departments = collect($access->visibleDepartments($actor));
+        $dept = app(AttendanceAiQueryTools::class)->resolveVisibleDepartment($actor, $args);
+        if ($dept !== null) $departments = $departments->where('legacy_id', $dept);
+        $result = app(AttendanceScheduleAndLedgerService::class)->listCompLeaveLedger([
+            'department_legacy_id' => $dept, 'page' => $args['page'] ?? 1, 'per_page' => $args['limit'] ?? 10,
+            'keyword' => $args['keyword'] ?? '',
+        ], $actor, true);
+        $rules = app(AttendanceRuleService::class);
+        $today = now('Asia/Shanghai')->toDateString();
+        $records = [];
+        foreach ($departments as $department) {
+            $rule = $rules->getEffectiveRule((int) $department->legacy_id, $today);
+            $records[] = ['department_name' => $department->name] + array_intersect_key($rule,
+                array_flip(['version_no', 'effective_from', 'rule_json', 'is_default_standard']));
+        }
+        // 不向工作台传递员工编号、手机号、审批原文、调整事由或变更人信息。
+        $items = [];
+        foreach ($result['items'] as $row) {
+            $row = (array) $row;
+            $items[] = ['name' => mb_substr($row['user_name'], 0, 1).'**', 'department_name' => $row['department_name'],
+                'balance_days' => $row['balance'], 'expiring_in_15_days' => $row['expiring_days']];
+        }
+
+        return $this->pageInfo($result['page'], $result['per_page'], $result['total']) + [
+            'as_of' => $today, 'rules' => $records, 'items' => $items,
+            'guidance' => '这里展示生效规则。调整时请按权限生成规则草案，用户审核并确认保存后才会生效。',
+            'path' => '/hr/attendance',
+        ];
     }
 
     public function personalKnowledge(array $args, object $actor): array

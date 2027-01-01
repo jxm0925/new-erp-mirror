@@ -4,17 +4,51 @@ namespace App\Services\Erp;
 
 use App\Domain\Finance\Money;
 use App\Exceptions\Erp\WorkOrderDomainException;
+use App\Services\Erp\Manufacturing\ProductionShareResolver;
 
-/** Pure decimal rules used only by the PC statistics query after an entire order ships. */
+/** 订单统计、月账及结算共用的计酬口径。 */
 final class ProductionPerformanceCalculator
 {
     public const BASIS_MODE = 'discounted_goods_incl_tax';
+    public const TRIGGERS = [
+        'entire_order_shipped' => '整单全部发货后',
+        'partial_shipped' => '按已发货批次',
+        'work_order_completed' => '工单完工即结算',
+    ];
+    public const SHARE_MODES = [
+        'owner_ratio_remainder_equal' => '负责人占固定比例，其余参与人平分',
+        'equal' => '全员平分',
+        'labor_minutes' => '按实际工时分摊，无工时时平分',
+    ];
 
     public function policy(): array
     {
-        return ['code' => self::BASIS_MODE, 'version' => 2, 'label' => '折后商品含税金额，不含运费和另收包装费',
-            'trigger' => 'entire_order_shipped', 'individual_share_mode' => 'owner_rule_remainder_equal', 'individual_share_label' => '负责人按分摊规则占固定比例，其余参与人平分；只有负责人时占 100%；未设规则时全部参与人平分；订单全部发货后可由管理人员调整协同人比例',
+        return $this->policyForRule(app(ProductionShareResolver::class)->rule());
+    }
+
+    /** 历史结算没有触发节点和配件策略，按上线前的默认口径解释，不能回套今天的配置。 */
+    public function policyForRule(?array $rule): array
+    {
+        $trigger = $rule['settlement_trigger'] ?? 'entire_order_shipped';
+        $mode = $rule['share_mode'] ?? (isset($rule['owner_share_ratio']) ? 'owner_ratio_remainder_equal' : 'equal');
+        return ['code' => self::BASIS_MODE, 'version' => 3, 'label' => '折后商品含税金额，不含运费和另收包装费',
+            'trigger' => $trigger, 'settlement_trigger' => $trigger, 'settlement_trigger_label' => self::TRIGGERS[$trigger],
+            'share_mode' => $mode, 'owner_share_ratio' => $rule['owner_share_ratio'] ?? null,
+            'individual_share_mode' => $mode, 'individual_share_label' => self::SHARE_MODES[$mode],
+            'accessory_commission_enabled' => (bool) ($rule['accessory_commission_enabled'] ?? false),
+            'picking_commission_mode' => $rule['picking_commission_mode'] ?? 'none',
+            'picking_commission_rate' => $rule['picking_commission_rate'] ?? null,
+            'picking_fixed_unit_price' => $rule['picking_fixed_unit_price'] ?? null,
             'new_share_total' => '1.00000000', 'normalize_shares' => false, 'historical_assignments' => 'preserve'];
+    }
+
+    /** 归属数量可能来自分批消耗比例，保留池的十二位精度，分到个人时才按分结算。 */
+    public function fixedPiecePool(string $unitPrice, string $qty): string
+    {
+        if (bccomp($unitPrice, '0', 4) <= 0 || bccomp($qty, '0', 12) < 0) {
+            throw new WorkOrderDomainException('performance_piece_invalid', '计件单价必须大于零，计件数量不能为负。');
+        }
+        return bcmul($unitPrice, $qty, 12);
     }
 
     public function ratio(mixed $value): string
@@ -124,9 +158,11 @@ final class ProductionPerformanceCalculator
         ksort($minutes);
         $total = array_reduce($minutes, fn ($sum, $value) => bcadd($sum, $value, 4), '0');
         if ($minutes === [] || bccomp($total, '0', 4) <= 0) return $this->defaultShares($participants);
-        $remaining = '1.00000000'; $shares = []; $ids = array_keys($minutes);
-        foreach ($ids as $index => $id) {
-            $ratio = $index === count($ids) - 1 ? $remaining : bcdiv($minutes[$id], $total, 8);
+        $remaining = '1.00000000'; $shares = [];
+        // 尾差只能归给实际有工时的人，避免 ID 最大的零工时参与人分到尾数。
+        $lastPositive = array_key_last(array_filter($minutes, fn ($value) => bccomp($value, '0', 4) > 0));
+        foreach ($minutes as $id => $value) {
+            $ratio = $id === $lastPositive ? $remaining : bcdiv($value, $total, 8);
             $remaining = bcsub($remaining, $ratio, 8);
             $shares[] = ['employee_legacy_id' => $id, 'eligible' => true, 'share_ratio' => $ratio,
                 'remark' => '按实际工时 '.rtrim(rtrim($minutes[$id], '0'), '.').' 分钟'];

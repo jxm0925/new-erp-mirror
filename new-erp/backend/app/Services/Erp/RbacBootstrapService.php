@@ -68,6 +68,7 @@ class RbacBootstrapService
         }
         if ($grantableCreated) $this->grantNewPermissionDefaults($grantableCreated);
         if ($freshInstall) $this->initializeBuiltinRoleDefaults();
+        $this->installAnnualLeavePermissions($newRoleIds);
         // 升级到业务员档案后，按原销售标记一次性登记销售员，保证订单业务员候选不丢。
         app(BusinessStaffService::class)->ensureBackfilled();
         Cache::forever($cacheKey, true);
@@ -106,7 +107,7 @@ class RbacBootstrapService
             'crm.opportunity.lose', 'crm.opportunity.follow', 'crm.opportunity.file', 'crm.opportunity.order',
             'sales.customer.view', 'sales.customer.create', 'sales.customer.edit', 'sales_order.view', 'sales_order.amount.view', 'sales_order.invoice_request',
             'sales_order.create', 'sales_order.edit_draft', 'sales_order.delete_draft', 'sales_order.submit_confirmation',
-            'sales_order.inventory_lock', 'sales_order.change', 'sales_order.change.submit', 'sales_order.upload_attachment',
+            'sales_order.production_confirm', 'sales_order.inventory_lock', 'sales_order.change', 'sales_order.change.submit', 'sales_order.upload_attachment',
             'sales_order.view_attachment', 'sales_order.delete_attachment', 'sales_order.shipment.view', 'sales_order.shipment.packing.view',
             'sales_return.view', 'sales_return.create', 'master.product.view', 'master.sku.view', 'approval.todo', 'approval.task.view', 'approval.processed',
         ],
@@ -167,8 +168,6 @@ class RbacBootstrapService
                 foreach ($matched as $permission) {
                     // 部门负责人等通用 CRM 岗位不自动取得配置权。销售负责人单独匹配配置菜单及其按钮。
                     if ($pattern === 'crm.*' && ($permission->code === 'crm.settings' || str_starts_with($permission->code, 'crm.settings.'))) continue;
-                    // 销售负责人仍使用 sales_order.*，但生产确认已移交生产端。
-                    if ($roleCode === 'sales_manager' && $permission->code === 'sales_order.production_confirm') continue;
                     for ($node = $permission; $node && ! isset($ids[$node->id]); $node = $byId[$node->parent_id] ?? null) $ids[$node->id] = true;
                 }
             }
@@ -265,6 +264,8 @@ class RbacBootstrapService
 
     /** 新权限还要授给已有某个权限的角色（如自建的采购员角色有“新增需求”就能看生产缺料并转采购）。 */
     private const NEW_PERMISSION_FOLLOWERS = [
+        'attendance.annual_leave.view' => 'attendance.view',
+        'attendance.annual_leave.manage' => 'attendance.verify',
         // 仅同步工具管理菜单，已有工作台管理权限不代表可以签发外部密钥。
         'ai.tools' => 'ai.studio.manage',
         'crm.lead.release' => 'crm.lead.return',
@@ -300,11 +301,37 @@ class RbacBootstrapService
                 DB::table('erp_rbac_role_permissions')->insertOrIgnore(['role_id' => $roleId, 'permission_id' => $permissionId]);
             }
         }
+        $this->grantFollowers($createdCodes);
+    }
+
+    /** 人工撤权与从未授权在关系表中都表现为空，故仅在按钮首次安装或角色新建时跟随。 */
+    public function installAnnualLeavePermissions(array $newRoleIds = []): void
+    {
+        DB::transaction(function () use ($newRoleIds): void {
+            $parentId = DB::table('erp_rbac_permissions')->where('code', 'attendance')->lockForUpdate()->value('id');
+            if (!$parentId) throw new \RuntimeException('缺少考勤与排班父菜单。');
+            foreach ($this->permissionDefinitions() as [$code, $name, $type, , $path, $component, $icon, $sort]) {
+                if (!str_starts_with($code, 'attendance.annual_leave.')) continue;
+                $exists = DB::table('erp_rbac_permissions')->where('code', $code)->lockForUpdate()->first();
+                if (!$exists) {
+                    DB::table('erp_rbac_permissions')->insert(compact('code', 'name', 'type', 'path', 'component', 'icon', 'sort') + [
+                        'parent_id' => $parentId, 'enabled' => true, 'is_system' => true,
+                        'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                }
+                if (!$exists || $newRoleIds) $this->grantFollowers([$code], $exists ? $newRoleIds : null);
+            }
+        });
+    }
+
+    private function grantFollowers(array $createdCodes, ?array $roleIds = null): void
+    {
         foreach (array_intersect_key(self::NEW_PERMISSION_FOLLOWERS, array_flip($createdCodes)) as $code => $followCode) {
             $permissionId = DB::table('erp_rbac_permissions')->where('code', $code)->value('id');
             $followId = DB::table('erp_rbac_permissions')->where('code', $followCode)->value('id');
             if (! $permissionId || ! $followId) continue;
-            foreach (DB::table('erp_rbac_role_permissions')->where('permission_id', $followId)->pluck('role_id') as $roleId) {
+            foreach (DB::table('erp_rbac_role_permissions')->where('permission_id', $followId)
+                ->when($roleIds !== null, fn ($q) => $q->whereIn('role_id', $roleIds))->pluck('role_id') as $roleId) {
                 DB::table('erp_rbac_role_permissions')->insertOrIgnore(['role_id' => $roleId, 'permission_id' => $permissionId]);
             }
         }
@@ -374,6 +401,15 @@ class RbacBootstrapService
             ['bom', 'BOM管理', 'menu', null, null, null, 'el-icon-connection', 400],
             ['sales', '销售管理', 'menu', null, null, null, 'el-icon-s-order', 500],
             ['finance', '财务管理', 'menu', null, null, null, 'el-icon-bank-card', 600],
+            ['attendance', '考勤与排班', 'menu', null, '/hr/attendance', 'Attendance', 'el-icon-date', 650],
+            ['attendance.view', '查看考勤与排班', 'button', 'attendance', null, null, 'el-icon-view', 1],
+            ['attendance.sync', '同步钉钉考勤', 'button', 'attendance', null, null, 'el-icon-refresh', 2],
+            ['attendance.rule.manage', '调整部门值班与补休规则', 'button', 'attendance', null, null, 'el-icon-setting', 3],
+            ['attendance.schedule.manage', '编排部门值班与大促排班', 'button', 'attendance', null, null, 'el-icon-date', 4],
+            ['attendance.verify', '核验考勤与调整补休', 'button', 'attendance', null, null, 'el-icon-finished', 5],
+            ['attendance.export', '导出月度考勤算薪报表', 'button', 'attendance', null, null, 'el-icon-download', 6],
+            ['attendance.annual_leave.view', '查看年假与员工人事档案', 'button', 'attendance', null, null, 'el-icon-view', 7],
+            ['attendance.annual_leave.manage', '管理年假台账、放假统筹与规则', 'button', 'attendance', null, null, 'el-icon-setting', 8],
             ['approval', '审核中心', 'menu', null, null, null, 'el-icon-circle-check', 700],
             ['ai', 'AI 智能体', 'menu', null, null, null, 'el-icon-chat-dot-round', 800],
             ['ai.chat', 'AI 对话工作台', 'menu', 'ai', '/ai/chat', 'AiChat', 'el-icon-chat-dot-round', 801],
@@ -796,7 +832,7 @@ class RbacBootstrapService
             ['system.role', '角色权限', 'menu', 'system', '/system/roles', 'SystemRolePermission', 'el-icon-user-solid', 904],
             ['system.menu', '菜单管理', 'menu', 'system', '/system/menus', 'SystemMenuManagement', 'el-icon-menu', 905],
             ['system.document_number_rule', '编号规则', 'menu', 'system', '/system/document-number-rules', 'DocumentNumberRuleList', 'el-icon-postcard', 906],
-            ['system.third_party_service', '第三方服务配置', 'menu', 'system', '/system/third-party-services', 'SystemThirdPartyServices', 'el-icon-connection', 907],
+            ['system.third_party_service', '系统配置', 'menu', 'system', '/system/third-party-services', 'SystemThirdPartyServices', 'el-icon-connection', 907],
             ['system.storage_files', '业务文件与图纸管理', 'menu', 'system', '/system/storage-files', 'SystemStorageFiles', 'el-icon-folder-opened', 908],
 
             // 系统管理 按钮
@@ -828,8 +864,8 @@ class RbacBootstrapService
             ['document_number_rule.edit', '编辑编号规则', 'button', 'system.document_number_rule', null, null, 'el-icon-mouse', 2],
             ['document_number_rule.delete', '删除未使用编号规则', 'button', 'system.document_number_rule', null, null, 'el-icon-delete', 3],
 
-            ['system.third_party_service.view', '查看第三方服务配置', 'button', 'system.third_party_service', null, null, 'el-icon-view', 1],
-            ['system.third_party_service.manage', '编辑与检测第三方服务配置', 'button', 'system.third_party_service', null, null, 'el-icon-setting', 2],
+            ['system.third_party_service.view', '查看系统配置', 'button', 'system.third_party_service', null, null, 'el-icon-view', 1],
+            ['system.third_party_service.manage', '编辑系统配置', 'button', 'system.third_party_service', null, null, 'el-icon-setting', 2],
             ['system.storage_files.view', '查看业务文件与图纸', 'button', 'system.storage_files', null, null, 'el-icon-view', 1],
             ['system.storage_files.manage', '清理业务文件与图纸', 'button', 'system.storage_files', null, null, 'el-icon-delete', 2],
         ];
@@ -911,20 +947,17 @@ class RbacBootstrapService
         'system.storage_files' => '系统与菜单配置',
     ];
 
-    /**
-     * 将初始左侧导航分组名称落库到 erp_rbac_permissions.remark；
-     * 仅回填 remark 为空的节点，绝不覆盖管理员在后台修改或清空过的分组配置。
-     */
+    /** 兼容分组列尚未部署的旧库。显式不分组的标记和管理员填写的分组都必须保留。 */
     private function ensureDefaultMenuGroups(): void
     {
-        if (! Schema::hasTable('erp_rbac_permissions') || ! Schema::hasColumn('erp_rbac_permissions', 'remark')) {
-            return;
-        }
+        if (! Schema::hasTable('erp_rbac_permissions')) return;
+        $column = Schema::hasColumn('erp_rbac_permissions', 'group_name') ? 'group_name' : 'remark';
+        if ($column === 'remark' && ! Schema::hasColumn('erp_rbac_permissions', 'remark')) return;
+        $empty = static fn ($q) => $q->whereNull($column)->orWhere($column, '');
         $missing = DB::table('erp_rbac_permissions')
+            ->where('type', 'menu')
             ->whereIn('code', array_keys(self::DEFAULT_MENU_GROUPS))
-            ->where(function ($q): void {
-                $q->whereNull('remark')->orWhere('remark', '');
-            })
+            ->where($empty)
             ->get(['id', 'code']);
         foreach ($missing as $row) {
             $groupName = self::DEFAULT_MENU_GROUPS[$row->code] ?? null;
@@ -933,17 +966,17 @@ class RbacBootstrapService
             }
             DB::table('erp_rbac_permissions')
                 ->where('id', $row->id)
-                ->where(function ($q): void {
-                    $q->whereNull('remark')->orWhere('remark', '');
-                })
-                ->update(['remark' => $groupName]);
+                ->where($empty)
+                ->update([$column => $groupName]);
         }
     }
 
     /** @return array<int, string> 本次新建（$force 时为全部）的权限码 */
     private function seedPermissions(bool $force = false): array
     {
-        $permissions = $this->permissionDefinitions(includeCrmSettings: false);
+        // 强制刷新会将旧权限也标记为新增，年假按钮由独立事务负责首次授权。
+        $permissions = array_filter($this->permissionDefinitions(includeCrmSettings: false),
+            static fn ($definition) => !str_starts_with($definition[0], 'attendance.annual_leave.'));
 
         // Normal page reads must never reseed every permission.  The old
         // implementation updateOrInsert-ed the full tree on every RBAC page
@@ -1025,7 +1058,7 @@ class RbacBootstrapService
         $roles = [
             ['admin', '系统管理员', 'all'],
             ['department_principal', '部门负责人', 'department'],
-            ['sales_manager', '销售负责人', 'all'],
+            ['sales_manager', '销售负责人', 'department'],
             ['sales_user', '销售人员', 'self'],
         ];
 

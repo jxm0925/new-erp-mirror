@@ -4,8 +4,9 @@
   <view class="wo-mc-head">
     <view class="wo-mc-head-left">
       <text class="mono wo-mc-wo-no">{{wo.work_order_no}}</text>
+      <text wx:if="{{wo.stockBadge}}" class="f-tag f-bold {{wo.stockBadge.tone}}">{{wo.stockBadge.text}}</text>
       <text wx:if="{{wo.urgentText}}" class="mt-tag red">{{wo.urgentText}}</text>
-      <text wx:if="{{wo.custom}}" class="mt-tag amber">定制</text>
+      <text wx:if="{{wo.custom}}" class="mt-tag purple">定制</text>
       <text wx:if="{{rework || wo.rework_of_work_order_id}}" class="mt-tag red">返工</text>
       <text wx:elif="{{!report && wo.is_sub_work_order}}" class="mt-tag amber">半成品子工单</text>
     </view>
@@ -27,6 +28,10 @@
         <text wx:for="{{wo.configTags}}" wx:key="text" class="mt-tag red">{{item.text}}</text>
       </view>
     </view>
+  </view>
+  <view wx:if="{{report && wo.stockBadge}}" class="f-row">
+    <text class="f-key">备货原因</text>
+    <text class="f-value">{{wo.stock_reason_text || wo.stock_reason_label}}</text>
   </view>
 </template>
 

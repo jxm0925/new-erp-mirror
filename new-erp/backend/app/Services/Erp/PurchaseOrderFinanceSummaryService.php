@@ -9,6 +9,7 @@ use App\Models\Erp\FinanceInvoiceAllocation;
 use App\Models\Erp\PurchaseOrder;
 use App\Models\Erp\PurchaseReturn;
 use App\Models\Erp\PurchaseSettlementSource;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Read-only financial projection for a purchase order.
@@ -29,6 +30,10 @@ class PurchaseOrderFinanceSummaryService
             ->where('purchase_order_id', $order->id)
             ->get();
 
+        $currency = $order->currency ?: 'CNY';
+        if ($sources->contains(fn ($source) => $source->currency !== $currency)) {
+            throw ValidationException::withMessages(['currency' => '结算来源与采购订单币种不一致，请先核对原单。']);
+        }
         $sum = fn (string $field): string => $this->sum($sources->pluck($field)->all());
         $confirmedReceiptAmount = $sum('original_amount');
         $eligibleAmount = $sum('eligible_amount');
@@ -41,12 +46,12 @@ class PurchaseOrderFinanceSummaryService
         $invoiceUnmatchedAmount = $sum('invoice_unmatched_amount');
         $sourceIds = $sources->pluck('id')->map(fn ($id) => (int) $id)->all();
         $receiptIds = $sources->pluck('source_receipt_id')->map(fn ($id) => (int) $id)->all();
-        $pendingRefundAmount = $this->pendingRefundAmount($receiptIds);
+        $pendingRefundAmount = $this->pendingRefundAmount($receiptIds, $currency);
         $prepaymentAppliedAmount = $this->prepaymentAppliedAmount($sourceIds);
         $redInvoiceAmount = $this->redInvoiceAmount($sourceIds);
 
         return [
-            'currency' => $sources->first()?->currency ?: 'CNY',
+            'currency' => $currency,
             'contract_amount' => Money::settle((string) ($order->amount_incl_tax ?? $order->total_amount ?? 0)),
             'confirmed_receipt_amount' => $confirmedReceiptAmount,
             'eligible_amount' => $eligibleAmount,
@@ -63,8 +68,6 @@ class PurchaseOrderFinanceSummaryService
             'invoice_unmatched_amount' => $invoiceUnmatchedAmount,
             'fulfillment_status' => $this->fulfillmentStatus($order),
             'payment_status' => $this->paymentStatus($eligibleAmount, $unpaidAmount, $paidAmount),
-            // Invoice UI/matching is deliberately deferred. These fields are
-            // only a stable interface boundary for the existing invoice core.
             'invoice_status' => $this->invoiceStatus($eligibleAmount, $invoiceUnmatchedAmount),
             'financial_settlement_status' => $this->financialSettlementStatus($order, $qualityFrozenAmount, $unpaidAmount, $invoiceUnmatchedAmount, $pendingRefundAmount),
             'source_count' => $sources->count(),
@@ -108,11 +111,12 @@ class PurchaseOrderFinanceSummaryService
         return 'settled';
     }
 
-    private function pendingRefundAmount(array $receiptIds): string
+    private function pendingRefundAmount(array $receiptIds, string $currency): string
     {
         if ($receiptIds === []) return '0.0000';
         return Money::settle((string) PurchaseReturn::query()
             ->whereIn('source_receipt_id', $receiptIds)
+            ->whereRaw("COALESCE(NULLIF(currency_snapshot, ''), 'CNY') = ?", [$currency])
             ->where('settlement_effect_type', FinanceConstants::PURCHASE_EFFECT_SUPPLIER_REFUND)
             ->where('return_status', 'completed')
             ->sum('settlement_amount'));
@@ -136,7 +140,7 @@ class PurchaseOrderFinanceSummaryService
             ->where('erp_finance_allocations.status', FinanceConstants::ALLOCATION_ACTIVE)
             ->where('documents.direction', FinanceConstants::DIRECTION_PAYMENT)
             ->where('documents.status', FinanceConstants::STATUS_CONFIRMED)
-            ->where('documents.currency', 'CNY')
+            ->whereColumn('documents.currency', 'sources.currency')
             ->whereIn('erp_finance_allocations.source_document_id', $sourceIds)
             ->whereColumn('documents.business_date', '<', 'sources.business_date')
             ->groupBy('erp_finance_allocations.source_document_id')

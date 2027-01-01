@@ -6,13 +6,13 @@
     </div>
     <table class="create-lines">
       <thead>
-        <tr><th>事项说明</th><th class="related-col">关联客户/订单（选填）</th><th class="amount-col">金额 (CNY)</th><th class="action-col">操作</th></tr>
+        <tr><th>事项说明</th><th class="related-col">关联客户/订单（选填）</th><th class="amount-col">金额 ({{ currency }})</th><th class="action-col">操作</th></tr>
       </thead>
       <tbody>
         <tr v-for="(item, index) in items" :key="index">
           <td data-label="事项说明"><el-input v-model.trim="item.desc" size="small" maxlength="255" placeholder="请输入事项说明" /></td>
           <td data-label="关联客户/订单"><el-input v-model.trim="item.related" size="small" maxlength="255" placeholder="如：丁丽丽客户" /></td>
-          <td data-label="金额 (CNY)"><el-input v-model.trim="item.amount" size="small" inputmode="decimal" maxlength="19" /></td>
+          <td :data-label="'金额 (' + currency + ')'"><el-input v-model.trim="item.amount" size="small" inputmode="decimal" maxlength="19" /></td>
           <td data-label="操作"><el-button type="text" class="remove" :disabled="items.length === 1" @click="items.splice(index, 1)">删除</el-button></td>
         </tr>
       </tbody>
@@ -40,6 +40,7 @@ export default {
   name: 'PaymentReimburseFields',
   components: { PaymentRequestMyPayeeDialog, PaymentAttachments },
   props: {
+    currency: { type: String, required: true },
     meta: { type: Object, required: true },
     items: { type: Array, required: true }
   },

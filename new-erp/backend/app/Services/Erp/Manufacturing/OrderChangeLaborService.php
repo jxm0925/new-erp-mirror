@@ -162,22 +162,26 @@ final class OrderChangeLaborService
     }
 
     /** 处置是另一份真实劳动；已取消工单原有生产劳动补入独立栏，均不进入提成池。 */
-    public function monthAdditional(string $start, string $end, ?int $employeeId = null): array
+    public function monthAdditional(string $start, string $end, ?int $employeeId = null, ?int $stageId = null): array
     {
         $from = Carbon::parse($start)->startOfDay();
         $until = Carbon::parse($end)->endOfDay();
         $out = ['disposition_labor' => ['minutes' => 0.0, 'rows' => []], 'cancelled_labor' => ['minutes' => 0.0, 'rows' => []]];
+        $stages = app(PerformanceStages::class);
         $queries = [
             'disposition_labor' => DB::table('erp_mfg_disposition_labor_sessions as s')->join('erp_mfg_work_orders as w', 'w.id', '=', 's.work_order_id')
                 ->select(['s.*', 'w.work_order_no', 'w.item_name']),
             'cancelled_labor' => DB::table('erp_mfg_labor_sessions as s')->join('erp_mfg_work_orders as w', 'w.id', '=', 's.work_order_id')
+                ->leftJoin('erp_mfg_work_order_operations as op', 'op.id', '=', 's.work_order_operation_id')
                 ->where('w.status', 'cancelled')->whereNull('w.rework_of_work_order_id')->where('s.is_rework', false)
                 ->whereExists(fn ($q) => $q->selectRaw('1')->from('erp_cancellation_production_dispositions as d')->whereColumn('d.work_order_id', 's.work_order_id'))
-                ->select(['s.*', 'w.work_order_no', 'w.item_name']),
+                ->select(['s.*', 'w.work_order_no', 'w.item_name', 'op.production_stage_id', 'op.stage_name']),
         ];
         foreach ($queries as $kind => $query) {
             foreach ($query->where('s.status', '!=', 'active')->whereNotNull('s.ended_at')->where('s.started_at', '<=', $until)->where('s.ended_at', '>=', $from)
                 ->when($employeeId, fn ($q) => $q->where('s.employee_legacy_id', $employeeId))->orderBy('s.id')->get() as $session) {
+                $stage = $stages->fields($session);
+                if (! PerformanceStages::matches($stage, $stageId)) continue;
                 $started = Carbon::parse($session->started_at); $ended = Carbon::parse($session->ended_at);
                 $duration = max(0, $started->diffInSeconds($ended, false));
                 if ($duration <= 0) continue;
@@ -185,7 +189,7 @@ final class OrderChangeLaborService
                 $sliceEnd = $ended->lessThan($until) ? $ended : $until;
                 $minutes = (float) $session->labor_minutes * max(0, $sliceStart->diffInSeconds($sliceEnd, false)) / $duration;
                 $out[$kind]['minutes'] += $minutes;
-                $out[$kind]['rows'][] = ['trace_key' => ($kind === 'disposition_labor' ? 'disposition:' : 'mfg:').$session->id,
+                $out[$kind]['rows'][] = $stage + ['trace_key' => ($kind === 'disposition_labor' ? 'disposition:' : 'mfg:').$session->id,
                     'source_id' => (int) $session->id, 'work_order_id' => (int) $session->work_order_id, 'work_order_no' => $session->work_order_no,
                     'item_name' => $session->item_name, 'employee_legacy_id' => (int) $session->employee_legacy_id, 'employee_name' => $session->employee_name,
                     'activity' => $session->activity ?? 'cancelled_production',
@@ -196,7 +200,8 @@ final class OrderChangeLaborService
         }
         foreach ($this->cancelledPicking()->where('s.started_at', '<=', $until)->where('s.ended_at', '>=', $from)
             ->when($employeeId, fn ($q) => $q->where('s.employee_legacy_id', $employeeId))->orderBy('s.id')->get() as $session) {
-            $segment = $this->pickingSegment($session, $from, $until);
+            if ($stageId !== null && $stageId !== 0) continue;
+            $segment = $stages->fields(null, 'shipment') + $this->pickingSegment($session, $from, $until);
             $out['cancelled_labor']['minutes'] += $segment['labor_minutes'];
             $out['cancelled_labor']['rows'][] = $segment;
         }

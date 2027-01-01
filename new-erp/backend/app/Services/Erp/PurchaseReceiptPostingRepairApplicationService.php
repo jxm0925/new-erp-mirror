@@ -28,6 +28,7 @@ class PurchaseReceiptPostingRepairApplicationService
 
     public function presentAllocations(PurchaseReceipt $receipt): PurchaseReceipt
     {
+        $receipt->loadMissing('items.purchaseUnit.standardUnit');
         foreach ($receipt->items as $line) {
             $line->setAttribute('allocation_revision', $this->allocationRevision($line, $line->allocations));
             if ($line->item?->materialManagementMode() === 'physical') {

@@ -33,7 +33,7 @@
             <td data-label="归属部门/人员">{{ row.owner_name }}</td>
             <td data-label="用途备注"><div>{{ row.usage_label }}<small v-if="row.remark">{{ row.remark }}</small></div></td>
             <td data-label="运营商">{{ row.carrier || '—' }}</td>
-            <td data-label="常用充值额" class="amount">{{ money(row.default_amount) }}</td>
+            <td data-label="常用充值额" class="amount">{{ money(row.default_amount, meta.base_currency) }}</td>
             <td data-label="状态">
               <div><span class="pr-pill" :class="row.status === 'enabled' ? 'green' : 'gray'">
                 {{ row.status === 'enabled' ? '启用' : '停用' }}
@@ -81,7 +81,7 @@
         <label class="pr-field">运营商
           <el-input v-model.trim="form.carrier" maxlength="40" />
         </label>
-        <label class="pr-field"><span>常用充值额（元） <b>*</b></span>
+        <label class="pr-field"><span>常用充值额（{{ meta.base_currency }}） <b>*</b></span>
           <el-input v-model.trim="form.default_amount" inputmode="decimal" maxlength="13" />
         </label>
         <label class="pr-field">排序

@@ -3,8 +3,10 @@
 namespace App\Services\Erp\Crm;
 
 use App\Models\Erp\CrmDailyReport;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 final class CrmManagementCockpit
 {
@@ -15,10 +17,11 @@ final class CrmManagementCockpit
     public static function calendar(string $date): array
     {
         $day = Carbon::parse($date)->startOfDay();
+        $restDays = app(SystemSettingService::class)->crmCockpitRestWeekdays();
         $total = 0;
         $passed = 0;
         for ($cursor = $day->copy()->startOfMonth(); $cursor->month === $day->month; $cursor->addDay()) {
-            if ($cursor->isSunday()) continue;
+            if (in_array($cursor->dayOfWeek, $restDays, true)) continue;
             $total++;
             if ($cursor <= $day) $passed++;
         }
@@ -33,9 +36,10 @@ final class CrmManagementCockpit
             ->whereIn('scope_id', $owners)->whereBetween('report_date', [substr($date, 0, 7).'-01', $date])
             ->whereNotNull('confirmed_at')->orderBy('report_date')
             ->get(['scope_id', 'body->currency as currency', 'body->base->month_close_target as orders', 'body->base->month_ship_target as shipments']);
+        $baseCurrency = CrmCurrencyService::baseCurrency();
         foreach ($reports as $report) {
             foreach (['orders', 'shipments'] as $key) {
-                if (is_numeric($report->$key)) $latest[$report->currency ?: 'CNY'][$key][$report->scope_id] = (float) $report->$key;
+                if (is_numeric($report->$key)) $latest[$report->currency ?: $baseCurrency][$key][$report->scope_id] = (float) $report->$key;
             }
         }
         $result = [];
@@ -47,6 +51,7 @@ final class CrmManagementCockpit
 
     public static function validate(array $input): array
     {
+        $slots = app(SystemSettingService::class)->crmCockpitActionSlots();
         $money = 'nullable|numeric|min:0|max:999999999999';
         $rules = [
             'settings' => 'sometimes|array:total_days,passed_days,due_people,month_target,month_ship_target,today_target',
@@ -63,9 +68,9 @@ final class CrmManagementCockpit
             'personnel.*.high_count' => 'nullable|integer|min:0|max:9999',
             'personnel.*.reason' => 'nullable|string|max:1000',
             'personnel.*.risk' => 'nullable|in:低,中,高',
-            'coaching' => 'sometimes|array|max:3',
+            'coaching' => 'sometimes|array|list|max:'.count($slots),
             'coaching.*' => 'array:priority,sales_id,expected_amount,'.implode(',', self::COACHING),
-            'coaching.*.priority' => 'required|in:P1,P2,P3|distinct',
+            'coaching.*.priority' => ['required', 'string', Rule::in($slots), 'distinct'],
             'coaching.*.sales_id' => 'nullable|integer|min:1',
             'coaching.*.expected_amount' => $money,
         ];
@@ -100,10 +105,11 @@ final class CrmManagementCockpit
         foreach (self::CONCLUSIONS as $key) {
             if (is_string($raw['conclusions'][$key] ?? null)) $conclusions[$key] = mb_substr(trim($raw['conclusions'][$key]), 0, 1500);
         }
+        $slots = app(SystemSettingService::class)->crmCockpitActionSlots();
         $coaching = [];
         $customers = [];
         foreach ((array) ($raw['coaching'] ?? []) as $row) {
-            if (!is_array($row) || !in_array($row['priority'] ?? '', ['P1','P2','P3'], true)) continue;
+            if (!is_array($row) || !in_array($row['priority'] ?? '', $slots, true)) continue;
             $id = (int) ($row['sales_id'] ?? 0);
             if (!in_array($id, $owners, true)) continue;
             if (isset($coaching[$row['priority']])) continue;
@@ -115,7 +121,7 @@ final class CrmManagementCockpit
                 if (is_string($row[$key] ?? null)) $entry[$key] = mb_substr(trim($row[$key]), 0, 500);
             }
             $coaching[$row['priority']] = $entry;
-            if (count($coaching) === 3) break;
+            if (count($coaching) === count($slots)) break;
         }
         return ['conclusions' => $conclusions, 'coaching' => array_values($coaching)];
     }

@@ -2,8 +2,9 @@
 
 <template name="progress-scope">
   <view class="scope-row">
-    <view class="scope-pill {{progressScope === 'sales' ? 'active' : ''}}" data-scope="sales" bindtap="pickProgressScope">销售订单</view>
-    <view class="scope-pill {{progressScope === 'stock' ? 'active' : ''}}" data-scope="stock" bindtap="pickProgressScope">备货生产</view>
+    <view class="scope-tabs">
+      <view wx:for="{{progressScopes}}" wx:key="key" class="scope-pill {{progressScope === item.key ? 'active' : ''}}" data-scope="{{item.key}}" bindtap="pickProgressScope">{{item.label}}</view>
+    </view>
     <text wx:if="{{!loading && !error}}" class="page-summary">共 {{total}} 单 · 第 {{page}}/{{lastPage}} 页</text>
   </view>
 </template>
@@ -23,15 +24,16 @@
     <view class="wo-mc-head">
       <view class="wo-mc-head-left">
         <text class="wo-mc-wo-no mono">{{order.order_no}}</text>
+        <template is="shipment-funding-tag" data="{{funding: order.funding}}" />
         <text wx:for="{{order.badges}}" wx:key="text" class="f-tag {{item.tone}}">{{item.text}}</text>
         <text wx:if="{{order.has_blocked}}" class="f-tag soft-red">生产受阻</text>
         <text wx:elif="{{order.block_type === 'paused'}}" class="f-tag amber">已暂停</text>
-        <text wx:if="{{progressScope === 'stock'}}" class="f-tag gray">备货</text>
       </view>
       <text wx:if="{{order.dueLabel}}" class="due-pill">{{order.dueLabel}}</text>
       <text wx:elif="{{order.due_date}}" class="deadline">截止 {{order.due_date}}</text>
     </view>
-    <block wx:if="{{progressScope === 'sales'}}">
+    <block wx:if="{{!order.isStock}}">
+      <template is="shipment-funding-alert" data="{{funding: order.funding}}" />
       <view class="card-title">{{order.order_info.customer_name}}</view>
       <view wx:if="{{order.salesLine}}" class="meta">{{order.salesLine}}</view>
       <template is="pending-order-change-line" data="{{pendingChange: order.pendingChange}}" />

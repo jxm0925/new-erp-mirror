@@ -5,6 +5,7 @@ namespace App\Services\Erp;
 use App\Events\ApprovalTaskChanged;
 use App\Exceptions\ApprovalActionExecutionException;
 use App\Models\Erp\ApprovalActionExecution;
+use App\Models\Erp\ApprovalBusinessObject;
 use App\Models\Erp\ApprovalFlowTemplate;
 use App\Models\Erp\ApprovalFlowVersion;
 use App\Models\Erp\ApprovalFormSubmission;
@@ -116,6 +117,7 @@ class ApprovalTaskApplicationService
 
             $operator = (string) ($user->nickname ?: $user->username ?: '系统');
             $task = ApprovalTask::create([
+                'task_no' => app(DocumentNumberService::class)->next('approval_task', 'RW'),
                 'flow_template_id' => $flow->id, 'flow_version_id' => $version->id,
                 'business_type' => $businessType, 'business_object_code' => $objectCode,
                 'event_code' => $requestedEvent ?: ($flow->event_code ?: ($definition['event_code'] ?? 'manual_start')),
@@ -137,7 +139,6 @@ class ApprovalTaskApplicationService
                 'metadata' => array_merge((array) ($payload['metadata'] ?? []), ['condition_context' => $context, 'source_table' => $sourceTable, 'business_object_code' => $objectCode, 'start_conditions' => $startConditions]),
                 'submitted_at' => now(),
             ]);
-            $task->update(['task_no' => 'RW'.now()->format('Ymd').str_pad((string) $task->id, 6, '0', STR_PAD_LEFT)]);
             $firstEligibleIndex = (int) $eligible->keys()->first();
             foreach ($nodes as $index => $node) {
                 $canEnter = $eligible->keys()->contains($index);
@@ -160,7 +161,7 @@ class ApprovalTaskApplicationService
                     'due_at' => $startedAt && !empty($node['sla_hours']) ? $startedAt->copy()->addHours((int) $node['sla_hours']) : null,
                 ]);
                 if ($canEnter && in_array($nodeType, ['APPROVAL', 'CC'], true)) {
-                    $this->assignees->snapshot($task, $taskNode, (array) ($node['approver_rule'] ?? []), $context);
+                    $this->assignees->snapshot($task, $taskNode, (array) ($node['approver_rule'] ?? []), $context, $registeredObject, $sourceRow);
                     $this->log($task, $taskNode, 'assignees_resolved', null, $taskNode->node_status, null, '系统', '节点实际处理人已解析并固化。', [
                         'source_rule' => $taskNode->approver_rule,
                         'assignee_ids' => $taskNode->assignees()->pluck('user_id')->all(),
@@ -237,7 +238,10 @@ class ApprovalTaskApplicationService
         } elseif ($scope === 'initiated') {
             $query->where('initiator_id', $user->legacy_id);
         }
-        if ($value = trim((string) ($filters['business_type'] ?? ''))) $query->where('business_type', $value);
+        // 新筛选按登记对象选取，旧版手动发起或复制的模板可能将流程编码写进 business_type。
+        if ($value = trim((string) ($filters['business_type'] ?? ''))) {
+            $query->where(fn ($q) => $q->where('business_object_code', $value)->orWhere('business_type', $value));
+        }
         if ($value = trim((string) ($filters['approval_type'] ?? ''))) $query->whereHas('nodes', fn ($q) => $q->where('approval_type', $value));
         if ($value = trim((string) ($filters['risk_level'] ?? ''))) $query->where('risk_level', $value);
         if ($value = trim((string) ($filters['task_status'] ?? ''))) $query->where('task_status', $value);
@@ -253,10 +257,10 @@ class ApprovalTaskApplicationService
             ->orderByDesc('submitted_at')->paginate(min(max((int) ($filters['per_page'] ?? 10), 1), 100));
         $page->getCollection()->transform(fn (ApprovalTask $task) => $this->decorate($task, $user, $permissionCodes, $isSuperAdmin));
         // 列表展示业务对象中文名，避免直接露出 PURCHASE_ORDER 之类的编码。
-        $objectNames = DB::table('erp_approval_business_objects')
-            ->whereIn('object_code', $page->getCollection()->pluck('business_object_code')->filter()->unique()->values())
+        $objectNames = ApprovalBusinessObject::query()
+            ->whereIn('object_code', $page->getCollection()->map(fn ($task) => $task->business_object_code ?: $task->business_type)->filter()->unique())
             ->pluck('object_name', 'object_code');
-        $page->getCollection()->each(fn (ApprovalTask $task) => $task->setAttribute('business_object_name', $objectNames[$task->business_object_code] ?? null));
+        $page->getCollection()->each(fn (ApprovalTask $task) => $task->setAttribute('business_object_name', $objectNames[$task->business_object_code ?: $task->business_type] ?? null));
         return $page;
     }
 
@@ -278,6 +282,11 @@ class ApprovalTaskApplicationService
         });
         $initiated = ApprovalTask::query()->where('initiator_id', $user->legacy_id);
         return [
+            'business_objects' => ApprovalBusinessObject::query()->where('enabled', true)
+                ->orderBy('business_module')->orderBy('object_name')
+                ->get(['object_code as code', 'object_name as label', 'business_module as module'])->toArray(),
+            // 独立状态机只提供入口，不能混入通用任务计数、节点决策和批量通过。
+            'defect_approvals' => PurchaseDefectApplicationService::approvalSummary($permissionCodes, $isSuperAdmin),
             'todo' => (clone $todo)->count(), 'high_risk' => (clone $todo)->where('risk_level', 'high')->count(),
             'today_new' => (clone $todo)->whereDate('submitted_at', today())->count(),
             'near_timeout' => (clone $todo)->whereHas('nodes', fn ($q) => $q->where('node_status', 'PENDING')->whereBetween('due_at', [now(), now()->addHour()]))->count(),
@@ -297,8 +306,15 @@ class ApprovalTaskApplicationService
                 || $node->decisions->contains(fn ($decision) => (int) $decision->approver_id === (int) $user->legacy_id)
                 || $node->assignees->contains(fn ($assignee) => (int) $assignee->user_id === (int) $user->legacy_id && $assignee->status === 'TRANSFERRED'));
             $initiated = (int) $task->initiator_id === (int) $user->legacy_id;
-            if (!$task->can_decide && !$participated && !$initiated) throw new AuthorizationException('无权查看该审核任务。');
+            if (!$task->can_decide && !$participated && !$initiated && !$this->canReadAssignedProgress($task, $user, $permissionCodes)) {
+                throw new AuthorizationException('无权查看该审核任务。');
+            }
         }
+        // 已停用对象的历史任务也需要中文名称。只取登记标签，不从原单重新读取业务值。
+        $object = ApprovalBusinessObject::query()->where('object_code', $task->business_object_code ?: $task->business_type)
+            ->first(['id', 'object_name']);
+        $task->setAttribute('business_object_name', $object?->object_name);
+        $task->setAttribute('business_field_labels', $object?->fields()->pluck('field_name', 'field_code')->all() ?? []);
         // 老任务只有答案。仅按原申请绑定的版本补字段名，绝不从最新版表单或原单重取答案。
         $snapshot = (array) $task->business_snapshot;
         if ($task->business_object_code === 'CUSTOM_FORM_SUBMISSION' && !isset($snapshot['form_fields']) && !empty($snapshot['form_data'])) {
@@ -777,6 +793,18 @@ class ApprovalTaskApplicationService
             || data_get($task->flow_snapshot, 'definition.source_mode') === 'custom_form'
             || array_key_exists('form_data', $snapshot);
         return $custom && !CustomFormSubmissionProvider::hasFormData($snapshot['form_data'] ?? null);
+    }
+
+    private function canReadAssignedProgress(ApprovalTask $task, object $user, array $permissionCodes): bool
+    {
+        // 原单的进度入口允许当前指派人只读。不能把后续节点预分配、抄送或普通财务查看权当成任务授权。
+        $node = $task->current_node;
+        if (!in_array('approval.task.view', $permissionCodes, true) || $task->task_status !== 'PENDING'
+            || $node?->node_type !== 'APPROVAL' || !$this->assignees->canAct($node, (int) $user->legacy_id, false)) {
+            return false;
+        }
+        $adapter = app(ApprovalInstalledCapabilityCatalog::class)->forTable((string) data_get($task->metadata, 'source_table'));
+        return ($adapter['assigned_progress_read'] ?? false) && $adapter['defaults']['object_code'] === $task->business_object_code;
     }
 
     private function decorate(ApprovalTask $task, object $user, array $permissionCodes, bool $isSuperAdmin): ApprovalTask

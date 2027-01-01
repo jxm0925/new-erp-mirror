@@ -35,7 +35,7 @@
 
       <section class="filter-panel tx-filter">
         <label>调整单号<el-input v-model="adjustmentQuery.no" size="small" placeholder="请输入调整单号" /></label>
-        <label>调整原因<el-select v-model="adjustmentQuery.reason" size="small" clearable placeholder="全部"><el-option v-for="reason in adjustmentReasons" :key="reason.value" :label="reason.label" :value="reason.value" /></el-select></label>
+        <label>调整原因<el-select v-model="adjustmentQuery.reason" size="small" clearable placeholder="全部"><el-option v-for="reason in adjustmentReasons" :key="reason.value" :label="reason.optionLabel" :value="reason.value" /></el-select></label>
         <label>物料编码/名称<el-input v-model="adjustmentQuery.keyword" size="small" placeholder="支持编码/名称查询" /></label>
         <label>状态<el-select v-model="adjustmentQuery.status" size="small" clearable placeholder="全部"><el-option label="草稿" value="draft" /><el-option label="已提交" value="submitted" /><el-option label="已过账" value="posted" /><el-option label="已取消" value="cancelled" /></el-select></label>
         <label>更新日期<el-date-picker v-model="adjustmentQuery.dateRange" type="daterange" size="small" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="yyyy-MM-dd" /></label>
@@ -50,31 +50,43 @@
       <section class="tx-layout">
         <div class="table-card">
 
-          <el-table  :data="filteredAdjustmentRows" size="mini" border @row-click="viewAdjustment" @row-dblclick="viewAdjustment">
-            <el-table-column prop="adjustment_no" label="调整单号" min-width="142" fixed show-overflow-tooltip />
-            <el-table-column label="调整原因" min-width="112" show-overflow-tooltip>
-              <template slot-scope="{ row }">{{ adjustmentReasonLabel(row.reason) }}</template>
-            </el-table-column>
-            <el-table-column label="物料" min-width="170" fixed show-overflow-tooltip>
-              <template slot-scope="{ row }">{{ row.item_code }} / {{ row.item_name || '-' }}{{ row.item_spec ? '（' + row.item_spec + '）' : '' }}</template>
-            </el-table-column>
-            <el-table-column prop="warehouse_name" label="仓库" width="96" show-overflow-tooltip />
-            <el-table-column prop="location_name" label="库位" width="86" show-overflow-tooltip />
-            <el-table-column prop="batch_no" label="批次号" min-width="108" show-overflow-tooltip />
-            <el-table-column prop="direction_text" label="方向" width="78" />
-            <el-table-column label="调整数量" width="96" align="right">
-              <template slot-scope="{ row }"><span :class="row.change_qty >= 0 ? 'green-text' : 'red-text'">{{ row.change_qty > 0 ? '+' : '' }}{{ row.change_qty }}</span></template>
-            </el-table-column>
-            <el-table-column label="状态" width="92">
-              <template slot-scope="{ row }"><el-tag size="mini" :type="adjustmentStatusType(row.status)">{{ row.approval_pending ? '审批中' : adjustmentStatusText(row.status) }}</el-tag></template>
-            </el-table-column>
-            <el-table-column prop="created_by_name" label="制单人" width="96" show-overflow-tooltip />
-            <el-table-column prop="posted_by_name" label="过账人" width="96" show-overflow-tooltip />
-            <el-table-column prop="created_at" label="创建时间" min-width="132" show-overflow-tooltip />
-            <el-table-column label="操作" width="220" fixed="right">
+          <el-table class="adjustment-table" :data="filteredAdjustmentRows" size="mini" border @row-click="viewAdjustment" @row-dblclick="viewAdjustment">
+            <el-table-column label="调整单号 / 创建时间" min-width="124">
               <template slot-scope="{ row }">
-                <div class="row-actions row-actions-wide">
-                  <el-button size="mini" plain @click.stop="viewAdjustment(row)">查看</el-button>
+                <div>{{ row.adjustment_no }}</div>
+                <div class="adjustment-sub">{{ row.created_at }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="物料 / 规格" min-width="120">
+              <template slot-scope="{ row }">
+                <div>{{ row.item_name || '-' }}</div>
+                <div class="adjustment-sub">{{ row.item_code }}</div>
+                <div v-if="row.item_spec && !row.item_name.includes(row.item_spec)" class="adjustment-sub">{{ row.item_spec }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="仓库 / 库位 / 批次" min-width="116">
+              <template slot-scope="{ row }">
+                <div>{{ row.warehouse_name || '-' }} / {{ row.location_name || '-' }}</div>
+                <div class="adjustment-sub">{{ row.batch_no || '-' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="调整原因 / 数量" min-width="98" align="right">
+              <template slot-scope="{ row }">
+                <div>{{ adjustmentReasonLabel(row.reason) }}</div>
+                <div :class="row.change_qty >= 0 ? 'green-text' : 'red-text'">{{ row.direction_text }} {{ row.change_qty > 0 ? '+' : '' }}{{ row.change_qty }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态 / 经办人" min-width="90">
+              <template slot-scope="{ row }">
+                <el-tag size="mini" :type="adjustmentStatusType(row.status)">{{ row.approval_pending ? '审批中' : adjustmentStatusText(row.status) }}</el-tag>
+                <div class="adjustment-sub">制单 {{ row.created_by_name }}</div>
+                <div class="adjustment-sub">过账 {{ row.posted_by_name }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" :width="hasAdjustmentActions ? 142 : 82" align="center">
+              <template slot-scope="{ row }">
+                <div class="row-actions">
+                  <el-button size="mini" type="text" @click.stop="viewAdjustment(row)">查看</el-button>
                   <el-button v-if="row.status === 'draft' && $can('inventory.adjustment.create')" size="mini" type="text" @click.stop="submitExistingAdjustment(row)">提交</el-button>
                   <el-button v-if="row.status === 'draft' && $can('inventory.adjustment.delete')" size="mini" type="text" class="red-text" @click.stop="deleteAdjustment(row)">删除</el-button>
                   <el-button v-if="row.status === 'submitted' && !row.approval_pending && $can('inventory.adjustment.confirm')" size="mini" type="success" @click.stop="postAdjustment(row)">确认过账</el-button>
@@ -107,7 +119,7 @@
         <el-form :model="adjustmentForm" label-position="top" size="small">
           <el-form-item label="调整原因">
             <el-select v-model="adjustmentForm.reason" placeholder="请选择调整原因">
-              <el-option v-for="reason in adjustmentReasons" :key="reason.value" :label="reason.label" :value="reason.value" />
+              <el-option v-for="reason in formAdjustmentReasons" :key="reason.value" :label="reason.optionLabel" :value="reason.value" />
             </el-select>
           </el-form-item>
           <el-form-item label="库存对象（物料 / 仓库 / 库位 / 批次）">
@@ -116,7 +128,7 @@
                 <strong>{{ adjustmentForm.item_code ? `${adjustmentForm.item_code} / ${adjustmentForm.item_name}${adjustmentForm.item_spec ? '（' + adjustmentForm.item_spec + '）' : ''}` : '未选择库存对象' }}</strong>
                 <span>{{ adjustmentForm.warehouse_name || '-' }} / {{ adjustmentForm.location_name || '-' }} / {{ adjustmentForm.batch_no || '-' }}</span>
                 <small v-if="adjustmentForm.balance_id">
-                  账面库存：{{ adjustmentForm.current_on_hand }}　可用库存：{{ adjustmentForm.current_available }}　锁定库存：{{ adjustmentForm.current_locked }}　不合格数量：{{ adjustmentForm.current_defective }}　待处理数量：{{ adjustmentForm.current_pending }}
+                  账面库存：{{ adjustmentForm.current_on_hand }}&emsp;可用库存：{{ adjustmentForm.current_available }}&emsp;锁定库存：{{ adjustmentForm.current_locked }}&emsp;不合格数量：{{ adjustmentForm.current_defective }}&emsp;待处理数量：{{ adjustmentForm.current_pending }}
                 </small>
               </div>
               <el-button size="mini" type="success" plain @click="openBalancePicker">选择库存对象</el-button>
@@ -279,7 +291,7 @@ export default {
       panelZIndex: 2000,
       adjustmentForm: this.defaultAdjustmentForm(),
       adjustmentReasons: [],
-      adjustmentReasonMap: {},
+      reasonRequestSeq: 0,
       selectedAdjustmentBalance: null,
       adjustmentSaving: false,
       balancePickerVisible: false,
@@ -297,8 +309,15 @@ export default {
     }
   },
   computed: {
+    formAdjustmentReasons() {
+      const savedReason = this.adjustmentForm.id && this.adjustmentForm.savedReason
+      return this.adjustmentReasons.filter(row => row.enabled || row.value === savedReason)
+    },
     filteredAdjustmentRows() {
       return this.adjustmentRows
+    },
+    hasAdjustmentActions() {
+      return this.filteredAdjustmentRows.some(row => row.status === 'draft' || row.status === 'submitted')
     },
     adjustmentBalanceOptions() {
       return this.balancePickerRows.filter(row => row.item_id && row.warehouse_id && row.location_id)
@@ -347,46 +366,46 @@ export default {
   watch: {
     'pageRoute.fullPath': {
       immediate: true,
-      async handler() {
+      handler() {
         if (!this.showList) return
         const query = this.pageRoute.query || {}
         if (query.adjustment_no) {
           this.adjustmentQuery.no = String(query.adjustment_no)
           this.adjustmentPagination.page = 1
         }
-        this.adjustmentLoading = true
-        await this.loadAdjustmentReasons()
-        if (!this._isDestroyed) this.loadAdjustments()
+        this.loadAdjustments()
       }
     },
     adjustmentDetailVisible(visible) { if (visible) this.panelZIndex = PopupManager.nextZIndex() },
     balancePickerQuery: { deep: true, handler() { this.balancePickerPagination.page = 1 } }
   },
   beforeDestroy() {
+    ++this.reasonRequestSeq
     ++this.balancePickerRequestSeq
     ++this.adjustmentReqSeq
   },
   methods: {
     ...inventoryViewHelpers,
     async loadAdjustmentReasons() {
+      const seq = ++this.reasonRequestSeq
       try {
         const reasons = await listInventoryAdjustmentReasons()
-        this.adjustmentReasons = reasons.data || []
-        this.adjustmentReasonMap = this.adjustmentReasons.reduce((map, reason) => {
-          map[reason.value] = reason.label
-          return map
-        }, {})
+        if (seq !== this.reasonRequestSeq) return
+        this.adjustmentReasons = reasons.data.map(row => ({
+          ...row, optionLabel: row.enabled ? row.label : row.label + '（已停用）'
+        }))
       } catch {
-        this.adjustmentReasons = []
-        this.adjustmentReasonMap = {}
+        if (seq !== this.reasonRequestSeq) return
         this.$message.error('调整原因加载失败，请刷新后重试。')
+        return false
       }
+      return true
     },
     async loadAdjustments() {
       const seq = ++this.adjustmentReqSeq
       this.adjustmentLoading = true
       try {
-        const res = await listInventoryAdjustments({
+        const [res] = await Promise.all([listInventoryAdjustments({
           page: this.adjustmentPagination.page,
           per_page: this.adjustmentPagination.per_page,
           adjustment_no: this.adjustmentQuery.no,
@@ -395,7 +414,7 @@ export default {
           status: this.adjustmentQuery.status,
           date_from: this.adjustmentQuery.dateRange?.[0] || '',
           date_to: this.adjustmentQuery.dateRange?.[1] || ''
-        })
+        }), this.loadAdjustmentReasons()])
         if (seq !== this.adjustmentReqSeq) return
         this.adjustmentRows = (res.data.data || []).map(this.mapAdjustment)
         this.applyPagination(this.adjustmentPagination, res.data)
@@ -482,6 +501,7 @@ export default {
       return {
         id: null,
         reason: '',
+        savedReason: '',
         balance_id: null,
         item_id: null,
         item_code: '',
@@ -512,7 +532,7 @@ export default {
       this.adjustmentDetailVisible = true
     },
     async openAdjustmentFromBalance(row) {
-      if (!this.adjustmentReasons.length) await this.loadAdjustmentReasons()
+      if (!await this.loadAdjustmentReasons()) return
       const target = row
       this.adjustmentForm = this.defaultAdjustmentForm()
       this.selectedAdjustmentBalance = null
@@ -631,6 +651,7 @@ export default {
         await this.$confirm('确认提交当前调整单？提交后按审批设置办理，无需审批且有过账权限时会立即更新库存，提交后不能再编辑。', '提交调整', { type: 'warning' })
         const saved = await saveInventoryAdjustment(payload)
         draftForm.id = saved.data.data.id
+        draftForm.savedReason = saved.data.data.reason
         const response = await submitInventoryAdjustment(saved.data.data.id)
         this.$message.success(response.data.message || '调整单已提交。')
         if (this.adjustmentForm === draftForm) this.adjustmentDrawerVisible = false
@@ -694,8 +715,8 @@ export default {
         this.$message.warning('请选择调整原因。')
         return false
       }
-      if (!this.adjustmentReasonMap[this.adjustmentForm.reason]) {
-        this.$message.warning('调整原因加载失败，请刷新后重试。')
+      if (!this.formAdjustmentReasons.some(row => row.value === this.adjustmentForm.reason)) {
+        this.$message.warning('请选择已启用的调整原因。')
         return false
       }
       if (!this.adjustmentForm.balance_id || !this.adjustmentForm.item_id || !this.adjustmentForm.warehouse_id || !this.adjustmentForm.location_id) {
@@ -773,9 +794,7 @@ export default {
       return ({ draft: 'info', submitted: 'warning', posted: 'success', cancelled: 'info' })[status] || 'info'
     },
     adjustmentReasonLabel(reason) {
-      if (this.adjustmentReasonMap[reason]) return this.adjustmentReasonMap[reason]
-      if (!reason || String(reason).includes('?') || /^[a-z_]+$/.test(String(reason))) return '其他'
-      return reason
+      return this.adjustmentReasons.find(row => row.value === reason)?.label || reason || '-'
     }
   }
 }
@@ -783,6 +802,31 @@ export default {
 
 <style scoped src="./inventory-board.css"></style>
 <style scoped>
+.adjustment-table ::v-deep .cell {
+  padding-inline: 5px;
+  line-height: 1.55;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.adjustment-sub {
+  color: #64748b;
+}
+.adjustment-table .row-actions {
+  gap: 8px;
+  min-width: 0;
+}
+.adjustment-table .row-actions .el-button--success {
+  padding: 6px;
+}
+.adjustment-table .row-actions .el-button--text:not(.red-text) {
+  color: #008b4b;
+}
+.table-card ::v-deep .el-table__empty-block {
+  position: sticky;
+  left: 0;
+  max-width: 100%;
+}
 .filter-actions {
   display: inline-flex;
   flex-wrap: nowrap;

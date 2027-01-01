@@ -292,7 +292,7 @@ final class AiPrefillCardService
             '微信沟通' => '微信', '电话沟通' => '电话', '上门拜访' => '上门/到店', '线上会议' => '视频沟通',
             default => $method,
         };
-        $blocker = $this->text($input['current_blocker'] ?? null, 120);
+        $blocker = $this->text($input['current_blocker'] ?? null, 160);
         $mode = $input['followup_schedule_mode'] ?? null;
         $fields = [
             'contact_name' => $this->text($input['contact_name'] ?? null, 80),

@@ -6,6 +6,8 @@ use App\Models\Erp\SalesCustomer;
 use App\Services\Erp\ErpUserProjectionService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -31,6 +33,8 @@ final class CrmDashboardQueryService
 
     public function metadata(object $actor, array $filters): array
     {
+        $options = $this->scope->metadataOptions($actor, $filters);
+        $finance = CrmCurrencyService::options();
         $departmentIds = $this->scope->visibleDepartments($actor);
         $departments = DB::table('erp_departments')
             ->whereIn('legacy_id', $departmentIds)
@@ -40,20 +44,10 @@ final class CrmDashboardQueryService
             ->orderBy('legacy_id')
             ->get(['legacy_id as id', 'parent_legacy_id as parent_id', 'name'])
             ->all();
-        $lineFilters = $this->withoutAttribution($filters);
-        unset($lineFilters['business_line']);
-        $lines = CrmBusinessLineOptions::forVisibleRecords(
-            customers: $this->scope->customers($actor, $lineFilters),
-            leads: $this->scope->leads($actor, $lineFilters),
-            opportunities: $this->scope->opportunities($actor, $lineFilters),
-            departmentIds: $this->scope->actorBusinessDepartmentIds($actor),
-        );
-        $currencies = [];
-        foreach ([$this->scope->orders($actor, []), $this->scope->opportunities($actor), $this->scope->leads($actor)] as $query) {
-            if ($query) $currencies = array_merge($currencies, $query->distinct()->pluck('currency')->all());
-        }
-        return app(CrmStageTemplateService::class)->stageCatalogPayload() + ['departments' => $departments, 'business_lines' => $lines,
-            'currencies' => array_values(array_unique($currencies)), 'dimensions' => collect(self::DIMENSIONS)->map(fn ($label, $value) => compact('value', 'label'))->values()->all(),
+        return app(CrmStageTemplateService::class)->stageCatalogPayload() + ['departments' => $departments, 'business_lines' => $options['business_lines'],
+            'base_currency' => $finance['base_currency'],
+            'currencies' => array_values(array_unique(array_merge($finance['currencies'], array_filter($options['currencies'], 'filled')))),
+            'dimensions' => collect(self::DIMENSIONS)->map(fn ($label, $value) => compact('value', 'label'))->values()->all(),
             'defaults' => ['date_from' => $filters['date_from'], 'date_to' => $filters['date_to'], 'per_page' => 10],
             'abilities' => $this->scope->abilities($actor), 'metadata' => $this->basis()];
     }
@@ -68,19 +62,30 @@ final class CrmDashboardQueryService
 
     public function overview(object $actor, array $filters): array
     {
-        $metrics = [];
+        $opportunities = $this->scope->opportunities($actor, $filters);
+        $ranking = $this->salesPage($actor, array_replace($filters, ['per_page' => 5, 'page' => 1]), false, true);
+        $metrics = [
+            'customers' => $ranking['customer_count'],
+            'new_customers' => $ranking['new_customer_count'],
+            'first_contacts' => $ranking['first_contacts'],
+            'open_opportunities' => $opportunities ? (clone $opportunities)->where('status', 'open')->count() : null,
+            'won_customers' => $ranking['won_customers'],
+            'contacted_customers' => $ranking['contacted_customers'],
+        ];
         $drilldowns = [];
-        foreach (['customers', 'new_customers', 'first_contacts', 'open_opportunities', 'won_customers', 'contacted_customers'] as $kind) {
-            $query = $this->metricQuery($actor, $filters, $kind);
-            $metrics[$kind] = $query?->count();
-            $drilldowns[$kind] = ['kind' => $kind];
-        }
-        $orders = $this->scope->orders($actor, $filters);
+        foreach (array_keys($metrics) as $kind) $drilldowns[$kind] = ['kind' => $kind];
         return ['metrics' => $metrics, 'metric_drilldowns' => $drilldowns,
-            'expected_amounts' => $this->expected($this->scope->opportunities($actor, $filters)),
-            'money_summary' => $orders ? $this->orderAmounts->summaryForQuery($orders, $actor) : null,
-            'sales_ranking' => $this->salesPage($actor, array_replace($filters, ['per_page' => 5, 'page' => 1]), false, true)['data'],
+            'expected_amounts' => $this->expected($opportunities),
+            'money_summary' => $ranking['money_summary'],
+            'sales_ranking' => $ranking['data'],
             'abilities' => $this->scope->abilities($actor), 'metadata' => $this->basis()];
+    }
+
+    private function customerCounts(Builder $customers, array $filters): QueryBuilder
+    {
+        return (clone $customers)->toBase()->selectRaw('COUNT(*) AS customer_count,
+            SUM(created_at >= ? AND created_at < ?) AS new_customer_count',
+            [$filters['date_from'], Carbon::parse($filters['date_to'])->addDay()->toDateString()]);
     }
 
     public function sales(object $actor, array $filters): array
@@ -90,47 +95,122 @@ final class CrmDashboardQueryService
 
     private function salesPage(object $actor, array $filters, bool $summary, bool $rank = false): array
     {
-        $people = $this->scope->salesIds($actor, $filters)->select('dashboard_sales.sales_id');
         $customers = $this->scope->customers($actor, $filters);
-        if ($rank && $customers) {
-            $counts = $customers->selectRaw('owner_legacy_id AS sales_id, COUNT(*) AS customer_count')->groupBy('owner_legacy_id');
-            $people->leftJoinSub($counts->toBase(), 'ranking', fn ($join) => $join->whereRaw('ranking.sales_id <=> dashboard_sales.sales_id'))
-                ->addSelect('ranking.customer_count as ranking_customer_count')->orderByDesc('ranking_customer_count');
+        $orders = $this->scope->orders($actor, $filters);
+        $people = $this->scope->salesIds($actor, $filters, includeCustomers: false);
+        $contacts = null;
+        if ($customers) {
+            // 客户的销售 ID、总数、当期新增和近七天首次联系共用一次扫描。
+            // 其余来源补回零客户销售；按 sales_id 再聚合保留未归属的 NULL 组。
+            // 负责人是无符号整数。按同类型表达式分组，避免 MySQL 为满足分组顺序沿单列
+            // owner 索引遍历并逐个回表读取时间和状态。NULL 仍是独立的未归属组。
+            $counts = $this->customerCounts($customers, $filters)->selectRaw('CAST(owner_legacy_id AS UNSIGNED) AS sales_id')->groupBy('sales_id');
+            $people->select([DB::raw('0 AS customer_count, 0 AS new_customer_count'), 'sales_id']);
+            if ($rank) {
+                $counts->selectRaw('SUM(first_contact_at >= ? AND first_contact_at < ?) AS first_contacts',
+                    [today()->subDays(6), today()->addDay()]);
+                $people->selectRaw('0 AS first_contacts');
+                // 当期订单和实际联系先分别按客户去重，再和同一份可见客户求交。不能直接
+                // 联接两张事实表，否则多笔成交与多次联系会互相放大，重复计算客户数。
+                $followups = $this->scope->followups($actor, $filters);
+                $contacts = $followups ? $this->scope->period($followups, $filters, 'contacted_at') : null;
+                foreach (['won' => $orders, 'contacted' => $contacts] as $kind => $facts) {
+                    if (!$facts) continue;
+                    $ids = (clone $facts)->whereNotNull('customer_id')->select("customer_id AS {$kind}_id")->distinct();
+                    $counts->leftJoinSub($ids->toBase(), "period_{$kind}", "{$kind}_id", '=', 'erp_sales_customers.id')
+                        ->selectRaw("COUNT({$kind}_id) AS {$kind}_count");
+                    $people->selectRaw("0 AS {$kind}_count");
+                }
+            }
+            $people = DB::query()->fromSub($counts->unionAll($people), 'dashboard_sales')->groupBy('sales_id')
+                ->selectRaw('sales_id, MAX(customer_count) AS customer_count, MAX(new_customer_count) AS new_customer_count,
+                    SUM(MAX(customer_count)) OVER () AS customers_total, SUM(MAX(new_customer_count)) OVER () AS new_total');
+            if ($rank) {
+                $people->selectRaw('SUM(MAX(first_contacts)) OVER () AS contacts_total')->orderByDesc('customer_count');
+                if ($orders) $people->selectRaw('SUM(MAX(won_count)) OVER () AS won_total');
+                if ($contacts) $people->selectRaw('SUM(MAX(contacted_count)) OVER () AS contacted_total');
+            }
         }
-        $page = $people->orderByRaw('dashboard_sales.sales_id IS NULL')->orderBy('dashboard_sales.sales_id')
-            ->paginate((int) ($filters['per_page'] ?? 10), ['*'], 'page', (int) ($filters['page'] ?? 1));
-        $names = $this->users->many($page->getCollection()->pluck('sales_id')->all());
-        $funnels = $rank ? [] : app(CrmDashboardPipelineService::class)->funnelsBySales($actor, $filters);
-        $overdue = app(CrmDashboardPipelineService::class)->overdueBySales($actor, $filters);
+        $page = $this->windowPage($people->orderByRaw('dashboard_sales.sales_id IS NULL')->orderBy('dashboard_sales.sales_id'), $filters);
+        $ids = $page->getCollection()->pluck('sales_id')->all();
+        $names = $this->users->many($ids);
+        $opportunities = $this->scope->opportunities($actor, $filters);
+        $opportunityStats = $opportunities && $ids
+            ? $this->opportunityStats($this->whereValues((clone $opportunities)->toBase(), 'owner_legacy_id', $ids), 'owner_legacy_id') : [];
+        $money = $orders ? $this->orderAmounts->salesSummaries($orders, $actor, $ids) : [];
+        $pipeline = app(CrmDashboardPipelineService::class);
+        $funnels = $rank ? [] : $pipeline->funnelsBySales($actor, $filters);
+        $overdue = $pipeline->overdueBySales($actor, $filters);
         $abilities = $this->scope->abilities($actor);
         $canContact = $abilities['customers'] || $abilities['leads'] || $abilities['opportunities'];
-        $page->through(function ($person) use ($actor, $filters, $names, $funnels, $overdue, $canContact): array {
+        $first = $page->getCollection()->first();
+        $page->through(function ($person) use ($customers, $opportunities, $opportunityStats, $money, $names, $funnels, $overdue, $canContact): array {
             $id = $person->sales_id === null ? null : (int) $person->sales_id;
-            $personal = $this->personFilters($filters, $id);
-            $customers = $this->scope->customers($actor, $personal);
-            $opportunities = $this->scope->opportunities($actor, $personal);
-            $orders = $this->scope->orders($actor, $personal);
-            $new = $customers ? $this->scope->period($customers, $personal, 'created_at')->count() : null;
+            $stats = $opportunityStats[$id ?? ''] ?? [];
             return ['sales_user_legacy_id' => $id, 'sales_user_name' => $names[$id]['display_name'] ?? null,
-                'customer_count' => $customers ? (clone $customers)->count() : null, 'new_customer_count' => $new,
-                'opportunity_count' => $opportunities ? (clone $opportunities)->count() : null,
-                'open_opportunity_count' => $opportunities ? (clone $opportunities)->where('status', 'open')->count() : null,
-                'expected_amounts' => $this->expected($opportunities),
-                'money_summary' => $orders ? $this->orderAmounts->summaryForQuery($orders, $actor) : null,
+                'customer_count' => $customers ? (int) $person->customer_count : null,
+                'new_customer_count' => $customers ? (int) $person->new_customer_count : null,
+                'opportunity_count' => $opportunities ? ($stats['count'] ?? 0) : null,
+                'open_opportunity_count' => $opportunities ? ($stats['open'] ?? 0) : null,
+                'expected_amounts' => $opportunities ? ($stats['expected'] ?? []) : null,
+                'money_summary' => $money['groups'][$id ?? ''] ?? null,
                 'funnel' => $funnels[$id ?? ''] ?? null,
                 'overdue_followup_count' => $canContact ? (int) ($overdue[$id ?? ''] ?? 0) : null,
                 'drilldown' => ['kind' => 'customers'] + ($id ? ['sales_user_legacy_id' => $id] : ['sales_user_unassigned' => true])];
         });
-        $result = $page->toArray() + ['abilities' => $this->scope->abilities($actor), 'metadata' => $this->basis()];
+        if ($rank) {
+            return ['data' => $page->items(), 'customer_count' => $customers ? (int) ($first->customers_total ?? 0) : null,
+                'new_customer_count' => $customers ? (int) ($first->new_total ?? 0) : null,
+                'first_contacts' => $customers ? (int) ($first->contacts_total ?? 0) : null,
+                'won_customers' => $customers && $orders ? (int) ($first->won_total ?? 0) : null,
+                'contacted_customers' => $customers && $contacts ? (int) ($first->contacted_total ?? 0) : null,
+                'money_summary' => $money['total'] ?? null];
+        }
+        $result = $page->toArray() + ['abilities' => $abilities, 'metadata' => $this->basis()];
         if ($summary) {
-            $orders = $this->scope->orders($actor, $filters);
-            $customers = $this->scope->customers($actor, $filters);
-            $opportunities = $this->scope->opportunities($actor, $filters);
-            $result['summary'] = ['customer_count' => $customers ? (clone $customers)->count() : null,
-                'new_customer_count' => $customers ? $this->scope->period($customers, $filters, 'created_at')->count() : null,
+            $fallback = !$first && $customers ? $this->customerCounts($customers, $filters)->first() : null;
+            $result['summary'] = ['customer_count' => $customers ? (int) ($first->customers_total ?? $fallback->customer_count ?? 0) : null,
+                'new_customer_count' => $customers ? (int) ($first->new_total ?? $fallback->new_customer_count ?? 0) : null,
                 'open_opportunity_count' => $opportunities ? (clone $opportunities)->where('status', 'open')->count() : null,
                 'expected_amounts' => $this->expected($opportunities), 'overdue_followup_count' => $canContact ? array_sum($overdue) : null,
-                'money_summary' => $orders ? $this->orderAmounts->summaryForQuery($orders, $actor) : null];
+                'money_summary' => $money['total'] ?? null];
+        }
+        return $result;
+    }
+
+    /** 默认页用窗口总数，只有越界空页需要回查总数。计算总数的输入已经按负责人或维度去重。 */
+    private function windowPage(QueryBuilder $query, array $filters): LengthAwarePaginator
+    {
+        $perPage = (int) ($filters['per_page'] ?? 10);
+        $page = (int) ($filters['page'] ?? 1);
+        $rows = (clone $query)->selectRaw('COUNT(*) OVER () AS page_total')->forPage($page, $perPage)->get();
+        $total = $rows->first()->page_total ?? ($page > 1 ? $query->getCountForPagination() : 0);
+        return new LengthAwarePaginator($rows, (int) $total, $perPage, $page, ['path' => LengthAwarePaginator::resolveCurrentPath()]);
+    }
+
+    private function whereValues(Builder|QueryBuilder $query, string $field, array $values): Builder|QueryBuilder
+    {
+        return $query->where(function ($q) use ($field, $values) {
+            $q->whereIn($field, array_values(array_filter($values, fn ($value) => $value !== null)));
+            if (in_array(null, $values, true)) $q->orWhereNull($field);
+        });
+    }
+
+    /** 销售总商机含所有状态，预计金额只统计进行中商机，某币种有未知金额则整组金额为 null。 */
+    private function opportunityStats(QueryBuilder $query, string $field): array
+    {
+        $rows = $query->selectRaw("$field AS group_id, currency, COUNT(*) AS total,
+            SUM(status = 'open') AS open_count, SUM(status = 'open' AND expected_amount IS NULL) AS unknown_count,
+            SUM(IF(status = 'open', expected_amount, NULL)) AS amount")
+            ->groupBy($field, 'currency')->orderBy('currency')->get();
+        $result = [];
+        foreach ($rows as $row) {
+            $id = $row->group_id ?? '';
+            $result[$id] ??= ['count' => 0, 'open' => 0, 'expected' => []];
+            $result[$id]['count'] += (int) $row->total;
+            $result[$id]['open'] += (int) $row->open_count;
+            if ($row->open_count) $result[$id]['expected'][] = ['currency' => $row->currency,
+                'amount' => $row->unknown_count ? null : $row->amount, 'unknown_count' => (int) $row->unknown_count];
         }
         return $result;
     }
@@ -141,39 +221,84 @@ final class CrmDashboardQueryService
         $dimension = $filters['dimension'] ?? 'industry';
         $members = $this->memberships($actor, $filters, $dimension);
         abort_unless($members, 403, '没有查看该客户统计的原模块权限。');
-        $groups = (clone $members)->select('dimension_value');
-        $groups->distinct();
-        $orderMembers = $this->orderMemberships($actor, $filters, $dimension);
-        if ($orderMembers) {
-            $orderGroups = (clone $orderMembers)->select('dimension_value');
-            $groups->union($orderGroups->distinct());
+        $scalar = isset(self::CUSTOMER_FIELDS[$dimension]) && $dimension !== 'business_line';
+        $unattributed = $this->withoutAttribution($filters);
+        $eligible = $this->memberships($actor, $unattributed, $dimension);
+        $orders = $this->scope->orders($actor, $filters);
+        $opportunities = $this->scope->opportunities($actor, $filters)?->where('status', 'open');
+
+        // 标量每个客户恰好一行，可以直接在客户表分组；多值维度仍由 memberships 按客户和分组去重。
+        if ($scalar) {
+            $field = self::CUSTOMER_FIELDS[$dimension];
+            $groups = $this->scope->customers($actor, $filters)->toBase()
+                ->selectRaw("NULLIF($field, '') AS dimension_value, COUNT(*) AS customer_count");
+        } else {
+            $groups = (clone $members)->selectRaw('dimension_value, COUNT(*) AS customer_count');
         }
-        $opportunities = $this->scope->opportunities($actor, $filters);
-        $opportunityMembers = $this->memberships($actor, $this->withoutAttribution($filters), $dimension);
-        if ($opportunities && $opportunityMembers) {
-            $opportunityGroups = DB::query()->fromSub($opportunities->where('status', 'open')->select('customer_id')->toBase(), 'opportunity_customers')
-                ->joinSub($opportunityMembers, 'opportunity_dimensions', 'opportunity_dimensions.customer_id', '=', 'opportunity_customers.customer_id')
-                ->select('dimension_value')->distinct();
-            $groups->union($opportunityGroups);
+        $groups->groupBy('dimension_value');
+        if ($unattributed !== $filters) {
+            // 按销售/部门过滤时，当期订单和商机的归属可能与客户当前归属不同，补回只有成交或商机的组。
+            foreach ([$orders, $opportunities] as $source) {
+                if (!$source) continue;
+                $ids = (clone $source)->select('customer_id')->whereNotNull('customer_id')->distinct()->toBase();
+                $groups->unionAll((clone $eligible)->whereIn('customer_id', $ids)->selectRaw('dimension_value, 0 AS customer_count')->distinct());
+            }
+            $groups = DB::query()->fromSub($groups, 'dimension_groups')->selectRaw('dimension_value, MAX(customer_count) AS customer_count')
+                ->groupBy('dimension_value');
         }
-        $query = DB::query()->fromSub($groups, 'dimension_groups')->orderByRaw('dimension_value IS NULL')->orderBy('dimension_value');
-        $page = $query->paginate((int) ($filters['per_page'] ?? 10), ['*'], 'page', (int) ($filters['page'] ?? 1));
-        $page->through(function ($group) use ($actor, $filters, $dimension, $members): array {
-            $matched = $this->matchValue(clone $members, $group->dimension_value);
+        if ($scalar) $groups->selectRaw('SUM('.($unattributed === $filters ? 'COUNT(*)' : 'MAX(customer_count)').') OVER () AS customers_total');
+        $page = $this->windowPage($groups->orderByRaw('dimension_value IS NULL')->orderBy('dimension_value'), $filters);
+        // 总览的两张分布图只读客户数。先按完整明细相同的权限、归属及补组规则分页，
+        // 再跳过逐单金额、商机和跨页总计，保证翻页与点击图表下钻仍对应同一组客户。
+        $distributionOnly = !empty($filters['distribution_only']);
+        $values = $page->getCollection()->pluck('dimension_value')->all();
+        $customerTotal = $page->getCollection()->first()->customers_total ?? null;
+        $stats = $money = [];
+        if ($values && !$distributionOnly) {
+            $matches = $this->dimensionMatches(clone $eligible, $values);
+            if ($opportunities) {
+                if ($dimension === 'customer_pool') {
+                    // 客户可在多个池，但一笔商机只归其自身池或来源线索池，与下钻使用同一回退顺序。
+                    $pool = $this->opportunityPool();
+                    $rows = (clone $opportunities)->selectRaw("customer_id, status, currency, expected_amount, $pool AS dimension_value")->toBase();
+                    $grouped = $this->dimensionMatches(DB::query()->fromSub($rows, 'pool_opportunities'), $values);
+                    $stats = $this->opportunityStats(DB::query()->fromSub($grouped, 'pool_groups'), 'dashboard_group');
+                } else {
+                    $grouped = (clone $opportunities)->toBase()->joinSub(clone $matches, 'm', 'm.customer_id', '=', 'erp_crm_opportunities.customer_id');
+                    $stats = $this->opportunityStats($grouped, 'dashboard_group');
+                }
+            }
+            if ($orders && $this->scope->abilities($actor)['amounts']) {
+                $groupsByCustomer = DB::query()->fromSub($matches, 'm')->select('customer_id AS member_customer_id');
+                if ($scalar) $groupsByCustomer->selectRaw('JSON_ARRAY(dashboard_group) AS dashboard_groups');
+                else $groupsByCustomer->selectRaw('JSON_ARRAYAGG(dashboard_group) AS dashboard_groups')->groupBy('customer_id');
+                $pageOrders = (clone $orders)->joinSub($groupsByCustomer, 'g', 'g.member_customer_id', '=', 'erp_sales_orders.customer_id')
+                    ->select(['erp_sales_orders.*', 'g.dashboard_groups']);
+                $money = $this->orderAmounts->dashboardSummaries($pageOrders, $actor, array_keys($values), 'dashboard_groups');
+            }
+        }
+        $page->through(function ($group, $key) use ($dimension, $opportunities, $stats, $money, $distributionOnly): array {
             $drilldown = ['kind' => 'dimension_customers', 'dimension' => $dimension, 'value' => $group->dimension_value,
                 'value_is_null' => $group->dimension_value === null];
-            $opportunities = $this->dimensionOpportunities($actor, $filters, $dimension, $group->dimension_value);
-            $row = ['value' => $group->dimension_value, 'label' => $group->dimension_value === null ? '未填写' : $group->dimension_value,
-                'customer_count' => $matched->distinct()->count('customer_id'), 'money_summary' => null,
-                'open_opportunity_count' => $opportunities ? (clone $opportunities)->count() : null,
-                'expected_amounts' => $this->expected($opportunities),
+            $row = ['value' => $group->dimension_value, 'label' => $group->dimension_value ?? '未填写',
+                'customer_count' => (int) $group->customer_count, 'drilldown' => $drilldown];
+            if ($distributionOnly) return $row;
+            return $row + ['money_summary' => $money[$key] ?? null,
+                'open_opportunity_count' => $opportunities ? ($stats[$key]['open'] ?? 0) : null,
+                'expected_amounts' => $opportunities ? ($stats[$key]['expected'] ?? []) : null,
                 'opportunity_drilldown' => array_replace($drilldown, ['kind' => 'dimension_opportunities'])];
-            $orders = $this->dimensionOrders($actor, $filters, $dimension, $group->dimension_value);
-            if ($orders) $row['money_summary'] = $this->orderAmounts->summaryForQuery($orders, $actor);
-            return $row + ['drilldown' => $drilldown];
         });
-        return $page->toArray() + ['summary' => $this->dimensionSummary($actor, $filters, $dimension, $members),
+        if ($distributionOnly) return $page->toArray();
+        return $page->toArray() + ['summary' => $this->dimensionSummary($actor, $filters, $dimension, $members, $customerTotal),
             'abilities' => $this->scope->abilities($actor), 'metadata' => $this->basis() + ['dimension_attribution' => 'current_customer_attributes', 'multi_value_groups_are_not_additive' => true]];
+    }
+
+    /** 让 MySQL 按原字段的排序规则关联本页组号，避免 PHP 字符串比较漏掉大小写或重音等价的值。 */
+    private function dimensionMatches(QueryBuilder $query, array $values): QueryBuilder
+    {
+        $case = 'CASE';
+        foreach (array_keys($values) as $id) $case .= " WHEN dimension_value <=> ? THEN $id";
+        return $this->whereValues($query, 'dimension_value', $values)->select('*')->selectRaw($case.' END AS dashboard_group', $values);
     }
 
     public function sources(object $actor, array $filters): array
@@ -328,6 +453,10 @@ final class CrmDashboardQueryService
         if (!$customers) return null;
         if ($dimension === 'customer_pool') return $this->poolMemberships($actor, $filters, $customers);
         $field = self::CUSTOMER_FIELDS[$dimension] ?? null;
+        if ($field && $dimension !== 'business_line') {
+            $rows = $customers->toBase()->selectRaw("id AS customer_id, owner_legacy_id AS sales_id, NULLIF($field, '') AS dimension_value");
+            return DB::query()->fromSub($rows, 'dimension_members');
+        }
         $customerFields = ['id', 'owner_legacy_id'];
         if ($field) $customerFields[] = $field;
         $query = DB::query()->fromSub($customers->select($customerFields)->toBase(), 'c');
@@ -349,14 +478,10 @@ final class CrmDashboardQueryService
         return DB::query()->fromSub($query->selectRaw("c.id AS customer_id, c.owner_legacy_id AS sales_id, NULLIF($value, '') AS dimension_value")->distinct(), 'dimension_members');
     }
 
-    private function orderMemberships(object $actor, array $filters, string $dimension): ?QueryBuilder
+    private function opportunityPool(): string
     {
-        $orders = $this->scope->orders($actor, $filters);
-        $members = $this->memberships($actor, $this->withoutAttribution($filters), $dimension);
-        if (!$orders || !$members) return null;
-        return DB::query()->fromSub($orders->select(['id', 'customer_id', 'sales_user_legacy_id'])->toBase(), 'o')
-            ->joinSub($members, 'm', 'm.customer_id', '=', 'o.customer_id')
-            ->selectRaw('o.id AS order_id, o.sales_user_legacy_id AS sales_id, m.dimension_value')->distinct();
+        $pools = app(CrmCustomerPoolService::class);
+        return 'COALESCE('.$pools->sqlName('erp_crm_opportunities.customer_pool').', (SELECT '.$pools->sqlName('l.customer_pool').' FROM erp_crm_leads l WHERE l.id = erp_crm_opportunities.source_lead_id))';
     }
 
     private function dimensionOrders(object $actor, array $filters, string $dimension, mixed $value): ?Builder
@@ -370,8 +495,7 @@ final class CrmDashboardQueryService
     {
         $opportunities = $this->scope->opportunities($actor, $filters);
         if ($dimension === 'customer_pool' && $opportunities) {
-            $pools = app(CrmCustomerPoolService::class);
-            $pool = 'COALESCE('.$pools->sqlName('erp_crm_opportunities.customer_pool').', (SELECT '.$pools->sqlName('l.customer_pool').' FROM erp_crm_leads l WHERE l.id = erp_crm_opportunities.source_lead_id))';
+            $pool = $this->opportunityPool();
             $opportunities->where('status', 'open');
             return $value === null ? $opportunities->whereRaw("($pool) IS NULL") : $opportunities->whereRaw("($pool) = ?", [$value]);
         }
@@ -399,14 +523,14 @@ final class CrmDashboardQueryService
         return DB::query()->fromSub($rows, 'dimension_members');
     }
 
-    private function dimensionSummary(object $actor, array $filters, string $dimension, QueryBuilder $members): array
+    private function dimensionSummary(object $actor, array $filters, string $dimension, QueryBuilder $members, ?int $customerTotal = null): array
     {
         $eligible = $this->memberships($actor, $this->withoutAttribution($filters), $dimension);
         $orders = $this->scope->orders($actor, $filters);
         $opportunities = $this->scope->opportunities($actor, $filters);
         if ($orders && $eligible) $orders->whereIn('customer_id', (clone $eligible)->select('customer_id'));
         if ($opportunities && $eligible) $opportunities->whereIn('customer_id', (clone $eligible)->select('customer_id'));
-        return ['customer_count' => (clone $members)->distinct()->count('customer_id'),
+        return ['customer_count' => $customerTotal ?? (clone $members)->distinct()->count('customer_id'),
             'open_opportunity_count' => $opportunities ? (clone $opportunities)->where('status', 'open')->count() : null,
             'expected_amounts' => $this->expected($opportunities),
             'drilldowns' => ['customers' => ['kind' => 'dimension_all_customers', 'dimension' => $dimension],
@@ -426,12 +550,6 @@ final class CrmDashboardQueryService
         return (clone $query)->where('status', 'open')->select('currency')
             ->selectRaw('CASE WHEN COUNT(*) = COUNT(expected_amount) THEN SUM(expected_amount) ELSE NULL END AS amount, SUM(expected_amount IS NULL) AS unknown_count')
             ->groupBy('currency')->orderBy('currency')->get()->map(fn ($row) => ['currency' => $row->currency, 'amount' => $row->amount, 'unknown_count' => (int) $row->unknown_count])->all();
-    }
-
-    private function personFilters(array $filters, ?int $id): array
-    {
-        unset($filters['sales_user_legacy_id'], $filters['sales_user_unassigned']);
-        return $filters + ($id === null ? ['sales_user_unassigned' => true] : ['sales_user_legacy_id' => $id]);
     }
 
     private function withoutAttribution(array $filters): array

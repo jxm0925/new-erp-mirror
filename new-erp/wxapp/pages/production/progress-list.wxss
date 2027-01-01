@@ -1,76 +1,136 @@
-/* 横向滚动只发生在白卡内，角标和名称作为整体参与宽度计算。 */
+.tasks-search,
+.station-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  margin-bottom: 18rpx;
+  padding: 8rpx 10rpx 8rpx 26rpx;
+  border-radius: 999rpx;
+  background: #fff;
+  line-height: 1;
+}
+.tasks-search-input,
+.station-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 58rpx;
+  font-size: 26rpx;
+}
+.search-placeholder {
+  color: #94a3b8;
+}
+.tasks-search-clear,
+.station-search-clear {
+  display: flex;
+  align-items: center;
+  height: 58rpx;
+}
+
 .tasks-tabs,
 .station-tabs {
   position: relative;
   background: #fff;
-  border-radius: 30rpx;
-  box-shadow: 0 10rpx 28rpx rgba(15, 23, 42, .07);
-  overflow: hidden;
-  margin-bottom: 24rpx;
+  border-radius: 24rpx;
+  box-shadow: 0 6rpx 20rpx rgba(15, 23, 42, .06);
+  margin-bottom: 22rpx;
 }
 
-.tabs-scroll {
+.tabs-fixed {
   display: flex;
+  align-items: stretch;
+  padding: 8rpx;
+}
+
+/* scroll-view 只负责原生滚动。内层按内容自然排布，首末各留 12rpx。 */
+.tabs-scroll {
+  display: block;
   width: 100%;
-  height: 90rpx;
   white-space: nowrap;
+  border-radius: 24rpx;
 }
-
-.tasks-tabs .tabs-strip,
-.station-tabs .tabs-strip {
+.tabs-strip {
   display: inline-flex;
-  flex: none;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6rpx;
-  padding: 12rpx;
-  width: max-content;
+  align-items: stretch;
   min-width: 100%;
-  height: 90rpx;
-  vertical-align: middle;
+  padding: 8rpx 12rpx;
+  box-sizing: border-box;
+  vertical-align: top;
 }
-
 .tasks-tab,
 .station-tab {
-  display: inline-flex;
-  flex-shrink: 0;
-  flex-grow: 1;
-  white-space: nowrap;
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8rpx;
   min-height: 66rpx;
-  padding: 0 18rpx;
-  color: #475569;
-  font-size: 26rpx;
-  font-weight: 700;
-  border-radius: 22rpx;
-}
-
-.station-tab {
   gap: 4rpx;
-  padding: 0 7rpx;
   font-size: 25rpx;
+  line-height: 1.3;
+  font-weight: 700;
+  color: #475569;
+  text-align: center;
+  border-radius: 18rpx;
+  white-space: nowrap;
 }
-
+/* 以文字和角标为基础宽度再均分剩余空间，避免四字页签被等分宽度挤压。 */
+.tasks-tab {
+  flex: 1 0 auto;
+}
+.five .tasks-tab {
+  font-size: 24rpx;
+}
+.tabs-fixed .station-tab {
+  flex: 1 1 0;
+  padding: 0 4rpx;
+}
+.tabs-fixed .station-tab-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tabs-strip .station-tab {
+  /* 常用工位每屏完整显示四项。长工序占两格，避免首屏右侧露出半个字。 */
+  flex: none;
+  width: calc(25vw - 19rpx);
+  padding: 0 22rpx;
+}
+.tabs-strip .station-tab-label {
+  flex: none;
+}
+.tabs-strip .station-tab.long {
+  width: calc(50vw - 38rpx);
+}
+.tabs-strip .long .station-tab-label {
+  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .tasks-tab.on,
 .station-tab.on {
-  box-shadow: 0 5rpx 16rpx rgba(216, 30, 6, .2);
+  color: #fff;
+  background: linear-gradient(135deg, #d81e06, #ef1008);
+  box-shadow: 0 4rpx 10rpx rgba(216, 30, 6, .16);
 }
 
-.tasks-tab .tasks-tab-count,
-.station-tab .station-tab-count {
+.tasks-tab-count,
+.station-tab-count {
   flex: none;
-  min-width: 34rpx;
-  padding: 0 7rpx;
-  line-height: 34rpx;
+  width: 28rpx;
+  line-height: 28rpx;
   border-radius: 999rpx;
   text-align: center;
   color: #d81e06;
   background: #fff1f2;
-  font-size: 21rpx;
+  font-family: monospace;
+  font-size: 19rpx;
 }
-
+.tasks-tab-count.double,
+.station-tab-count.double {
+  width: 34rpx;
+}
+.tasks-tab-count.wide,
+.station-tab-count.wide {
+  width: 46rpx;
+}
 .tasks-tab.on .tasks-tab-count,
 .station-tab.on .station-tab-count {
   color: #fff;
@@ -79,38 +139,59 @@
 
 .scope-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14rpx;
-  margin: -4rpx 0 20rpx;
+  gap: 8rpx 16rpx;
+  margin-bottom: 18rpx;
 }
 
-.scope-pill {
+.scope-tabs {
+  display: flex;
   flex: none;
-  padding: 8rpx 24rpx;
-  border: 2rpx solid #e2e8f0;
-  background: #fff;
-  color: #64748b;
+  padding: 4rpx;
+  border-radius: 999rpx;
+  background: #e9edf2;
+}
+
+.scope-tabs .scope-pill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 136rpx;
+  min-height: 52rpx;
+  padding: 0 12rpx;
+  color: #475569;
   border-radius: 999rpx;
   font-size: 24rpx;
   font-weight: 700;
   white-space: nowrap;
 }
 
-.scope-pill.active,
-.due-pill {
-  background: #fff1f2;
-  color: #d81e06;
-  border-color: #fecaca;
+.scope-pill.active {
+  background: #d81e06;
+  color: #fff;
 }
 
 .page-summary {
-  flex: 1;
   text-align: right;
   color: #8492a6;
   font-size: 23rpx;
 }
 
+/* 超长统计整段移到下一行右侧，保留完整页码，不让数字挤压切换按钮。 */
+.scope-row .page-summary {
+  flex: 1;
+  min-width: auto;
+  white-space: nowrap;
+  font-size: 22rpx;
+  color: #64748b;
+}
+
 .due-pill {
+  background: #fff1f2;
+  color: #d81e06;
+  border-color: #fecaca;
   flex: none;
   max-width: 52%;
   padding: 2rpx 14rpx;
@@ -272,14 +353,23 @@
 }
 
 @media (max-width: 350px) {
-  .scope-row {
+  .tasks-search,
+  .station-search {
     gap: 10rpx;
   }
-
-  .scope-pill {
-    padding: 8rpx 18rpx;
+  .tasks-tab,
+  .station-tab {
+    font-size: 24rpx;
   }
-
+  .five .tasks-tab {
+    font-size: 23rpx;
+  }
+  .tabs-strip .station-tab {
+    width: calc(25vw - 16rpx);
+  }
+  .tabs-strip .station-tab.long {
+    width: calc(50vw - 32rpx);
+  }
   .due-pill {
     padding: 2rpx 10rpx;
   }

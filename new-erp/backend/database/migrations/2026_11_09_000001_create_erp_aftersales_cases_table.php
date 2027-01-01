@@ -46,6 +46,7 @@ CREATE TABLE `erp_aftersales_cases` (
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
+  KEY `erp_aftersales_cases_customer_id_index` (`customer_id`),
   UNIQUE KEY `erp_aftersales_cases_case_no_unique` (`case_no`),
   KEY `erp_aftersales_cases_sales_order_index` (`sales_order_id`),
   KEY `erp_aftersales_cases_status_index` (`status`),

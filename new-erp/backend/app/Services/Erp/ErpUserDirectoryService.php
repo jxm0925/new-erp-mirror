@@ -115,8 +115,17 @@ class ErpUserDirectoryService
                     ->where('r.data_scope', $dataScope);
             });
         }
-        if (!empty($filters['keyword'])) {
-            $keyword = trim((string) $filters['keyword']);
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        if (($filters['scope'] ?? null) === 'production' && $keyword !== '') {
+            // 工单与派工共用搜索口径。姓名可带半角或全角空格，账号中的下划线按字面搜索。
+            $name = str_replace([' ', '　'], '', $keyword);
+            $like = static fn (string $value) => '%'.addcslashes($value, '\\%_').'%';
+            $query->where(fn ($q) => $q->whereRaw("REPLACE(REPLACE(nickname, ' ', ''), '　', '') LIKE ?", [$like($name)])
+                ->orWhere('username', 'like', $like($keyword))
+                ->orWhere('mobile', 'like', $like($keyword)));
+            $query->reorder()->orderByRaw('CASE WHEN nickname = ? OR username = ? OR mobile = ? THEN 0 ELSE 1 END', [$keyword, $keyword, $keyword])
+                ->orderByDesc('sort')->orderBy('legacy_id');
+        } elseif (!empty($filters['keyword'])) {
             $query->where(function ($q) use ($keyword) {
                 $q->where('nickname', 'like', "%{$keyword}%")
                     ->orWhere('username', 'like', "%{$keyword}%")
@@ -126,6 +135,12 @@ class ErpUserDirectoryService
 
         if (isset($filters['ids'])) $query->whereIn('legacy_id', $filters['ids']);
         return $query;
+    }
+
+    /** 在目录的在职、业务档案和报工授权范围内，再由工序限定可指派人员。 */
+    public function productionWorkers(?string $keyword): \Illuminate\Database\Query\Builder
+    {
+        return $this->directoryQuery(['scope' => 'production', 'capability' => 'execute', 'keyword' => $keyword], null);
     }
 
     public function approvalHandlers(string $nodePermission, string $keyword = ''): \Illuminate\Database\Query\Builder
@@ -139,13 +154,7 @@ class ErpUserDirectoryService
             ->when($keyword !== '', fn ($users) => $users->where(fn ($match) => $match
                 ->where('nickname', 'like', "%{$keyword}%")->orWhere('username', 'like', "%{$keyword}%")))
             ->where(function ($eligible) use ($required) {
-                $eligible->whereRaw("BINARY username = 'admin'")->orWhereJsonContains('auth_group_names', 'Admin group')
-                    ->orWhereExists(function ($roles) {
-                        $roles->selectRaw('1')->from('erp_rbac_user_roles as ur')
-                            ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
-                            ->whereColumn('ur.user_legacy_id', 'erp_legacy_admin_users.legacy_id')
-                            ->where('r.enabled', true)->where('r.code', 'admin');
-                    })
+                $eligible->whereIn('legacy_id', AuthContextService::superAdminIdsQuery())
                     ->orWhereIn('legacy_id', function ($grants) use ($required) {
                         $grants->select('ur.user_legacy_id')->from('erp_rbac_user_roles as ur')
                             ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
@@ -186,12 +195,14 @@ class ErpUserDirectoryService
         $shareScope = ($filters['scope'] ?? null) === 'sales_share';
         $productionScope = ($filters['scope'] ?? 'system') === 'production';
         $columns = $productionScope
-            ? ['legacy_id as user_id', 'nickname as display_name', 'department_names as department_name', 'status']
+            ? ['legacy_id as user_id', DB::raw("COALESCE(NULLIF(TRIM(nickname), ''), username) as display_name"), 'department_names as department_name', 'status']
             : ['legacy_id as id', 'username', 'nickname', 'status', 'department_names', 'mobile', 'email', 'is_sales', 'sort', 'business_version', 'created_at', 'updated_at'];
         if ($warehouseScope || $salesScope || $shareScope) $columns = ['legacy_id as id', 'username', 'nickname', 'status', 'department_names'];
         if (($filters['scope'] ?? 'system') === 'system' || $warehouseScope || $shareScope || !empty($filters['per_page']) || !empty($filters['page'])) {
             $paginator = $query->paginate(isset($filters['ids']) ? max(1, count($filters['ids'])) : max(1, min(100, (int) ($filters['per_page'] ?? 10))), $columns);
-            if (! $productionScope && ($filters['scope'] ?? 'system') === 'system') {
+            if ($productionScope) {
+                $this->formatProductionDepartments($paginator->getCollection());
+            } elseif (($filters['scope'] ?? 'system') === 'system') {
                 $paginator->setCollection($this->attachRbacRoles($paginator->getCollection()));
             }
 
@@ -199,10 +210,25 @@ class ErpUserDirectoryService
         }
 
         $users = $query->get($columns);
+        if ($productionScope) {
+            $this->formatProductionDepartments($users);
+        }
 
         return ! $productionScope && ($filters['scope'] ?? 'system') === 'system'
             ? $this->attachRbacRoles($users)
             : $users;
+    }
+
+    private function formatProductionDepartments(Collection $users): void
+    {
+        // 生产目录只展示部门名。兼容历史纯文本，其他目录仍保留原始多部门结构。
+        foreach ($users as $user) {
+            $names = json_decode((string) $user->department_name);
+            if (is_array($names)) {
+                $names = array_map('trim', array_filter($names, 'is_string'));
+                $user->department_name = implode('、', array_filter($names, 'strlen'));
+            }
+        }
     }
 
     private function attachRbacRoles(Collection $users): Collection

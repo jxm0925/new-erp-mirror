@@ -46,7 +46,7 @@
     </div>
     <div v-else class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>在此维护 SKU 规格、销售单位和默认物料。订单默认电气配置在所属商品中维护。</span>
+      <span>在此维护 SKU 规格、销售单位和默认物料。通用选配和电气配置在所属商品中维护。</span>
     </div>
 
     <!-- 表单主体网格（左侧编辑，右侧实时订单行属性预览） -->
@@ -71,8 +71,8 @@
                 <el-input v-model="form.sku_name" size="small" placeholder="例如：标准型净水机滤芯套装" />
               </div>
               <div class="form-row">
-                <label><i>*</i> 所属Product</label>
-                <el-input :value="productText" size="small" readonly placeholder="请选择启用状态 Product">
+                <label><i>*</i> 所属商品</label>
+                <el-input :value="productText" size="small" readonly placeholder="请选择已启用的商品">
                   <el-button slot="append" icon="el-icon-search" @click="$refs.productPicker.openProduct()">选择</el-button>
                 </el-input>
               </div>
@@ -136,12 +136,13 @@
         <section class="panel">
           <div class="panel-header">
             <i class="el-icon-s-operation" />
-            <h2>订单默认电气配置</h2>
+            <h2>订单选配与电气配置</h2>
           </div>
           <p v-if="product" class="order-config">
             继承自所属商品：工作电压（{{ modeText(product.electric_mode) }}）、原水泵控制（{{ modeText(product.need_pump_mode) }}）
           </p>
-          <p v-else class="order-config">选择所属商品后显示电气配置</p>
+          <p v-else class="order-config">选择所属商品后显示通用选配和电气配置</p>
+          <product-option-summary v-if="product" :options="product.custom_options" />
         </section>
 
         <!-- 定制与交付要求 -->
@@ -187,13 +188,13 @@
             </div>
           </div>
           <el-table :data="defaultRelation ? [defaultRelation.item] : []" size="small" border class="item-summary-table" empty-text="当前尚未绑定默认物料">
-            <el-table-column prop="item_code" label="物料编码" min-width="140">
+            <el-table-column prop="item_code" label="物料编码" min-width="126">
               <template slot-scope="{ row }">
                 <span class="code-mono text-success">{{ row.item_code }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="item_name" label="物料名称" min-width="170" show-overflow-tooltip />
-            <el-table-column prop="spec" label="规格型号" min-width="140" show-overflow-tooltip />
+            <el-table-column prop="item_name" label="物料名称" min-width="150" />
+            <el-table-column prop="spec" label="规格型号" min-width="126" />
             <el-table-column label="物料类型" width="100" align="center">
               <template slot-scope="{ row }">
                 <span class="type-pill">{{ itemTypeText(row.item_type) }}</span>
@@ -220,7 +221,7 @@
           <i class="el-icon-view" />
           <h3>销售订单行显示预览</h3>
         </div>
-        <p class="preview-help">电气配置按商品默认值预览，已配置 BOM 条件规则时以规则为准。</p>
+        <p class="preview-help">按商品默认配置预览。有 BOM 选配定义时，以下单时的 BOM 选配为准。</p>
         
         <div class="preview-card-body">
           <div class="preview-field">
@@ -324,6 +325,7 @@
 </template>
 
 <script>
+import ProductOptionSummary from '@/components/sales/ProductOptionSummary'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listEntity, getEntity, saveIntegratedSku, uploadSkuImage } from '../../../api/erp/master'
@@ -355,7 +357,7 @@ const empty = () => ({
 export default {
   mixins: [cachedPageRoute],
   name: 'SkuForm',
-  components: { PagedRecordSelect, ProductSkuPicker },
+  components: { PagedRecordSelect, ProductSkuPicker, ProductOptionSummary },
   data () {
     return {
       loading: false,
@@ -440,7 +442,8 @@ export default {
           this.product = r.data.product && {
             ...r.data.product,
             electric_mode: r.data.product_electric_mode,
-            need_pump_mode: r.data.product_need_pump_mode
+            need_pump_mode: r.data.product_need_pump_mode,
+            custom_options: r.data.product_custom_options
           }
           this.savedLineType = this.form.line_type
           this.defaultRelation = (this.form.item_relations || []).find(x => x.status === 'active' && x.is_primary && x.item && x.item.status === 'enabled') || null
@@ -527,12 +530,12 @@ export default {
         return this.$message.error(`该 SKU 仍绑定默认物料。${hint}前往「SKU-物料关系」手动解绑默认物料，再回来修改类型。`)
       }
       if (!this.form.sku_code || !this.form.sku_name || !this.form.product_id || !this.form.spec_model || !this.form.spec_model.trim()) {
-        return this.$message.error('请完成 SKU 编码、名称、所属 Product 与规格型号')
+        return this.$message.error('请完成 SKU 编码、名称、所属商品与规格型号')
       }
       const selectedItemId = this.defaultRelation && this.defaultRelation.item && this.defaultRelation.item.id
       if (status === 'enabled') {
         if (!this.form.sales_unit_id) return this.$message.error('请先维护销售单位后再启用 SKU。')
-        if (!this.product || this.product.status !== 'enabled') return this.$message.error('所属 Product 必须处于启用状态。')
+        if (!this.product || this.product.status !== 'enabled') return this.$message.error('所属商品必须处于启用状态。')
         if (!this.currentSalesUnit || this.currentSalesUnit.status !== 'enabled') return this.$message.error('销售单位必须处于启用状态。')
         if (this.form.line_type === 'physical' && (!selectedItemId || this.defaultRelation.item.status !== 'enabled')) {
           return this.$message.error('实物 SKU 保存并启用前必须绑定一个有效默认物料；可先保存草稿。')
@@ -551,7 +554,7 @@ export default {
           status
         }
         // 详情同时含旧 SKU 值和商品投影，均不属于 SKU 编辑载荷。
-        for (const key of ['product', 'electric_mode', 'need_pump_mode', 'product_electric_mode', 'product_need_pump_mode']) {
+      for (const key of ['product', 'electric_mode', 'need_pump_mode', 'product_electric_mode', 'product_need_pump_mode', 'product_custom_options']) {
           delete payload[key]
         }
         if (this.form.line_type === 'physical' && selectedItemId) {

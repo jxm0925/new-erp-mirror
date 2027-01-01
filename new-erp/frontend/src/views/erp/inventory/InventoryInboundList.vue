@@ -5,7 +5,10 @@
       <label>单号/工单/物料</label><el-input v-model="filters.keyword" size="small" clearable placeholder="请输入单号、工单号或物料名称" @keyup.enter.native="search" @clear="search" />
       <label>类型</label><el-select v-model="filters.kind" size="small" @change="changeKind"><el-option v-for="kind in kinds" :key="kind.value" :label="kind.label" :value="kind.value" /></el-select>
       <label>状态</label><el-select v-model="filters.status" size="small" @change="search"><el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" /></el-select>
-      <el-button size="small" @click="reset">重置</el-button><el-button size="small" type="success" @click="search">查询</el-button>
+      <div class="filter-actions">
+        <el-button size="small" type="success" icon="el-icon-search" @click="search">查询</el-button>
+        <el-button size="small" @click="reset">重置</el-button>
+      </div>
     </div>
     <div class="list-card">
       <el-table v-loading="loading" :data="rows" border size="small" empty-text="暂无入库申请" @row-click="openDetail">
@@ -19,7 +22,12 @@
         <el-table-column label="状态" width="110"><template slot-scope="s"><el-tag size="mini" :type="statusType(s.row.status)">{{ s.row.status_label }}</el-tag></template></el-table-column>
         <el-table-column label="操作" width="80"><template slot-scope="s"><el-button type="text" size="mini" @click.stop="openDetail(s.row)">查看</el-button></template></el-table-column>
       </el-table>
-      <div class="pager"><el-pagination background :current-page="page" :page-size="10" :total="total" layout="total, prev, pager, next" @current-change="changePage" /></div>
+      <div class="pager">
+        <el-pagination background layout="total, sizes, prev, pager, next" :pager-count="5"
+          :page-sizes="[10, 20, 50, 100]" :page-size="pageSize"
+          @size-change="size => { pageSize = size; search() }"
+          :current-page="page" :total="total" @current-change="changePage" />
+      </div>
     </div>
     <el-dialog :title="header ? detailTitle + ' · ' + (header.receipt_no || header.transfer_no || '') : detailTitle" :visible.sync="detailVisible" width="900px" top="5vh" custom-class="inbound-dialog" :close-on-click-modal="false" :before-close="closeDetail">
       <div v-loading="detailLoading" class="inbound-dialog-body" v-if="header">
@@ -71,7 +79,7 @@ export default {
   })],
   name: 'InventoryInboundConfirmationList',
   components: { SystemRecordPicker },
-  data: () => ({ loading: false, rows: [], total: 0, page: 1, filters: { keyword: '', kind: 'mfg_receipt', status: 'pending' },
+  data: () => ({ loading: false, rows: [], total: 0, page: 1, pageSize: 10, filters: { keyword: '', kind: 'mfg_receipt', status: 'pending' },
     kinds: [{ value: 'mfg_receipt', label: '生产入库' }, { value: 'cutting_remnant', label: '历史余料申请' }, { value: 'inventory_transfer', label: '跨仓调入' }, { value: 'material_physical_transfer', label: '实物跨仓调入' }],
     detailVisible: false, detailLoading: false, saving: false, header: null, actions: {}, lines: [], linePage: 1, lineLastPage: 1,
     checked: {}, checkedPhysicals: {}, physicalCode: '', detailKind: 'mfg_receipt', drafts: {}, resubmitting: false, locator: {}, locationCode: '', serialCode: '', remark: '', formError: '', pendingActions: [], picker: { visible: false, mode: 'warehouse', warehouse: {}, lineKey: '' } }),
@@ -110,7 +118,7 @@ export default {
     async load() {
       const sequence = this.queueSequence = (this.queueSequence || 0) + 1; this.loading = true
       try {
-        const { data } = await listWarehouseQueue({ ...this.filters, direction: 'inbound', status_group: this.filters.kind === 'cutting_remnant' ? 'completed' : ['pending', 'in_transit'].includes(this.filters.status) ? 'pending' : 'completed', page: this.page, per_page: 10 })
+        const { data } = await listWarehouseQueue({ ...this.filters, direction: 'inbound', status_group: this.filters.kind === 'cutting_remnant' ? 'completed' : ['pending', 'in_transit'].includes(this.filters.status) ? 'pending' : 'completed', page: this.page, per_page: this.pageSize })
         if (sequence !== this.queueSequence) return
         this.rows = data.data || []; this.total = Number(data.total || data.meta?.total || 0)
       } catch (e) { if (sequence === this.queueSequence) this.$message.error(errorText(e, '入库申请加载失败')) }
@@ -226,6 +234,11 @@ export default {
 .head-title > i { color: #008b4b; background: #f0fdf4; border-radius: 7px; padding: 10px; font-size: 22px; }
 h1 { font-size: 20px; margin: 0; }
 .filter-card { flex-wrap: wrap; }
+.filter-actions { display: flex; flex: none; }
+.filter-actions .el-button--success {
+  background: #008b4b;
+  border-color: #008b4b;
+}
 .filter-card > .el-input { flex: 1; min-width: 190px; }
 .filter-card > .el-select { width: 150px; }
 .pager { display: flex; justify-content: flex-end; margin-top: 18px; }

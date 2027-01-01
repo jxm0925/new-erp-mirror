@@ -36,6 +36,7 @@ CREATE TABLE `erp_customization_records` (
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
+  KEY `erp_customization_records_customer_id_index` (`customer_id`),
   UNIQUE KEY `erp_customization_records_customization_no_unique` (`customization_no`),
   KEY `erp_customization_records_product_id_foreign` (`product_id`),
   KEY `erp_customization_records_base_sku_id_foreign` (`base_sku_id`),

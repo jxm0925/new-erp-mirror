@@ -1,0 +1,360 @@
+/* append-to-body 的弹窗和日期面板不在工作台子树内，所有规则限于考勤模块。 */
+.att-workspace,
+.att-dialog,
+.att-popper,
+.att-workspace *,
+.att-dialog *,
+.att-popper * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.att-workspace,
+.att-dialog .el-dialog__body {
+  color: #1e293b;
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 保留 Vue 的定位节点，不让空壳占用工作台和月历的 flex / grid 间距。 */
+.att-dialog-host {
+  display: contents;
+}
+
+/* 高度和视口留边沿用全局弹窗规则，头尾固定，正文在剩余空间内滚动。 */
+.el-dialog__wrapper > .el-dialog.att-dialog:not(.is-fullscreen) {
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, .25);
+}
+
+.att-dialog > .el-dialog__header {
+  padding: 15px 52px 15px 20px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.att-dialog .el-dialog__title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.att-dialog > .el-dialog__body {
+  padding: 18px 20px;
+}
+
+@supports (overscroll-behavior: contain) {
+  .att-dialog > .el-dialog__body {
+    overscroll-behavior: contain;
+  }
+}
+
+.att-dialog > .el-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+.att-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.att-workspace .el-button,
+.att-dialog .el-button {
+  max-width: 100%;
+  border-radius: 7px;
+  font-weight: 600;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.att-workspace .el-button + .el-button,
+.att-dialog .el-button + .el-button {
+  margin-left: 0;
+}
+
+.att-workspace .el-button--text,
+.att-dialog .el-button--text {
+  color: #008b4b;
+  padding: 5px 0;
+}
+
+.att-workspace .el-button--success,
+.att-dialog .el-button--success {
+  background: #008b4b;
+  color: #fff;
+  border-color: #008b4b;
+}
+
+.el-button.att-soft {
+  color: #00763f;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.el-button.att-ai,
+.el-button.att-ai:focus {
+  background: linear-gradient(135deg, #008b4b, #059669);
+  color: #fff;
+  border-color: #008b4b;
+  box-shadow: 0 2px 8px rgba(0, 139, 75, .18);
+}
+
+.att-workspace .el-button--success:not(.is-disabled):hover,
+.att-dialog .el-button--success:not(.is-disabled):hover,
+.el-button.att-ai:not(.is-disabled):hover {
+  background: #00763f;
+  border-color: #00763f;
+  color: #fff;
+}
+
+.att-workspace .el-button.is-disabled,
+.att-dialog .el-button.is-disabled {
+  opacity: .55;
+}
+
+.att-workspace .el-date-editor,
+.att-workspace .el-select,
+.att-dialog .el-date-editor,
+.att-dialog .el-input-number,
+.att-dialog .el-select {
+  max-width: 100%;
+}
+
+.att-workspace .el-input__inner,
+.att-dialog .el-input__inner,
+.att-dialog .el-textarea__inner {
+  border-radius: 6px;
+}
+
+.att-dialog .el-checkbox,
+.att-dialog .el-radio {
+  white-space: normal;
+  margin-right: 12px;
+}
+
+.att-dialog .el-input-number__decrease:hover,
+.att-dialog .el-input-number__increase:hover,
+.att-dialog .el-radio-button__inner:hover,
+.att-popper .el-month-table td .cell:hover,
+.att-popper .el-month-table td.current:not(.disabled) .cell,
+.att-popper .el-month-table td.today .cell,
+.att-popper .el-year-table td .cell:hover,
+.att-popper .el-year-table td.current:not(.disabled) .cell,
+.att-popper .el-year-table td.today .cell,
+.att-popper .el-select-dropdown__item.selected {
+  color: #008b4b;
+}
+
+.att-dialog .el-radio-button:focus:not(.is-focus):not(:active):not(.is-disabled),
+.att-dialog .el-radio:focus:not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner {
+  box-shadow: 0 0 0 2px #bbf7d0;
+}
+
+.att-dialog .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+  color: #fff;
+  background: #008b4b;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 0 #008b4b;
+}
+
+.att-dialog .el-input-number__increase:hover ~ .el-input .el-input__inner,
+.att-dialog .el-input-number__decrease:hover ~ .el-input .el-input__inner {
+  border-color: #008b4b;
+}
+
+.att-workspace .el-loading-spinner .path,
+.att-dialog .el-loading-spinner .path {
+  stroke: #008b4b;
+}
+
+.att-workspace .el-loading-spinner .el-loading-text,
+.att-dialog .el-loading-spinner .el-loading-text {
+  color: #008b4b;
+}
+
+.att-popper {
+  max-width: calc(100vw - 24px);
+}
+
+.att-popper .el-picker-panel__content {
+  max-width: calc(100% - 30px);
+}
+
+.att-popper .el-select-dropdown__item.hover,
+.att-popper .el-select-dropdown__item:hover {
+  background-color: #f0fdf4;
+}
+
+.att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  max-width: 100%;
+  color: #00763f;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.att-chip.is-muted {
+  color: #475569;
+  background: #f1f5f9;
+  border-color: #e2e8f0;
+}
+
+.att-chip.is-warn,
+.att-warning {
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+}
+
+.att-warning {
+  padding: 10px 14px;
+  font-size: 13px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.att-muted {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.att-card {
+  padding: 14px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.att-title {
+  margin: 0 0 12px;
+  padding-left: 9px;
+  border-left: 3px solid #008b4b;
+  color: #1e293b;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.att-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+  text-align: left;
+}
+
+.att-table th,
+.att-table td {
+  padding: 11px 10px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.att-table th {
+  padding-block: 10px;
+  color: #475569;
+  background: #f8fafc;
+  font-weight: 600;
+  text-align: inherit;
+  border-color: #e2e8f0;
+}
+
+.att-table tbody tr:hover {
+  background: #f8fafc;
+}
+
+@media (max-width: 1180px) {
+  .att-table,
+  .att-table tbody,
+  .att-table tr {
+    display: block;
+  }
+
+  .att-table thead,
+  .att-table colgroup {
+    display: none;
+  }
+
+  .att-table tr {
+    border: 1px solid #e2e8f0;
+    border-radius: 9px;
+    padding: 6px 12px;
+  }
+
+  .att-table tr + tr {
+    margin-top: 12px;
+  }
+
+  .att-table td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(0, 28%) minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+    padding: 8px 0;
+    text-align: left;
+  }
+
+  .att-table td[data-label]::before {
+    content: attr(data-label);
+    color: #64748b;
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .att-table td:last-child {
+    border-bottom: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .att-dialog > .el-dialog__header {
+    padding: 12px 42px 12px 14px;
+  }
+
+  .att-dialog > .el-dialog__body,
+  .att-dialog > .el-dialog__footer {
+    padding: 12px 14px;
+  }
+
+  .att-dialog > .el-dialog__footer {
+    gap: 8px;
+  }
+
+  .att-dialog .el-dialog__headerbtn {
+    top: 15px;
+    right: 14px;
+  }
+
+  .att-popper .el-picker-panel__body {
+    min-width: 0;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .att-table td[data-label] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}

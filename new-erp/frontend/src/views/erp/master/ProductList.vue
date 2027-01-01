@@ -101,6 +101,7 @@
       <!-- 主数据商品列表 -->
       <div class="main-table-wrap">
         <el-table
+          ref="productTable"
           v-loading="loading"
           :data="products"
           size="small"
@@ -128,13 +129,22 @@
                   </div>
                 </div>
 
+                <div v-if="skuPage(row).loading" role="status" class="sku-state">
+                  <i class="el-icon-loading" /> 正在加载规格 SKU
+                </div>
+                <div v-else-if="skuPage(row).failed || (!skuList(row).length && skuTotal(row))" role="alert" class="sku-state">
+                  规格 SKU 未加载成功
+                  <el-button type="text" size="mini" @click="loadSkuPage(row, 1)">重新加载</el-button>
+                </div>
+                <div v-else-if="!skuList(row).length" class="sku-state">该商品暂未配置规格 SKU</div>
                 <el-table
-                  v-loading="skuPage(row).loading"
+                  v-else
+                  :key="'skus-' + row.id"
+                  row-key="id"
                   :data="skuList(row)"
                   size="mini"
                   border
                   class="sku-inner-table"
-                  :empty-text="skuPage(row).failed ? '规格 SKU 加载失败' : '该商品暂未配置规格 SKU'"
                   v-on="canOpenSkuDetail ? { 'row-click': openSkuDetail } : {}"
                 >
                   <el-table-column prop="sku_code" label="SKU编码" min-width="130">
@@ -572,21 +582,30 @@ export default {
     async loadSkuPage(row, page = 1, perPage = null) {
       if (!this.canReadSkus) return
       const current = this.skuPage(row)
-      const state = { ...current, page, per_page: perPage || current.per_page || 10, loading: true }
+      const state = { ...current, page, per_page: perPage || current.per_page || 10, loading: true, failed: false }
       this.$set(this.skuPages, row.id, state)
       try {
-        const response = await listEntity('skus', { product_id: row.id, page: state.page, per_page: state.per_page })
+        const { data } = await listEntity('skus', { product_id: row.id, page: state.page, per_page: state.per_page })
         if (this.skuPages[row.id] !== state) return
-        this.$set(this.skuPages, row.id, {
-          rows: response.data.data || [],
-          total: Number(response.data.total || 0),
-          page: Number(response.data.current_page || state.page),
-          per_page: Number(response.data.per_page || state.per_page),
+        if (!Array.isArray(data?.data)) throw new Error('SKU 分页数据异常')
+        // 删除末页最后一条后，原页可能越界。正数总量不能作为“未配置规格”展示。
+        if (!data.data.length && page > 1) {
+          const last = Number(data.last_page)
+          return this.loadSkuPage(row, last > 0 && last < page ? last : 1)
+        }
+        if (!data.data.length && Number(data.total) > 0) throw new Error('SKU 明细与数量不一致')
+        Object.assign(state, {
+          rows: data.data,
+          total: Number(data.total ?? data.data.length),
+          page: Number(data.current_page || state.page),
+          per_page: Number(data.per_page || state.per_page),
           loading: false
         })
+        const product = this.products.find(item => Number(item.id) === Number(row.id))
+        if (product) this.$set(product, 'skus_count', state.total)
       } catch (e) {
         if (this.skuPages[row.id] !== state) return
-        this.$set(this.skuPages, row.id, { ...state, rows: [], loading: false, failed: true })
+        Object.assign(state, { rows: [], loading: false, failed: true })
         this.$message.error(e.userMessage || 'SKU 列表加载失败')
       }
     },
@@ -601,20 +620,13 @@ export default {
     },
     onExpandChange(row, expanded) {
       if (!this.canReadSkus) return
-      this.expandedKeys = expanded.map(item => item.id)
-      if (expanded.some(item => Number(item.id) === Number(row.id))) {
-        this.loadSkuPage(row, this.skuPage(row).page)
-      }
+      this.expandedKeys = expanded.map(item => String(item.id))
+      if (this.expandedKeys.includes(String(row.id))) this.loadSkuPage(row, 1)
     },
     toggleRowExpand(row) {
       if (!this.canReadSkus) return
-      const isExpanded = this.expandedKeys.includes(row.id)
-      if (isExpanded) {
-        this.expandedKeys = this.expandedKeys.filter(id => id !== row.id)
-      } else {
-        this.expandedKeys.push(row.id)
-        this.loadSkuPage(row, this.skuPage(row).page)
-      }
+      // 与展开箭头走同一个 Element 事件，避免子表已展开但请求尚未启动。
+      this.$refs.productTable.toggleRowExpansion(row)
     },
     openProductDetail(row) {
       this.selectedProduct = { ...row }
@@ -646,7 +658,7 @@ export default {
       try {
         const { data } = await listProductSkuSpecs(product.id)
         this.productSpecSignatures = (data.data || []).map(row => row.normalized_spec || this.normalSpec(row.spec_text || row.sku_name))
-      } catch (_) {
+      } catch {
         this.productSpecSignatures = []
       }
     },
@@ -682,7 +694,7 @@ export default {
         this.matrixDialogVisible = false
         await this.fetchAll()
         const p = this.products.find(x => x.id === this.selectedProduct.id)
-        if (p && this.detailDialogVisible && !this.expandedKeys.includes(p.id)) this.loadSkuPage(p, 1)
+        if (p && this.detailDialogVisible && !this.expandedKeys.includes(String(p.id))) this.loadSkuPage(p, 1)
       } catch (e) {
         this.$message.error(e.userMessage || 'SKU矩阵生成失败')
       } finally {
@@ -1165,6 +1177,15 @@ export default {
 
 .sku-inner-table {
   background: #ffffff;
+}
+.sku-state {
+  padding: 16px;
+  text-align: center;
+  color: #64748b;
+}
+.sku-state .el-icon-loading,
+.sku-state .el-button {
+  color: #008b4b;
 }
 
 .sku-code-badge {

@@ -8,6 +8,7 @@ use App\Models\Erp\SalesReturn;
 use App\Models\Erp\SalesReturnItem;
 use App\Models\Erp\SalesReturnReceipt;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\ErpUserProjectionService;
 use App\Services\Erp\SalesReturnApplicationService;
 use App\Services\Erp\SalesReturnSettlementService;
 use App\Services\Erp\SalesReturnIdentityService;
@@ -50,7 +51,7 @@ class SalesReturnController extends Controller
         if ($request->filled('date_to')) $query->whereDate('return_date', '<=', $request->input('date_to'));
 
         $page = $query->paginate($this->perPage($request));
-        $this->setActions($page->getCollection(), $user);
+        $this->prepareReturns($page->getCollection(), $user);
         return $this->costSafeJson($request, $page);
     }
 
@@ -148,7 +149,7 @@ class SalesReturnController extends Controller
         ])->whereKey($id);
         $this->applyOrderVisibility($query, $request, true);
         $return = $query->firstOrFail();
-        $this->setActions([$return], $user);
+        $this->prepareReturns([$return], $user);
         $data = $return->toArray();
         // 售后关联：处置弹窗按售后处理里的计划处置预填，页头显示来源售后单号。
         if ($return->aftersales_case_id) {
@@ -178,14 +179,18 @@ class SalesReturnController extends Controller
         $user = $this->authorizePermission($request, 'sales_return.view');
         $orderQuery = SalesOrder::query()->whereKey($orderId);
         $this->applySalesOrderVisibility($orderQuery, $request, true);
-        abort_unless($orderQuery->exists(), 403, '无权查看该订单的退货记录。');
+        $order = $orderQuery->first();
+        abort_unless($order, 403, '无权查看该订单的退货记录。');
 
         $page = $this->returnsWithActionFacts($user)
             ->with(['items.item', 'receipts'])
             ->where('sales_order_id', $orderId)
             ->latest('updated_at')
             ->paginate($this->perPage($request));
-        $this->setActions($page->getCollection(), $user);
+        // 复用已校验范围的原单，只补姓名和关联标识，不向退货记录扩展订单金额等字段。
+        $order->setVisible(['id', 'sales_user_name']);
+        foreach ($page->getCollection() as $return) $return->setRelation('order', $order);
+        $this->prepareReturns($page->getCollection(), $user);
         return $this->costSafeJson($request, $page);
     }
 
@@ -368,13 +373,18 @@ class SalesReturnController extends Controller
         ]);
     }
 
-    private function setActions(iterable $returns, object $user): void
+    private function prepareReturns(iterable $returns, object $user): void
     {
+        $salesUsers = app(ErpUserProjectionService::class)->many(collect($returns)->pluck('order.sales_user_legacy_id')->all());
         $auth = app(AuthContextService::class);
         $super = $auth->isSuperAdmin($user);
         $permissions = $super ? [] : $auth->permissionCodes($user);
         $can = fn (string $action) => $super || in_array('sales_return.'.$action, $permissions, true);
         foreach ($returns as $return) {
+            $order = $return->order;
+            $return->sales_user_name = $salesUsers[(int) $order?->sales_user_legacy_id]['display_name']
+                ?? ($order?->sales_user_name_snapshot ?: $order?->salesperson_name);
+            if ($order) $order->sales_user_name = $return->sales_user_name;
             $writable = (bool) $return->writable_order;
             $status = $return->return_status;
             $pending = $return->items->contains(fn (SalesReturnItem $item) => (float) $item->pending_base_qty > 0);

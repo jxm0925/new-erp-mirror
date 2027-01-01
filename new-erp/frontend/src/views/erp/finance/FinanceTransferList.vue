@@ -19,10 +19,10 @@
           <el-date-picker v-model="dateRange" type="daterange" value-format="yyyy-MM-dd" range-separator="~" start-placeholder="开始日期" end-placeholder="结束日期" @change="syncDateRange" />
         </label>
         <label>转出账户
-          <paged-record-select size="" v-model="query.source_account_id" clearable :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }]" :label="accountOptionLabel" title="选择资金账户" />
+          <paged-record-select size="" v-model="query.source_account_id" clearable :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }, { prop: 'current_balance', label: '可用余额', format: accountBalance }]" :label="accountOptionLabel" title="选择资金账户" />
         </label>
         <label>转入账户
-          <paged-record-select size="" v-model="query.target_account_id" clearable :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }]" :label="accountOptionLabel" title="选择资金账户" />
+          <paged-record-select size="" v-model="query.target_account_id" clearable :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }, { prop: 'current_balance', label: '可用余额', format: accountBalance }]" :label="accountOptionLabel" title="选择资金账户" />
         </label>
         <label>源币
           <paged-record-select size="" v-model="query.source_currency" clearable :request="listCurrencies" :columns="[{ prop: 'currency_code', label: '币种编码' }, { prop: 'currency_name', label: '币种名称' }]" value-key="currency_code" :label="currencyLabel" title="选择币种" />
@@ -89,6 +89,7 @@ export default {
     listAccounts: listFinanceAccounts,
     listCurrencies: listFinanceCurrencies,
     currencyLabel(row) { return [row.currency_code, row.currency_name].filter(Boolean).join(' · ') || '—' },
+    accountBalance(row) { return row.current_balance == null ? '—' : displayMoney(row.current_balance) },
     accountOptionLabel(account) {
       return [account?.account_name || account?.account_no, account?.currency].filter(Boolean).join(' · ') || '—'
     },

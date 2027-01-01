@@ -3,16 +3,25 @@ const view = require('../../../utils/warehouse-page');
 const { parseSerial } = require('../task/task-format');
 // 方法仍由原 Page 实例执行，保留事件名、状态与统一提交入口。
 module.exports = {
-  passWater() {
+  checkCompletionMaterials() {
+    const report = this.data.operation.actual_material_report;
+    if (report?.enabled && report.required_before_complete && !(report.records || []).length) {
+      wx.showToast({ title: '请先登记至少 1 项现场实耗材料', icon: 'none' });
+      return false;
+    }
+    return true;
+  },
+  completeOperation() {
     const op = this.data.operation;
-    if (op.waterInspection || op.allowed_actions.inspect) {
+    if (op.inspectComplete || op.allowed_actions.inspect) {
+      if (op.inspectComplete && !this.checkCompletionMaterials()) return;
       const ids = this.actionSerials('inspect'); if (ids === false) return;
       const payload = { result: 'passed', media: this.data.workMedia };
       if (ids) payload.inventory_serial_ids = ids;
-      if (op.waterInspection) payload.complete_before_inspect = true;
+      if (op.inspectComplete) payload.complete_before_inspect = true;
       return this.execute('inspect', payload);
     }
-    if (!op.allowed_actions.complete) return;
+    if (!op.allowed_actions.complete || !this.checkCompletionMaterials()) return;
     const ids = this.actionSerials('complete'); if (ids === false) return;
     return this.execute('complete', Object.assign({ media: this.data.workMedia, completed_base_qty: ids ? ids.length : op.planned_base_qty }, ids ? { inventory_serial_ids: ids } : {}));
   },
@@ -69,24 +78,23 @@ module.exports = {
     const rows = this.data.operation.serial_results || [];
     if (!rows.length) return null;
     const ids = this.data.operationSerialIds;
-    const combined = action === 'inspect' && this.data.operation.waterInspection;
+    const combined = action === 'inspect' && this.data.operation.inspectComplete;
     if (!ids.length || ids.some(id => !rows.some(row => row.inventory_serial_id === id && row.allowed_actions
       && (row.allowed_actions[action] || (combined && row.allowed_actions.complete))))) { this.setData({ operationError: '请选择满足本次操作条件的设备序列号' }); return false; }
     return ids.slice();
   },
   needsReturnOperation() { return (this.data.operation.serial_results || []).some(row => this.data.operationSerialIds.includes(row.inventory_serial_id) && row.requires_return_operation === true); },
   canInspect() {
-    const { station, operation: op, canQuality, pending, busy, mediaBusy, loading } = this.data;
+    const { operation: op, canQuality, pending, busy, mediaBusy, loading } = this.data;
     if (!canQuality || pending || busy || mediaBusy || loading || !op.id) return false;
-    if (station === 'pack') return op.packInspection;
-    return station === 'water_test' && (op.waterInspection || op.allowed_actions.inspect);
+    return op.inspection;
   },
   openInspection(event) {
     if (!this.canInspect() || this.actionSerials('inspect') === false) return;
     const result = event.currentTarget.dataset.result === 'failed' ? 'failed' : 'passed';
     this.setData({
       inspectionOpen: true, inspectionResult: result, inspectionReason: '',
-      inspectionMedia: this.data.station === 'water_test' ? this.data.workMedia.slice() : [],
+      inspectionMedia: this.data.workMedia.slice(),
       inspectionError: '', repairLocator: {}, returnOperation: null, inspectionNeedsReturn: this.needsReturnOperation(),
     });
   },
@@ -114,9 +122,10 @@ module.exports = {
   closeReworkOperations() { this.reworkSequence = (this.reworkSequence || 0) + 1; this.setData({ reworkOpen: false }); },
   saveInspection() {
     if (!this.data.inspectionOpen || !this.canInspect()) return;
+    if (this.data.operation.inspectComplete && !this.checkCompletionMaterials()) return;
     const ids = this.actionSerials('inspect'); if (ids === false) return;
     const payload = { result: this.data.inspectionResult, reason: this.data.inspectionReason, media: this.data.inspectionMedia };
-    if (this.data.station === 'water_test' && this.data.operation.waterInspection) payload.complete_before_inspect = true;
+    if (this.data.operation.inspectComplete) payload.complete_before_inspect = true;
     if (payload.result === 'failed' && !String(payload.reason || '').trim()) return this.setData({ inspectionError: '请填写不合格原因' });
     if (ids) payload.inventory_serial_ids = ids;
     if (ids && payload.result === 'failed') {

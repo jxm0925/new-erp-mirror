@@ -98,17 +98,17 @@
 
           <div class="table-wrap">
             <el-table :data="relations" size="small" border class="relation-table" empty-text="当前尚未配置关联物料">
-              <el-table-column label="物料编码" min-width="140" show-overflow-tooltip>
+              <el-table-column label="物料编码" min-width="110">
                 <template slot-scope="{ row }">
                   <span class="code-mono font-medium text-success">{{ row.item && row.item.item_code || '—' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="物料名称" min-width="160" show-overflow-tooltip>
+              <el-table-column label="物料名称" min-width="112">
                 <template slot-scope="{ row }">
                   <span>{{ row.item && row.item.item_name || '—' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="关系类型" width="110" align="center">
+              <el-table-column label="关系类型" min-width="84" align="center">
                 <template slot-scope="{ row }">
                   <span v-if="row.status !== 'active'">历史关系</span>
                   <el-tag v-else size="mini" :type="row.is_primary ? 'success' : 'info'" effect="plain">
@@ -116,18 +116,18 @@
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="effective_at" label="生效时间" width="145" align="center">
+              <el-table-column prop="effective_at" label="生效时间" min-width="88" align="center">
                 <template slot-scope="{ row }">
                   <span class="code-mono time-text">{{ date(row.effective_at) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="expired_at" label="失效时间" width="145" align="center">
+              <el-table-column prop="expired_at" label="失效时间" min-width="88" align="center">
                 <template slot-scope="{ row }">
                   <span class="code-mono time-text">{{ date(row.expired_at) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="operator_name" label="操作人" width="100" show-overflow-tooltip />
-              <el-table-column label="状态" width="85" align="center">
+              <el-table-column prop="operator_name" label="操作人" min-width="60" />
+              <el-table-column label="状态" min-width="74" align="center">
                 <template slot-scope="{ row }">
                   <span :class="['relation-badge', row.status === 'active' ? 'status-normal' : 'status-none']">
                     {{ row.status === 'active' ? '生效中' : '已失效' }}
@@ -142,12 +142,13 @@
           <div class="card-header">
             <div class="header-title">
               <i class="el-icon-s-operation" />
-              <h2>订单默认电气配置</h2>
+              <h2>订单选配与电气配置</h2>
             </div>
           </div>
           <p class="order-config">
             继承自所属商品：工作电压（{{ modeText(sku.product_electric_mode) }}）、原水泵控制（{{ modeText(sku.product_need_pump_mode) }}）
           </p>
+          <product-option-summary :options="sku.product_custom_options" />
         </section>
 
         <!-- 定制与交付要求卡片 -->
@@ -189,7 +190,7 @@
 
         <div class="preview-rows-list">
           <div class="preview-row">
-            <span class="lbl">所属 Product</span>
+            <span class="lbl">所属商品</span>
             <span class="val">{{ sku.product ? sku.product.product_code : '—' }}</span>
           </div>
           <div class="preview-row">
@@ -224,7 +225,7 @@
 
         <div class="preview-footer-tip">
           <i class="el-icon-info" />
-          <span>电气配置按商品默认值预览，已配置 BOM 条件规则时以规则为准。</span>
+          <span>按商品默认配置预览。有 BOM 选配定义时，以下单时的 BOM 选配为准。</span>
         </div>
       </aside>
     </section>
@@ -232,6 +233,7 @@
 </template>
 
 <script>
+import ProductOptionSummary from '@/components/sales/ProductOptionSummary'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { erpDateTime } from '../../../utils/dateTime'
 import { getEntity } from '../../../api/erp/master'
@@ -239,6 +241,7 @@ import { canSetDefaultItem } from '../../../utils/masterItemAccess'
 import { legacyMediaUrl, ossImageThumbUrl } from '../../../utils/legacyMedia'
 
 export default {
+  components: { ProductOptionSummary },
   name: 'SkuDetail',
   data () {
     return {
@@ -261,7 +264,7 @@ export default {
       return [
         { key: 'sku_code', label: 'SKU编码', value: this.sku.sku_code },
         { key: 'sku_name', label: 'SKU名称', value: this.sku.sku_name },
-        { key: 'product', label: '所属Product', value: this.sku.product ? `${this.sku.product.product_code}｜${this.sku.product.product_name}` : '' },
+        { key: 'product', label: '所属商品', value: this.sku.product ? `${this.sku.product.product_code}｜${this.sku.product.product_name}` : '' },
         { key: 'spec', label: '规格型号', value: this.sku.spec_model || this.sku.spec_text },
         { key: 'unit', label: '销售单位', value: this.unitName },
         { key: 'type', label: '订单行类型', value: this.typeText(this.sku.line_type || this.sku.order_line_type) },
@@ -654,6 +657,13 @@ export default {
 .relation-table ::v-deep th {
   background: #f8fafc !important;
   font-size: 12px;
+}
+
+.relation-table ::v-deep .cell {
+  padding: 0 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .relation-badge {

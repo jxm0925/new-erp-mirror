@@ -16,6 +16,7 @@
 
         </div>
         <div class="head-actions">
+          <el-button v-if="$can($router.resolve('/inventory/inbound').route.meta.permission)" size="small" type="success" plain icon="el-icon-truck" @click="$router.push('/inventory/inbound')">前往仓库入库工作台</el-button>
           <el-button size="small" icon="el-icon-refresh" class="btn-refresh" :loading="postingLoading" @click="resetPostingRows">刷新</el-button>
         </div>
       </div>
@@ -35,25 +36,41 @@
         <label>到货日期：<el-date-picker v-model="postingQuery.dateRange" size="small" type="daterange" start-placeholder="开始日期" end-placeholder="结束日期" /></label>
         <label>供应商：<paged-record-select v-model="postingQuery.supplier_id" entity="suppliers" title="选择供应商" placeholder="全部供应商" /></label>
         <label>仓库：<paged-record-select v-model="postingQuery.warehouse" entity="warehouses" title="选择仓库" placeholder="请选择" /></label>
-        <label>单据号：<el-input v-model="postingQuery.keyword" size="small" placeholder="请输入到货单号" /></label>
-        <el-button size="small" type="success" @click="searchPostingRows">查询</el-button>
-        <el-button size="small" @click="resetPostingQuery">重置</el-button>
+        <label>单据号：<el-input v-model="postingQuery.keyword" size="small" placeholder="到货或来源单号" @keyup.enter.native="searchPostingRows" /></label>
+        <div class="posting-filter-actions">
+          <el-button size="small" type="success" @click="searchPostingRows">查询</el-button>
+          <el-button size="small" @click="resetPostingQuery">重置</el-button>
+        </div>
       </section>
 
       <section class="posting-layout">
         <div class="table-card">
-          <el-table :data="filteredPostingRows" size="mini" border highlight-current-row empty-text="暂无待过账到货单" @current-change="selectReceipt">
-            <el-table-column width="42">
+          <el-table class="erp-scroll-columns" :data="filteredPostingRows" size="mini" border highlight-current-row empty-text="暂无待过账到货单" @current-change="selectReceipt">
+            <el-table-column width="32">
               <template slot-scope="{ row }"><span class="row-radio" :class="{ active: selectedReceipt && selectedReceipt.id === row.id }" /></template>
             </el-table-column>
-            <el-table-column prop="receipt_no" label="到货单号" width="122" />
-            <el-table-column prop="order_no" label="来源采购订单" width="118" />
-            <el-table-column prop="supplier_name" label="供应商" width="132" />
-            <el-table-column prop="receipt_date" label="到货日期" width="96" />
-            <el-table-column prop="qualified_display" label="合格数量" width="76" align="right" />
-            <el-table-column prop="defective_display" label="不合格数量" width="82" align="right" />
-            <el-table-column prop="pending_display" label="待处理数量" width="82" align="right" />
-            <el-table-column label="过账检查" min-width="190">
+            <el-table-column label="到货单号" min-width="110">
+              <template slot-scope="{ row }">
+                <strong>{{ row.receipt_no }}</strong>
+                <span class="receipt-meta">{{ row.receipt_date }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源" min-width="115">
+              <template slot-scope="{ row }">
+                {{ row.receipt_source_label }}
+                <span class="receipt-meta">{{ row.receipt_source_no || '--' }}</span>
+                <span v-if="row.related_order_no" class="receipt-meta">采购订单 {{ row.related_order_no }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="supplier_name" label="供应商" min-width="80" />
+            <el-table-column label="验收数量" min-width="94">
+              <template slot-scope="{ row }">
+                <div>合格 {{ row.qualified_display }}</div>
+                <div>不合格 {{ row.defective_display }}</div>
+                <div>待处理 {{ row.pending_display }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="过账检查" min-width="108">
               <template slot-scope="{ row }">
                 <div v-if="postingBlockedReason(row)" class="posting-check posting-check-blocked">
                   <el-tag size="mini" type="danger">不可过账</el-tag>
@@ -70,10 +87,10 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="220" fixed="right">
+            <el-table-column label="操作" width="170" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions row-actions-wide">
-                  <el-button size="mini" plain @click.stop="selectReceipt(row)">查看来源</el-button>
+                  <el-button size="mini" type="text" @click.stop="showReceiptSource(row)">查看来源</el-button>
                   <!-- 被不合格品处理卡住时，补充库位分配解决不了问题，引导到不合格品处理或提示等待采购。 -->
                   <template v-if="postingBlockedByDefect(row)">
                     <el-button v-if="$can('purchase.quality.view')" size="mini" type="warning" plain @click.stop="$router.push({ path: '/purchase/defects', query: { receipt_no: row.receipt_no } })">
@@ -93,16 +110,14 @@
           </div>
         </div>
 
-        <aside class="side-card">
+        <aside ref="receiptDetail" class="side-card">
           <h3>到货单详情</h3>
           <dl v-if="selectedReceipt" class="detail-dl">
             <dt>到货单号</dt><dd>{{ selectedReceipt.receipt_no }}</dd>
-            <template v-if="selectedReceipt.has_purchase_order">
-              <dt>采购订单号</dt><dd>{{ selectedReceipt.order_no }}</dd>
-            </template>
-            <template v-else>
-              <dt>来源类型</dt><dd>手工到货</dd>
-              <dt>来源单号</dt><dd>--</dd>
+            <dt>来源类型</dt><dd>{{ selectedReceipt.receipt_source_label }}</dd>
+            <dt>来源单号</dt><dd>{{ selectedReceipt.receipt_source_no || '--' }}</dd>
+            <template v-if="selectedReceipt.related_order_no">
+              <dt>采购订单号</dt><dd>{{ selectedReceipt.related_order_no }}</dd>
             </template>
             <dt>供应商</dt><dd>{{ selectedReceipt.supplier_name }}</dd>
             <dt>到货日期</dt><dd>{{ selectedReceipt.receipt_date }}</dd>
@@ -148,12 +163,10 @@
         <el-alert v-if="postingNotice(postingCandidate)" class="posting-notice-alert" :title="postingNotice(postingCandidate)" type="info" :closable="false" show-icon />
         <dl class="confirm-grid">
           <dt>到货单号</dt><dd>{{ postingCandidate.receipt_no }}</dd>
-          <template v-if="postingCandidate.has_purchase_order">
-            <dt>采购订单号</dt><dd>{{ postingCandidate.order_no }}</dd>
-          </template>
-          <template v-else>
-            <dt>来源类型</dt><dd>手工到货</dd>
-            <dt>来源单号</dt><dd>--</dd>
+          <dt>来源类型</dt><dd>{{ postingCandidate.receipt_source_label }}</dd>
+          <dt>来源单号</dt><dd>{{ postingCandidate.receipt_source_no || '--' }}</dd>
+          <template v-if="postingCandidate.related_order_no">
+            <dt>采购订单号</dt><dd>{{ postingCandidate.related_order_no }}</dd>
           </template>
           <dt>供应商</dt><dd>{{ postingCandidate.supplier_name }}</dd>
           <dt>到货日期</dt><dd>{{ postingCandidate.receipt_date }}</dd>
@@ -199,7 +212,7 @@
         </div>
         <section v-for="line in postingRepairCandidate.items" :key="line.id" class="posting-repair-line">
           <header>
-            <div><strong>{{ line.item_code }} / {{ line.item_name }}</strong><span>实际入库 {{ line.stockable_display }}　批次 {{ line.batch_no || '-' }}<b v-if="line.stock_length_mm" class="measure-strong">　每根 {{ Number(line.stock_length_mm) }} mm</b></span></div>
+            <div><strong>{{ line.item_code }} / {{ line.item_name }}</strong><span>实际入库 {{ line.stockable_display }}&emsp;批次 {{ line.batch_no || '-' }}<b v-if="line.stock_length_mm" class="measure-strong">&emsp;每{{ line.base_unit || '件' }} {{ Number(line.stock_length_mm) }} mm</b></span></div>
             <el-button size="mini" type="success" plain @click="addPostingRepairAllocation(line)">添加库位</el-button>
           </header>
           <div v-for="(allocation,index) in line.allocations" :key="allocation.id || allocation.localKey" class="posting-repair-allocation">
@@ -209,11 +222,12 @@
             <label v-if="line.serial_tracking_mode !== 'none'" class="posting-repair-serials">设备编号<el-select v-model="allocation.serial_nos" size="small" multiple filterable placeholder="选择分配到该库位的编号"><el-option v-for="serial in serialNumberList(line.serial_text)" :key="serial" :label="serial" :value="serial" :disabled="postingSerialAssignedElsewhere(line, allocation, serial)" /></el-select></label>
             <el-button size="mini" type="text" class="posting-repair-remove" :disabled="line.allocations.length === 1" @click="removePostingRepairAllocation(line,index)">删除</el-button>
             <details v-if="line.physical_profile" class="posting-repair-physicals" :open="allocation.showEntries" @toggle="allocation.showEntries = $event.target.open">
-              <summary>实物明细 · {{ allocation.physical_entries.length }} {{ line.physical_profile.mode === 'length' ? '根' : '张' }}</summary>
+              <summary>实物明细 · {{ allocation.physical_entries.length }} {{ physicalCountUnit(line) }}</summary>
               <receipt-physical-entries
                 v-if="allocation.showEntries"
                 :entries="allocation.physical_entries" :quantity="Number(allocation.base_qty || 0)"
-                :mode="line.physical_profile.mode" :measure-unit="physicalMeasureUnit(line)"
+                :mode="line.physical_profile.mode" :material="line.physical_profile"
+                :unit="line.physical_profile" :count-unit="physicalCountUnit(line)"
                 @change="allocation.physical_entries = $event"
               />
             </details>
@@ -235,6 +249,7 @@
 import inventoryViewHelpers from './inventoryViewHelpers'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import ReceiptPhysicalEntries from '@/components/purchase/ReceiptPhysicalEntries.vue'
+import { cuttingUnitRole } from '@/utils/cutting-quantity.mjs'
 import StocktakeFreezeAlert from '@/components/common/StocktakeFreezeAlert.vue'
 import { listPendingReceipts, repairPostingReceiptAllocations, postPostingReceipt } from '@/api/erp/inventory'
 
@@ -357,6 +372,8 @@ export default {
           serial_text: line.serial_text || '',
           allocation_revision: line.allocation_revision,
           physical_profile: line.physical_profile || null,
+          purchase_unit: line.purchase_unit,
+          purchase_unit_name: line.purchase_unit_name_snapshot,
           allocations: (line.allocations || []).map(allocation => ({ ...allocation })),
           warehouse_id: line.warehouse_id,
           warehouse_name: line.warehouse?.warehouse_name || '',
@@ -385,8 +402,9 @@ export default {
       return {
         id: row.id || `item-${row.item_id}`,
         receipt_no: row.receipt_no,
-        order_no: row.order?.purchase_order_no || '手工到货',
-        has_purchase_order: Boolean(row.order?.purchase_order_no),
+        receipt_source_label: row.receipt_source_label || '--',
+        receipt_source_no: row.receipt_source_no,
+        related_order_no: row.receipt_source_type === 'replacement' ? row.order?.purchase_order_no : null,
         supplier_name: row.supplier?.supplier_name || '',
         receipt_date: row.receipt_date || '',
         qualified_qty: qualifiedQty,
@@ -404,6 +422,10 @@ export default {
       }
     },
     selectReceipt(row) { if (row) this.selectedReceipt = row },
+    showReceiptSource(row) {
+      this.selectReceipt(row)
+      this.$nextTick(() => this.$refs.receiptDetail.scrollIntoView({ block: 'nearest' }))
+    },
     async resetPostingRows() {
       if (await this.loadPostingRows()) this.$message.success('待过账列表已刷新')
     },
@@ -483,8 +505,11 @@ export default {
       this.postingRepairConflict = ''
       this.postingRepairVisible = true
     },
-    physicalMeasureUnit(line) {
-      return ({ m: 'm', m2: 'm²' })[line.physical_profile.kind] || ''
+    physicalCountUnit(line) {
+      const profile = line.physical_profile
+      if (['length_piece', 'area_piece'].includes(cuttingUnitRole(profile))) return line.base_unit || profile.unit_name || '件'
+      if (['length_piece', 'area_piece'].includes(cuttingUnitRole(line.purchase_unit))) return line.purchase_unit_name || line.purchase_unit.unit_name
+      return '件'
     },
     newPostingAllocation(quantity) {
       return { localKey: 'new-' + (++this.allocationKey), warehouse_id: null, location_id: null, base_qty: quantity, serial_nos: [], physical_entries: [], showEntries: true }
@@ -613,7 +638,34 @@ export default {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* Element 以全部列宽定位空态，侧栏占宽后文案可能落到固定操作列下方。 */
+.posting-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) repeat(3, minmax(0, 1fr)) auto;
+  align-items: center;
+}
+.posting-filter label {
+  min-width: 0;
+}
+.posting-filter .el-date-editor,
+.posting-filter .el-input,
+.posting-filter .paged-record-select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+.posting-filter-actions {
+  display: flex;
+}
+.posting-view .head-actions .el-button--success {
+  color: #008b4b;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.posting-view .head-actions .el-button--success:hover {
+  color: #fff;
+  background: #008b4b;
+  border-color: #008b4b;
+}
 .posting-layout ::v-deep .el-table__empty-block {
   position: sticky;
   left: 0;
@@ -622,6 +674,49 @@ export default {
 .posting-layout ::v-deep .el-table__empty-text {
   width: auto;
   line-height: 1.6;
+}
+.posting-layout ::v-deep .cell {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.receipt-meta {
+  display: block;
+  color: #64748b;
+}
+.posting-layout .detail-dl dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.posting-layout .row-actions-wide {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.posting-layout .row-actions-wide .el-button {
+  margin: 0;
+  padding-inline: 4px;
+}
+.posting-layout .row-actions-wide .el-button--text {
+  color: #008b4b;
+  padding-inline: 0;
+}
+@media (max-width: 1800px) {
+  .posting-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1320px) {
+  .posting-filter {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto;
+  }
+  .posting-filter label:nth-child(3) {
+    grid-column: 1;
+  }
+}
+@media (max-width: 920px) {
+  .posting-filter {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 660px) {
   .posting-metrics {

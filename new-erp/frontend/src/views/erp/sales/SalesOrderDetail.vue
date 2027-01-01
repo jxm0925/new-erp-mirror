@@ -19,7 +19,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             <el-tag size="small" :type="orderStatusTag(order.order_status)" effect="light">{{ orderStatusText(order.order_status) }}</el-tag>
             <el-tag v-if="order.order_status !== 'cancelled'" size="small" :type="statusTag(order.shipment_status)" effect="plain">{{ shipmentStatusText(order.shipment_status) }}</el-tag>
             <el-tag v-if="order.aftersales_open_count > 0" size="small" type="warning" effect="plain">售后中 {{ order.aftersales_open_count }}</el-tag>
-            <el-tag v-if="order.priority && order.priority !== 3" size="small" :type="priorityTagType(order.priority)" effect="plain">{{ order.priority_label }}</el-tag>
+            <el-tag v-if="order.priority && order.priority !== 3" size="small" :type="priorityTagType(order.priority)" effect="plain">{{ priorityText(order) }}</el-tag>
           </div>
         </div>
       </div>
@@ -30,7 +30,14 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         <el-button v-if="canCreateAftersales" size="small" type="success" plain icon="el-icon-service" @click="$refs.caseForm.open()">售后</el-button>
         <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.edit" size="small" icon="el-icon-edit" @click="openRelatedRoute(`/sales/orders/${order.id}/edit`)">修改订单</el-button>
         <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.submit_confirmation" size="small" type="success" icon="el-icon-check" @click="doConfirm">确认订单</el-button>
-        <el-button v-if="canRequestInvoice" size="small" :type="order.allowed_actions && order.allowed_actions.submit_confirmation ? '' : 'success'" icon="el-icon-tickets" @click="openInvoiceRequest">申请开票</el-button>
+        <el-button
+          v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.confirm_production"
+          size="small"
+          type="success"
+          icon="el-icon-s-operation"
+          @click="openRelatedRoute(`/sales/orders/${order.id}/production-confirmation`)"
+        >生产确认</el-button>
+        <el-button v-if="canRequestInvoice" size="small" :type="hasStageAction ? '' : 'success'" icon="el-icon-tickets" @click="openInvoiceRequest">申请开票</el-button>
         <el-dropdown v-if="moreActions.length" trigger="click" @command="runMoreAction">
           <el-button size="small" :loading="shortClose.loading || cancelling">更多<i class="el-icon-arrow-down el-icon--right" /></el-button>
           <el-dropdown-menu slot="dropdown">
@@ -45,9 +52,10 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
       <el-alert type="info" :closable="false" show-icon title="没做完的工单（含半成品、补做工单）会一起改，车间按优先级排先后，同级先建的先做。" />
       <el-form label-width="72px" class="priority-form">
         <el-form-item label="优先级">
-          <el-radio-group v-model="priority.value">
-            <el-radio-button v-for="p in priorityOptions" :key="p.value" :label="p.value">{{ p.label }}</el-radio-button>
-          </el-radio-group>
+          <el-select v-model="priority.value" style="width:100%">
+              <el-option v-for="p in priorityOptions" :key="p.level" :value="p.level" :label="p.label" />
+            </el-select>
+            <div class="text-muted">{{ priorityRule(priority.value).description }}</div>
         </el-form-item>
         <el-form-item label="原因">
           <el-input v-model="priority.reason" type="textarea" :rows="2" maxlength="500" show-word-limit placeholder="例如：客户催货，月底前要发" />
@@ -72,17 +80,17 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
           <el-table-column label="订单数" width="80" align="right"><template slot-scope="{row}">{{ numberText(row.order_qty) }}</template></el-table-column>
           <el-table-column label="已发" width="80" align="right"><template slot-scope="{row}">{{ numberText(row.shipped_qty) }}</template></el-table-column>
           <el-table-column label="关闭数量" width="90" align="right"><template slot-scope="{row}"><b class="orange">{{ numberText(row.close_qty) }}</b></template></el-table-column>
-          <el-table-column v-if="shortClose.preview.receivable_after !== undefined" label="实发金额" width="110" align="right"><template slot-scope="{row}">¥{{ money(row.shipped_amount) }}</template></el-table-column>
+          <el-table-column v-if="shortClose.preview.receivable_after !== undefined" label="实发金额" width="110" align="right"><template slot-scope="{row}">{{ money(row.shipped_amount) }}</template></el-table-column>
         </el-table>
         <div v-if="shortClose.preview.receivable_after !== undefined" class="short-close-summary">
-          <div><span>原应收</span><b>¥{{ money(shortClose.preview.receivable_before) }}</b></div>
-          <div v-if="Number(shortClose.preview.rounding_adjustment)"><span>合计舍入尾差</span><b>¥{{ money(shortClose.preview.rounding_adjustment) }}</b></div>
-          <div><span>新应收</span><b class="green">¥{{ money(shortClose.preview.receivable_after) }}</b></div>
-          <div><span>短交关闭金额</span><b class="orange">¥{{ money(shortClose.preview.short_closed_amount) }}</b></div>
-          <div><span>已收净额</span><b>¥{{ money(shortClose.preview.net_received_amount) }}</b></div>
+          <div><span>原应收</span><b>{{ money(shortClose.preview.receivable_before) }}</b></div>
+          <div v-if="Number(shortClose.preview.rounding_adjustment)"><span>合计舍入尾差</span><b>{{ money(shortClose.preview.rounding_adjustment) }}</b></div>
+          <div><span>新应收</span><b class="green">{{ money(shortClose.preview.receivable_after) }}</b></div>
+          <div><span>短交关闭金额</span><b class="orange">{{ money(shortClose.preview.short_closed_amount) }}</b></div>
+          <div><span>已收净额</span><b>{{ money(shortClose.preview.net_received_amount) }}</b></div>
         </div>
         <el-alert v-if="shortCloseOverpaid" class="short-close-overpaid" type="error" :closable="false" show-icon
-          :title="shortClose.preview.overpaid_amount !== undefined ? `客户多付 ¥${money(shortClose.preview.overpaid_amount)}，关闭后需财务办理退款，订单才会完成。` : '客户已付款超过新应收，关闭后需财务办理退款，订单才会完成。'" />
+          :title="shortClose.preview.overpaid_amount !== undefined ? `客户多付 ${money(shortClose.preview.overpaid_amount)}，关闭后需财务办理退款，订单才会完成。` : '客户已付款超过新应收，关闭后需财务办理退款，订单才会完成。'" />
         <el-input v-if="shortClose.preview.can_close" v-model="shortClose.reason" class="short-close-reason" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="请填写短交原因，例如：客户确认剩余不再需要" />
       </template>
       <span slot="footer">
@@ -103,23 +111,23 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
 
     <!-- 状态与预警提示 -->
     <el-alert v-if="!order.is_legacy_history && order.order_status === 'confirmed' && order.change_eligibility && !order.change_eligibility.allowed" class="change-block-alert" type="warning" :closable="false" show-icon :title="`当前订单不能原地变更：${order.change_eligibility.reason}`" />
-    <el-alert v-if="!order.is_legacy_history && pageRoute.query.changed" class="change-success-alert" type="success" :closable="false" show-icon title="订单已变更。如需重新安排备货或生产确认，由生产主管或技术处理。" />
+    <el-alert v-if="!order.is_legacy_history && pageRoute.query.changed" class="change-success-alert" type="success" :closable="false" show-icon title="订单已变更。如需重新安排备货或生产确认，可直接点击“生产确认”或交由生产主管/技术处理。" />
     <el-alert v-if="!order.is_legacy_history && order.pending_change_candidate" class="change-success-alert" type="warning" :closable="false" show-icon :title="`存在待审核 Candidate V${order.pending_change_candidate.candidate_version}：正式订单、库存预留以及生产和交付安排尚未变化。`" />
 
     <!-- 核心业务指标看板 (KPI Strip) -->
     <div class="kpi-metric-strip">
       <div class="kpi-card kpi-card--amount">
         <div class="kpi-label"><i class="el-icon-wallet" /> 订单金额<el-tag v-if="order.short_closed_at" class="short-closed-tag" size="mini" type="warning" effect="plain">已短交</el-tag></div>
-        <div class="kpi-value amount">¥{{ money(order.total_amount) }}</div>
-        <div v-if="order.short_closed_at && order.final_receivable_amount !== undefined" class="kpi-sub">短交关闭 ¥{{ money(order.short_closed_amount) }} · 应收 ¥{{ money(order.final_receivable_amount) }}</div>
+        <div class="kpi-value amount">{{ money(order.total_amount) }}</div>
+        <div v-if="order.short_closed_at && order.final_receivable_amount !== undefined" class="kpi-sub">短交关闭 {{ money(order.short_closed_amount) }} · 应收 {{ money(order.final_receivable_amount) }}</div>
         <div v-else-if="order.short_closed_at" class="kpi-sub">已短交关闭 · {{ date(order.short_closed_at) }}</div>
         <div v-else class="kpi-sub">共 {{ totalLineCount }} 项明细 · 总计 {{ totalOrderQty }} 件</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card kpi-card--receipt">
         <div class="kpi-label"><i class="el-icon-coin" /> {{ order.channel_type_snapshot === 'online_platform' ? 'ERP 核销进度' : '收款进度' }}{{ order.funding_status && order.funding_status.policy_name ? ` · ${order.funding_status.policy_name}` : '' }}</div>
         <div v-if="order.is_legacy_history" class="kpi-value text-muted">历史收款未迁入</div>
         <template v-else-if="order.funding_status && order.order_status !== 'cancelled'">
-          <div class="kpi-value" :class="receiptProgress.done ? 'green' : 'orange'">¥{{ money(order.funding_status.net_received_amount) }}<small class="kpi-of">/ {{ money(receiptProgress.target) }}</small></div>
+          <div class="kpi-value" :class="receiptProgress.done ? 'green' : 'orange'">{{ money(order.funding_status.net_received_amount) }}<small class="kpi-of">/ {{ money(receiptProgress.target) }}</small></div>
           <div class="kpi-bar"><i :style="{ width: receiptProgress.percent + '%' }" /></div>
           <div class="kpi-sub">{{ receiptProgress.text }}</div>
         </template>
@@ -144,7 +152,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
       <div class="kpi-card">
         <div class="kpi-label"><i class="el-icon-time" /> 要求交期</div>
         <div class="kpi-value" :class="{ 'text-muted': !order.required_delivery_date }">{{ dateOnly(order.required_delivery_date) }}</div>
-        <div class="kpi-sub">下单 {{ date(orderTime) }} · 优先级 {{ order.priority_label || '普通' }}</div>
+        <div class="kpi-sub">下单 {{ date(orderTime) }} · 优先级 {{ priorityText(order) }}</div>
       </div>
     </div>
 
@@ -188,7 +196,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
           <div class="kv-item">
             <span class="kv-label">优先级</span>
             <span class="kv-value">
-              <el-tag size="mini" :type="priorityTagType(order.priority)">{{ order.priority_label || '普通' }}</el-tag>
+              <el-tag size="mini" :type="priorityTagType(order.priority)">{{ priorityText(order) }}</el-tag>
               <small v-if="order.priority_adjusted_by_name" class="text-muted">{{ order.priority_adjusted_by_name }} 调整{{ order.priority_reason ? `：${order.priority_reason}` : '' }}</small>
               <el-button v-if="!order.is_legacy_history && order.allowed_actions && order.allowed_actions.adjust_priority" type="text" size="mini" @click="openPriority">调整</el-button>
             </span>
@@ -203,7 +211,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
           </div>
           <div class="kv-item">
             <span class="kv-label">付款条件</span>
-            <span class="kv-value">{{ (order.funding_status && order.funding_status.policy_name) || '未配置' }}</span>
+            <span class="kv-value">{{ (order.funding_status && order.funding_status.policy_name) || '未配置' }}<small v-if="order.funding_status && order.funding_status.credit_shipment_enabled" class="kv-hint">账期发货</small></span>
           </div>
           <div v-if="platformPayment || (order.funding_status && order.funding_status.platform_payment_eligible)" class="kv-item">
             <span class="kv-label">平台付款确认</span>
@@ -241,7 +249,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             <span class="kv-label">约定定金</span>
             <span class="kv-value">
               <template v-if="order.funding_status.production_required_amount !== undefined">
-                ¥{{ $money(order.funding_status.production_required_amount || 0) }}
+                {{ money(order.funding_status.production_required_amount) }}
                 <small style="color: #909399">{{ order.funding_status.deposit_source === 'agreed' ? '（与客户约定）' : '（按付款条件默认）' }}</small>
               </template>
               <template v-else>{{ order.funding_status.deposit_source === 'agreed' ? '与客户约定' : '按付款条件默认' }}</template>
@@ -348,13 +356,14 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             <div v-else class="dispatch-empty text-muted">旧系统未记录物流信息</div>
           </template>
           <template v-else>
-          <el-table v-if="dispatchRecords.length" :data="dispatchRecords" size="mini" border>
-            <el-table-column label="发货批次号" min-width="140"><template slot-scope="{row}"><span class="font-mono">{{ row.dispatch_no }}</span></template></el-table-column>
-            <el-table-column label="方式" width="60"><template slot-scope="{row}">{{ row.delivery_mode === 'pickup' ? '提货' : '发货' }}</template></el-table-column>
-            <el-table-column label="快递公司" min-width="100"><template slot-scope="{row}"><span :class="{ 'text-muted': !row.carrier_name }">{{ row.carrier_name || (row.delivery_mode === 'pickup' ? '-' : '未填写') }}</span></template></el-table-column>
-            <el-table-column label="运单号" min-width="130"><template slot-scope="{row}"><span :class="row.tracking_no ? 'font-mono' : 'text-muted'">{{ row.tracking_no || (row.delivery_mode === 'pickup' ? '-' : '未填写') }}</span></template></el-table-column>
-            <el-table-column label="包裹" width="60" align="right"><template slot-scope="{row}">{{ row.package_count }} 个</template></el-table-column>
-            <el-table-column label="发货时间" min-width="140"><template slot-scope="{row}">{{ date(row.dispatched_at) }}<span v-if="row.operator_name" class="text-muted"> · {{ row.operator_name }}</span></template></el-table-column>
+            <el-table v-if="dispatchRecords.length" :data="dispatchRecords" size="mini" border>
+              <el-table-column label="发货批次 / 方式" min-width="124">
+                <template slot-scope="{row}"><div class="font-mono">{{ row.dispatch_no }}</div>{{ row.delivery_mode === 'pickup' ? '提货' : '发货' }} · {{ row.package_count }} 个包裹</template>
+              </el-table-column>
+              <el-table-column label="快递公司 / 运单号" min-width="124">
+                <template slot-scope="{row}"><div>{{ row.carrier_name || (row.delivery_mode === 'pickup' ? '-' : '未填写') }}</div><span class="font-mono">{{ row.tracking_no || (row.delivery_mode === 'pickup' ? '-' : '未填写') }}</span></template>
+              </el-table-column>
+              <el-table-column label="发货时间" min-width="126"><template slot-scope="{row}">{{ date(row.dispatched_at) }}<div v-if="row.operator_name" class="text-muted">{{ row.operator_name }}</div></template></el-table-column>
           </el-table>
           <div v-else class="dispatch-empty text-muted">未发货。实际快递公司和运单号在每次发货时填写。</div>
           <div v-if="dispatchRecords.length > 1" class="dispatch-empty text-muted">共 {{ dispatchRecords.length }} 次发货 · {{ dispatchPackageCount }} 个包裹</div>
@@ -364,7 +373,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
     </div>
 
     <!-- 订单行商品明细表格 -->
-    <section class="detail-card order-lines-card">
+    <section ref="orderLinesCard" class="detail-card order-lines-card">
       <div class="card-head">
         <div class="card-title">
           <i class="el-icon-goods" /> 订单商品明细
@@ -383,6 +392,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
       </div>
       <el-table
         ref="orderLinesTable"
+        :key="compactOrderLines ? 'compact' : 'wide'"
         :data="order.lines || []"
         row-key="id"
         :expand-row-keys="expandedLineRowKeys"
@@ -431,20 +441,14 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
                   <span class="title-sub-count">共 {{ lineFiles(row).length }} 份</span>
                 </div>
                 <el-table :data="lineFiles(row)" border size="mini" empty-text="暂无图纸或技术附件" class="line-inline-file-table">
-                  <el-table-column prop="file_name" label="文件名称" min-width="180" show-overflow-tooltip>
+                  <el-table-column prop="file_name" label="文件名称" min-width="124">
                     <template slot-scope="scope">
                       <i class="el-icon-document text-muted" /> {{ scope.row.file_name }}
+                      <div class="text-muted">V{{ scope.row.version_no || 1 }} · {{ fileSize(scope.row.file_size) }}</div>
                     </template>
                   </el-table-column>
-                  <el-table-column label="版本" width="68" align="center"><template slot-scope="scope">V{{ scope.row.version_no || 1 }}</template></el-table-column>
-                  <el-table-column label="说明" min-width="130" show-overflow-tooltip>
-                    <template slot-scope="scope">{{ scope.row.remark || statusText(scope.row.file_type) }}</template>
-                  </el-table-column>
-                  <el-table-column label="文件大小" width="92" align="right">
-                    <template slot-scope="scope"><span class="font-mono text-muted">{{ fileSize(scope.row.file_size) }}</span></template>
-                  </el-table-column>
-                  <el-table-column label="上传信息" min-width="150" show-overflow-tooltip>
-                    <template slot-scope="scope">{{ scope.row.uploaded_by || '-' }} / {{ date(scope.row.uploaded_at) }}</template>
+                  <el-table-column label="说明 / 上传信息" min-width="126">
+                    <template slot-scope="scope">{{ scope.row.remark || statusText(scope.row.file_type) }}<div class="text-muted">{{ scope.row.uploaded_by || '-' }} / {{ date(scope.row.uploaded_at) }}</div></template>
                   </el-table-column>
                   <el-table-column label="操作" width="136" align="center">
                     <template slot-scope="scope">
@@ -459,6 +463,34 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             </div>
           </template>
         </el-table-column>
+        <template v-if="compactOrderLines">
+          <el-table-column label="商品 / 规格 / 物料" min-width="140">
+            <template slot-scope="{row, $index}">
+              <div class="product-title">{{ row.line_no || ($index + 1) }} · {{ row.product_name }}</div>
+              <div class="sku-subtitle">{{ row.sku_name }}</div>
+              <div v-if="lineItem(row).status === 'matched'">{{ lineItem(row).item_name }} <span class="font-mono item-code-text">{{ lineItem(row).item_code }}</span></div>
+              <span v-else-if="lineItem(row).status === 'not_required'" class="text-muted">无需 Item</span>
+              <span v-else class="item-abnormal">Item 异常 · {{ lineItem(row).message }}</span>
+              <div v-if="row.remark" class="text-muted">备注 · {{ row.remark }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="数量 / 单价 / 小计" min-width="118" align="right">
+            <template slot-scope="{row}">
+              <div>{{ row.order_qty }} {{ row.unit_name_snapshot }}<small v-if="row.commercial_role === 'gift'" class="text-muted"> 赠送</small></div>
+              <div class="font-mono price-cell">{{ money(row.unit_price) }}</div>
+              <b class="font-mono amount-cell" :class="{ 'item-abnormal': lineAmount(row) < 0 }">{{ money(lineAmount(row)) }}</b>
+            </template>
+          </el-table-column>
+          <el-table-column label="备货 / 发货" min-width="105">
+            <template slot-scope="{row}">
+              <div>{{ row.fulfillment_type === 'mixed' ? '混合履约' : statusText(row.fulfillment_type) }}</div>
+              <div>已发 {{ lineQty(row, 'shipped_qty') }} · 待发 {{ lineQty(row, 'pending_fulfillment_qty') }}</div>
+              <div>已锁 {{ lineQty(row, 'locked_inventory_qty') }} · 待补 {{ lineShortText(row) }}</div>
+              <span class="text-muted" :title="row.line_status === 'fulfillment_blocked' ? `确认时状态：${statusText(row.line_status)}` : undefined">{{ processingStatusText(row) }}</span>
+            </template>
+          </el-table-column>
+        </template>
+        <template v-else>
         <el-table-column label="行号" width="55" align="center">
           <template slot-scope="{row, $index}"><span class="line-index">{{ row.line_no || ($index + 1) }}</span></template>
         </el-table-column>
@@ -493,12 +525,12 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         </el-table-column>
         <el-table-column label="销售单价" width="100" align="left">
           <template slot-scope="{row}">
-            <span class="font-mono price-cell">{{ Number(row.unit_price) < 0 ? '-' : '' }}¥{{ money(Math.abs(Number(row.unit_price || 0))) }}<small v-if="row.commercial_role === 'gift'" class="text-muted"> 赠送</small></span>
+            <span class="font-mono price-cell">{{ money(row.unit_price) }}<small v-if="row.commercial_role === 'gift'" class="text-muted"> 赠送</small></span>
           </template>
         </el-table-column>
         <el-table-column label="小计金额" width="115" align="left">
           <template slot-scope="{row}">
-            <b class="font-mono amount-cell" :style="lineAmount(row) < 0 ? 'color:#dc2626' : ''">{{ lineAmount(row) < 0 ? '-' : '' }}¥{{ money(Math.abs(lineAmount(row))) }}</b>
+            <b class="font-mono amount-cell" :style="lineAmount(row) < 0 ? 'color:#dc2626' : ''">{{ money(lineAmount(row)) }}</b>
           </template>
         </el-table-column>
         <el-table-column label="已发" width="64" align="right">
@@ -513,13 +545,16 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         <el-table-column label="待补" width="86" align="right">
           <template slot-scope="{row}"><span class="font-mono orange">{{ lineShortText(row) }}</span></template>
         </el-table-column>
-        <el-table-column label="配置摘要" min-width="180">
+        </template>
+        <el-table-column label="配置摘要" :min-width="compactOrderLines ? 114 : 180">
           <template slot-scope="{row}">
             <div class="config-tags-cell">
               <el-tag v-if="row.is_customized" size="mini" effect="plain">定制</el-tag>
               <el-tag v-if="row.is_special_customized" size="mini" type="danger" effect="plain">特殊定制</el-tag>
               <template v-if="lineBomOptions[row.id].length">
-                <span v-for="option in lineBomOptions[row.id]" :key="option.code" class="bom-option-tag">{{ option.name }}：{{ option.text }}</span>
+                <span v-for="option in lineBomOptions[row.id]" :key="option.code" class="bom-option-tag">
+                  <span>{{ option.name }}：</span><span>{{ option.text }}</span>
+                </span>
               </template>
               <template v-else>
                 <el-tag v-if="row.electric" size="mini" type="info" effect="plain">{{ row.electric }}</el-tag>
@@ -546,6 +581,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             </button>
           </template>
         </el-table-column>
+        <template v-if="!compactOrderLines">
         <el-table-column label="备货方式" width="92" align="center">
           <template slot-scope="{row}">
             <el-tag size="mini" :type="statusTag(row.fulfillment_type)">{{ row.fulfillment_type === 'mixed' ? '混合履约' : statusText(row.fulfillment_type) }}</el-tag>
@@ -561,10 +597,11 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
             <el-tag size="mini" type="info" effect="plain" :title="row.line_status === 'fulfillment_blocked' ? `确认时状态：${statusText(row.line_status)}` : undefined">{{ processingStatusText(row) }}</el-tag>
           </template>
         </el-table-column>
+        </template>
       </el-table>
       <div class="order-lines-total">
-        <span>运费 ¥{{ money(order.freight_amount) }}</span>
-        <span>合计 <b>¥{{ money(order.total_amount) }}</b></span>
+        <span>运费 {{ money(order.freight_amount) }}</span>
+        <span>合计 <b>{{ money(order.total_amount) }}</b></span>
       </div>
     </section>
 
@@ -636,17 +673,52 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
         <el-tab-pane v-if="$can('sales_order.view') && (!order.is_legacy_history || $can('production.work_order.view'))" name="production">
           <span slot="label"><i class="el-icon-s-order" /> 生产与发货进度</span>
           <legacy-order-history v-if="order.is_legacy_history && activeTab === 'production' && order.id && $can('production.work_order.view')" ref="legacyHistory" :order-id="order.id" />
-          <order-progress v-if="!order.is_legacy_history && activeTab === 'production' && order.id" ref="orderProgress" :order-id="order.id" @show-work-orders="loadWorkOrders()">
+          <order-progress
+            v-if="!order.is_legacy_history && activeTab === 'production' && order.id"
+            ref="orderProgress"
+            :order-id="order.id"
+            @show-work-orders="loadWorkOrders()"
+            @open-drawing="openProgressDrawing"
+          >
             <template slot="work-orders">
-            <el-table v-loading="workOrderLoading" :data="workOrders" size="small" border :empty-text="workOrderEmptyText">
-              <el-table-column v-if="$can('production.work_order.view')" label="工单号" min-width="150"><template slot-scope="{ row }"><el-button type="text" class="font-mono" :disabled="!$can('production.work_order.view')" @click="openRelatedRoute(`/production/work-orders/${row.id}`)">{{ row.work_order_no }}</el-button></template></el-table-column>
-              <el-table-column label="行号" width="56" align="center"><template slot-scope="{ row }">{{ row.sales_order_line_no || '-' }}</template></el-table-column>
-              <el-table-column label="产品" min-width="160"><template slot-scope="{ row }">{{ row.product_name || row.item_name }} × {{ Number(row.planned_qty) }} {{ row.unit_name || '' }}</template></el-table-column>
-              <el-table-column label="状态" width="90"><template slot-scope="{ row }"><el-tag size="mini" :type="row.status === 'cancelled' ? 'info' : (row.status === 'paused' ? 'warning' : 'success')">{{ row.status_label }}</el-tag></template></el-table-column>
-              <el-table-column label="每道工序完成几台" min-width="220"><template slot-scope="{ row }"><span v-for="(p, i) in row.progress" :key="i" class="wo-step">{{ p.operation_name }} {{ Number(p.completed_qty) }}/{{ Number(p.planned_qty) }}</span><span v-if="!row.progress.length">-</span></template></el-table-column>
-              <el-table-column label="计划完工" width="100"><template slot-scope="{ row }">{{ row.planned_finish_date || '-' }}</template></el-table-column>
-              <el-table-column label="卡点" min-width="150"><template slot-scope="{ row }"><span :class="row.stuck_reason ? 'wo-stuck' : ''">{{ row.stuck_reason || '正常' }}</span></template></el-table-column>
-            </el-table>
+              <el-table v-loading="workOrderLoading" :data="workOrders" size="small" border :empty-text="workOrderEmptyText">
+                <el-table-column label="工单 / 订单行" min-width="190">
+                  <template slot-scope="{ row }">
+                    <div class="wo-hierarchy" :style="{ paddingLeft: Math.min(row.hierarchy_depth || 0, 4) * 12 + 'px' }">
+                      <span class="wo-level" :class="{ 'is-child': row.is_sub_work_order }">
+                        <i v-if="row.is_sub_work_order" class="el-icon-bottom-right" aria-hidden="true" />
+                        {{ row.is_sub_work_order ? '子工单' : '主工单' }}
+                        <template v-if="row.hierarchy_depth > 1"> · {{ row.hierarchy_depth }} 级</template>
+                      </span>
+                      <span v-if="row.sales_order_line_no">第 {{ row.sales_order_line_no }} 行</span>
+                      <template v-if="$can('production.work_order.view') && row.work_order_no">
+                        <el-button type="text" class="font-mono wo-link" @click="openRelatedRoute(`/production/work-orders/${row.id}`)">
+                          {{ row.work_order_no }}
+                        </el-button>
+                        <small v-if="row.parent_work_order_no">上级 {{ row.parent_work_order_no }}</small>
+                      </template>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="产品 / 计划数量" min-width="140">
+                  <template slot-scope="{ row }">
+                    {{ row.product_name || row.item_name }} × {{ Number(row.planned_qty) }} {{ row.unit_name || '' }}
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态 / 计划完工" min-width="114">
+                  <template slot-scope="{ row }">
+                    <el-tag size="mini" :type="row.status === 'cancelled' ? 'info' : (row.status === 'paused' ? 'warning' : 'success')">{{ row.status_label }}</el-tag>
+                    <div>{{ row.planned_finish_date || '-' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="工序进度 / 卡点" min-width="160">
+                  <template slot-scope="{ row }">
+                    <span v-for="(p, i) in row.progress" :key="i" class="wo-step">{{ p.operation_name }} {{ Number(p.completed_qty) }}/{{ Number(p.planned_qty) }}</span>
+                    <span v-if="!row.progress.length">-</span>
+                    <div v-if="row.stuck_reason" class="wo-stuck">{{ row.stuck_reason }}</div>
+                  </template>
+                </el-table-column>
+              </el-table>
             </template>
           </order-progress>
           <sales-order-change-labor v-if="!order.is_legacy_history && activeTab === 'production' && order.id && $can('production.work_order.view')" ref="changeLabor" :order-id="order.id" />
@@ -663,37 +735,72 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
               <div class="as-empty">订单尚未发货，暂无可售后商品。未发货的修改走订单变更。</div>
             </template>
             <template v-else>
-              <div class="section-title-row" style="margin-bottom:10px">
+              <div class="section-title-row aftersales-heading" style="margin-bottom:10px">
                 <div><h4>本订单售后</h4></div>
                 <el-button v-if="canCreateAftersales" size="small" type="success" plain icon="el-icon-plus" @click="$refs.caseForm.open()">新建售后单</el-button>
               </div>
               <div v-if="!aftersales.loading && !aftersales.rows.length" class="as-empty">暂无售后记录</div>
-              <el-table v-else v-loading="aftersales.loading" :data="aftersales.rows" border size="mini">
-                <el-table-column prop="case_no" label="售后单号" width="150"><template slot-scope="{ row }"><span class="font-mono">{{ row.case_no }}</span></template></el-table-column>
-                <el-table-column label="问题" min-width="140"><template slot-scope="{ row }">{{ asIssueLabel(row.issue_type) }}</template></el-table-column>
-                <el-table-column label="问题描述" min-width="200"><template slot-scope="{ row }"><div style="white-space:pre-wrap;word-break:break-word">{{ row.description || '—' }}</div></template></el-table-column>
-                <el-table-column prop="items_summary" label="涉及商品" min-width="160" show-overflow-tooltip />
-                <el-table-column label="处理" width="100"><template slot-scope="{ row }">
-                  <el-tag v-for="t in row.action_types" :key="t" size="mini" style="margin-right:4px;color:#7c3aed;border-color:#ddd6fe;background:#f5f3ff">{{ asActionLabel(t) }}</el-tag>
-                  <span v-if="!(row.action_types || []).length" class="muted">未定</span>
-                </template></el-table-column>
-                <el-table-column label="状态" width="86"><template slot-scope="{ row }"><el-tag size="mini" :type="asStatusTag(row.status)">{{ asStatusLabel(row.status) }}</el-tag></template></el-table-column>
-                <el-table-column prop="owner_name" label="负责人" width="80" />
-                <el-table-column label="创建时间" width="140"><template slot-scope="{ row }">{{ date(row.created_at) }}</template></el-table-column>
-                <el-table-column label="操作" width="70"><template slot-scope="{ row }"><el-button type="text" size="mini" @click="viewAftersales(row.id)">查看</el-button></template></el-table-column>
+              <el-table v-else :key="compactAftersales ? 'as-compact' : 'as-wide'" v-loading="aftersales.loading" :data="aftersales.rows" border size="mini" class="order-aftersales-table">
+                <el-table-column label="售后单号" :min-width="compactAftersales ? 124 : 150">
+                  <template slot-scope="{ row }">
+                    <span class="font-mono">{{ row.case_no }}</span>
+                    <div v-if="compactAftersales" class="text-muted">{{ date(row.created_at) }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="问题" :min-width="compactAftersales ? 134 : 140">
+                  <template slot-scope="{ row }">
+                    {{ aftersalesLabel(row, 'issue_type') }}
+                    <div v-if="compactAftersales" class="text-muted as-description">{{ row.description || '—' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column v-if="!compactAftersales" label="问题描述" min-width="200"><template slot-scope="{ row }"><div class="as-description">{{ row.description || '—' }}</div></template></el-table-column>
+                <el-table-column prop="items_summary" label="涉及商品" :min-width="compactAftersales ? 100 : 160" />
+                <el-table-column label="处理" :width="compactAftersales ? 80 : 100">
+                  <template slot-scope="{ row }">
+                    <el-tag v-for="t in row.action_types" :key="t" size="mini" class="as-action-tag">{{ aftersalesActionLabel(t) }}</el-tag>
+                    <span v-if="!(row.action_types || []).length" class="muted">未定</span>
+                  </template>
+                </el-table-column>
+                <el-table-column :label="compactAftersales ? '状态 / 负责人' : '状态'" :width="compactAftersales ? 108 : 86">
+                  <template slot-scope="{ row }">
+                    <el-tag size="mini" :type="asStatusTag(row.status)">{{ asStatusLabel(row.status) }}</el-tag>
+                    <div v-if="compactAftersales">{{ row.owner_name || '—' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column v-if="!compactAftersales" prop="owner_name" label="负责人" width="80" />
+                <el-table-column v-if="!compactAftersales" label="创建时间" width="140"><template slot-scope="{ row }">{{ date(row.created_at) }}</template></el-table-column>
+                <el-table-column label="操作" width="60"><template slot-scope="{ row }"><el-button type="text" size="mini" @click="viewAftersales(row.id)">查看</el-button></template></el-table-column>
               </el-table>
 
               <div class="section-title-row" style="margin:18px 0 8px"><div><h4>可售后商品</h4><p>只列已发货的数量；已在进行中售后里的设备会标出来。</p></div></div>
-              <el-table v-loading="eligible.loading" :data="eligible.rows" border size="mini" empty-text="暂无可售后商品">
-                <el-table-column prop="line_no" label="行号" width="56" />
-                <el-table-column label="商品 / SKU" min-width="170"><template slot-scope="{ row }">{{ row.product_name || row.item_name }}<span v-if="row.sku_name" class="muted"> / {{ row.sku_name }}</span></template></el-table-column>
-                <el-table-column prop="shipped_qty" label="已发货" width="76" align="right" />
-                <el-table-column prop="reshipped_qty" label="已补发" width="76" align="right" />
-                <el-table-column prop="returned_qty" label="退货占用" width="86" align="right" />
-                <el-table-column prop="in_aftersales_qty" label="售后中" width="76" align="right" />
-                <el-table-column prop="completed_aftersales_qty" label="已完成售后" width="94" align="right" />
-                <el-table-column prop="available_qty" label="可售后" width="76" align="right" />
-                <el-table-column label="序列号" min-width="190"><template slot-scope="{ row }">
+              <el-table :key="compactAftersales ? 'eligible-compact' : 'eligible-wide'" v-loading="eligible.loading" :data="eligible.rows" border size="mini" empty-text="暂无可售后商品" class="order-aftersales-table">
+                <el-table-column prop="line_no" label="行号" width="48" />
+                <el-table-column label="商品 / SKU" :min-width="compactAftersales ? 130 : 170"><template slot-scope="{ row }">{{ row.product_name || row.item_name }}<span v-if="row.sku_name" class="muted"> / {{ row.sku_name }}</span></template></el-table-column>
+                <template v-if="compactAftersales">
+                  <el-table-column label="发货情况" min-width="110" align="right">
+                    <template slot-scope="{ row }">
+                      <div>已发货 {{ row.shipped_qty }}</div>
+                      <div>已补发 {{ row.reshipped_qty }}</div>
+                      <div>退货占用 {{ row.returned_qty }}</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="售后情况" min-width="120" align="right">
+                    <template slot-scope="{ row }">
+                      <div>售后中 {{ row.in_aftersales_qty }}</div>
+                      <div>已完成售后 {{ row.completed_aftersales_qty }}</div>
+                      <b>可售后 {{ row.available_qty }}</b>
+                    </template>
+                  </el-table-column>
+                </template>
+                <template v-else>
+                  <el-table-column prop="shipped_qty" label="已发货" width="76" align="right" />
+                  <el-table-column prop="reshipped_qty" label="已补发" width="76" align="right" />
+                  <el-table-column prop="returned_qty" label="退货占用" width="86" align="right" />
+                  <el-table-column prop="in_aftersales_qty" label="售后中" width="76" align="right" />
+                  <el-table-column prop="completed_aftersales_qty" label="已完成售后" width="94" align="right" />
+                  <el-table-column prop="available_qty" label="可售后" width="76" align="right" />
+                </template>
+                <el-table-column label="序列号" :min-width="compactAftersales ? 150 : 190"><template slot-scope="{ row }">
                   <template v-if="row.serial_tracked"><div v-for="s in row.serials" :key="s.inventory_serial_id" class="font-mono" style="line-height:20px">{{ s.serial_no }} <el-tag v-if="s.in_case" size="mini" type="warning">售后中</el-tag><el-tag v-else-if="s.completed_case" size="mini" type="info">已完成售后</el-tag></div></template>
                   <span v-else class="muted">不管理序列号</span>
                 </template></el-table-column>
@@ -793,6 +900,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
     <!-- 附件预览弹窗组件 (保持测试契约) -->
     <sales-order-attachment-preview-dialog :visible.sync="previewVisible" :file="previewFile" />
     <file-preview-dialog ref="filePreview" />
+    <technical-drawing-file-dialog ref="technicalDrawing" :show-source="false" />
 
     <el-dialog title="工序备注" :visible.sync="operationNotes.visible" width="min(820px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false" :show-close="!operationNotes.saving" :close-on-press-escape="!operationNotes.saving" @closed="closeOperationNotes">
       <div v-loading="operationNotes.loading" class="order-operation-notes">
@@ -884,7 +992,7 @@ Progress design: 用户确认的订单产品树、单台整链路与工单聚合
 </template>
 
 <script>
-import { formatMoney as displayMoney } from '../../../utils/money.js'
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
 import { erpDateTime } from '../../../utils/dateTime'
 import { confirmSalesOrder, previewShortCloseSalesOrder, shortCloseSalesOrder, deleteSalesOrderAttachment, deleteSalesOrderDraft, downloadSalesOrderAttachment, getSalesOrder, listSalesOrderChanges, adjustSalesOrderPriority, getSalesOrderOperationNotes, updateSalesOrderLineOperationNotes } from '@/api/erp/sales'
 import { createPendingShipment } from '@/api/erp/shipment-packing'
@@ -893,6 +1001,7 @@ import CancellationDispositions from '@/components/production/CancellationDispos
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
 import SalesOrderAttachmentPreviewDialog from '@/components/sales/SalesOrderAttachmentPreviewDialog.vue'
 import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
+import TechnicalDrawingFileDialog from '@/components/technical-drawings/TechnicalDrawingFileDialog.vue'
 import SalesOrderConfirmedDrawings from '@/components/sales/SalesOrderConfirmedDrawings.vue'
 import { confirmedFileCount } from '@/components/sales/ConfirmedDrawingFilePicker.vue'
 import { selectedBomOptions } from '@/components/sales/orderLineOptions'
@@ -902,15 +1011,17 @@ import OrderProgress from './components/OrderProgress.vue'
 import LegacyOrderHistory from './components/LegacyOrderHistory.vue'
 import AftersalesCaseForm from '../aftersales/AftersalesCaseForm.vue'
 import { listOrderAftersales, getAftersalesEligible } from '@/api/erp/aftersales'
-import { promptAgreedDeposit } from '@/utils/salesAgreedDeposit'
+import aftersalesRulesMixin from '@/components/sales/aftersalesRulesMixin'
+import { promptAgreedDeposit, salesMoney } from '@/utils/salesAgreedDeposit'
 import { salesOrderOriginalNo } from '@/utils/salesOrderOriginalNo'
 import { checkPlatformPaymentBeforeConfirm } from '@/utils/salesOrderPlatformPayment'
 import { statusTag, statusText, shipmentStatusText, orderStatusText, orderStatusTag } from '@/utils/erpStatus'
 import { listSalesOrderWorkOrders } from '@/api/erp/production'
 
 export default {
+  mixins: [salesRulesMixin, aftersalesRulesMixin],
   props: { embeddedOrderId: { type: [Number, String], default: null }, initialTab: { type: String, default: '' } },
-  components: { SalesOrderCancellationDialog, CancellationDispositions, SalesOrderChangeLabor, SalesOrderAttachmentPreviewDialog, FilePreviewDialog, SalesOrderConfirmedDrawings, SalesOrderFinancePanel, SalesOrderInvoicePanel, OrderProgress, LegacyOrderHistory, AftersalesCaseForm },
+  components: { SalesOrderCancellationDialog, CancellationDispositions, SalesOrderChangeLabor, SalesOrderAttachmentPreviewDialog, FilePreviewDialog, TechnicalDrawingFileDialog, SalesOrderConfirmedDrawings, SalesOrderFinancePanel, SalesOrderInvoicePanel, OrderProgress, LegacyOrderHistory, AftersalesCaseForm },
   data() { return {
     pageRoute: this.embeddedOrderId ? { ...this.$route, params: { id: this.embeddedOrderId }, query: { tab: this.initialTab } } : this.$route,
     cancelDialogVisible: false,
@@ -939,8 +1050,9 @@ export default {
     shortClose: { visible: false, loading: false, saving: false, preview: null, reason: '' },
     depositSaving: false,
     priority: { visible: false, saving: false, value: 3, reason: '' },
-    priorityOptions: [{ value: 1, label: '特急' }, { value: 2, label: '加急' }, { value: 3, label: '普通' }, { value: 4, label: '可延后' }],
     expandedLineRowKeys: [],
+    compactOrderLines: true,
+    compactAftersales: true,
     aftersales: { rows: [], loading: false, loaded: false },
     eligible: { rows: [], loading: false },
     loadSequence: 0,
@@ -959,6 +1071,10 @@ export default {
     canViewInvoice() { return !this.order.is_legacy_history && this.$can('sales_order.view') },
     hasShippedQty() { return (this.order.lines || []).some(line => Number(line.shipped_qty || 0) > 0) },
     canCreateAftersales() { return this.$can('aftersales.create') && !!this.order.allowed_actions?.can_create_aftersales },
+    hasStageAction() {
+      const actions = this.order.allowed_actions
+      return actions && (actions.submit_confirmation || actions.confirm_production)
+    },
     canRequestInvoice() { return this.canViewInvoice && !!this.order.id && this.invoiceAvailableFor === this.order.id },
     openShipmentId() {
       const open = (this.order.shipments || []).filter(row => ['draft', 'pending_outbound', 'prepared', 'partially_shipped'].includes(row.shipment_status) || (row.shipment_status === 'shipped' && !row.cancel_reason))
@@ -995,10 +1111,15 @@ export default {
       const target = Number(f.net_receivable_amount != null ? f.net_receivable_amount : (f.contract_amount || 0))
       const received = Number(f.net_received_amount || 0)
       const percent = target > 0 ? Math.min(100, Math.max(0, (received / target) * 100)) : 0
-      let text = f.shipment_funds_satisfied ? '款项已结清' : `尾款未齐，暂不能发货（未收 ¥${this.money(f.outstanding_amount)}）`
+      // 平台核对可放行，ERP 核销进度仍展示实际净收款。授信放行不能消除欠款。
+      const settled = f.full_payment_settled ?? (f.payment_status === 'paid')
+      let text
       if (f.platform_payment) text = '平台已付，满足发货款项要求'
-      if (f.platform_payment_required) text = f.shipment_block_message
-      return { target, percent, text, done: received >= target }
+      else if (settled) text = '款项已结清'
+      else if (f.shipment_funds_satisfied) text = `授信允许账期发货，尚欠回款 ${this.money(f.outstanding_amount)}`
+      else if (f.platform_payment_required || f.credit_shipment_enabled) text = f.shipment_block_message || '尚未达到约定的发货门槛'
+      else text = `款项未齐，暂不能发货（未收 ${this.money(f.outstanding_amount)}）`
+      return { target, percent, text, done: received >= target && settled }
     },
     shipmentProgress() {
       const lines = (this.fulfillmentQuantities.lines || []).filter(line => line.requires_delivery !== false && Number(line.order_qty || 0) > 0 && (line.pending_fulfillment_qty > 0 || line.shipped_qty > 0))
@@ -1030,7 +1151,19 @@ export default {
       return '-'
     },
     orderSourceText() {
-      return statusText(this.order.order_source)
+      const source = String(this.order.order_source || '').trim()
+      if (!source) return '-'
+      const names = {
+        legacy: '历史同步',
+        legacy_sync: '历史迁移',
+        legacy_reference: '历史系统导入',
+        manual: '手工录入',
+        crm: '客户管理转单',
+        crm_clue: this.order.opportunity_id ? '商机转化' : '线索转单',
+        opportunity: '商机转化',
+        import: '表格导入'
+      }
+      return names[source.toLowerCase()] || (/[\u4e00-\u9fff]/.test(source) ? source : '其他来源')
     },
     totalLineCount() {
       return (this.order.lines || []).length
@@ -1074,7 +1207,12 @@ export default {
       if (this.order.order_status === 'draft') return { type: 'info', icon: 'el-icon-edit-outline', text: '草稿阶段：订单可随意修改。核对无误后点击“确认订单”，确认不会生成工单。' }
       if (this.order.order_status !== 'confirmed') return null
       if (actions.production_released) return { type: 'warning', icon: 'el-icon-lock', text: '可申请修改剩余未发部分，已发商品、配置、单价及退货事实保留。受影响主、子工单尚未开工免生产审核，已有工时须审核；金额及结算条件按财务规则审核。' }
-      if (['pending', 'blocked'].includes(this.order.production_confirm_status)) return { type: 'success', icon: 'el-icon-s-flag', text: '核实期：订单已确认生效，尚未生成工单，已流转至生产管理「订单生产确认」由生产主管或技术核对 BOM 并下达工单。' }
+      if (['pending', 'blocked'].includes(this.order.production_confirm_status)) {
+        const text = actions.confirm_production
+          ? '核实期：订单已确认生效，尚未生成工单。你可直接点击“生产确认”核对 BOM 并下达工单，也可等待生产主管或技术处理。'
+          : '核实期：订单已确认生效，尚未生成工单，已流转至生产管理「订单生产确认」由生产主管或技术核对 BOM 并下达工单。'
+        return { type: 'success', icon: 'el-icon-s-flag', text }
+      }
       if (this.order.production_confirm_status === 'confirmed') return { type: 'warning', icon: 'el-icon-lock', text: '生产确认完成：受影响主、子工单均未开工时免生产审核；已有实际工时的修改须审核，正式生效后由接单人处理原工单。金额及结算条件按财务规则审核。' }
       return null
     },
@@ -1096,6 +1234,19 @@ export default {
   async created() {
     await this.load()
   },
+  mounted() {
+    // 详情也会嵌入弹窗。根据明细区实宽切换列组，展开状态由行 ID 保留。
+    if (typeof ResizeObserver === 'undefined') return
+    this.lineSizeObserver = new ResizeObserver(([entry]) => {
+      cancelAnimationFrame(this._lineSizeFrame)
+      const width = entry.contentRect.width
+      if (width > 0) this._lineSizeFrame = requestAnimationFrame(() => {
+        this.compactOrderLines = width < 1820
+        this.compactAftersales = width < 1160
+      })
+    })
+    this.lineSizeObserver.observe(this.$refs.orderLinesCard)
+  },
   activated() {
     // 回切时更新单据，保留正在查看的页签及明细展开状态。
     if (this.order.id && !this.orderPending && !this.changeLoading) {
@@ -1105,6 +1256,8 @@ export default {
     }
   },
   beforeDestroy() {
+    this.lineSizeObserver?.disconnect()
+    cancelAnimationFrame(this._lineSizeFrame)
     this.loadSequence += 1
     this.operationNotesSequence += 1
     this.workOrderSequence += 1
@@ -1189,7 +1342,7 @@ export default {
       this.aftersales.loading = true
       this.eligible.loading = false
       try {
-        const { data } = await listOrderAftersales(id)
+        const [{ data }] = await Promise.all([listOrderAftersales(id), this.refreshAftersalesRules()])
         if (sequence !== this.aftersalesSequence || id !== this.order.id) return
         this.aftersales.rows = data.data || []; this.aftersales.loaded = true
         this.aftersales.loading = false
@@ -1209,8 +1362,6 @@ export default {
       }
     },
     onAftersalesSaved() { this.load(); if (this.activeTab === 'aftersales') this.loadAftersalesTab() },
-    asIssueLabel: v => ({ quality: '质量故障', transport_damage: '运输破损', wrong_shipment: '错发漏发', installation: '安装问题', consultation: '使用咨询', other: '其他' })[v] || v || '—',
-    asActionLabel: v => ({ refund: '退货退款', exchange: '换货', reship: '补发', compensation: '赔付记录', record: '仅记录' })[v] || v,
     asStatusLabel: v => ({ pending: '待受理', processing: '处理中', ready_to_close: '待关闭', closed: '已关闭', cancelled: '已取消' })[v] || v,
     asStatusTag: v => ({ pending: 'info', processing: 'warning', ready_to_close: '', closed: 'info', cancelled: 'info' })[v] || 'info',
     onInvoiceAvailability(orderId, available) {
@@ -1315,8 +1466,11 @@ export default {
         this.invoiceAvailableFor = null
         if (invoicePanel?.orderId === data.id) invoicePanel.load()
       }
+      const orderChanged = this.order.id !== data.id
       this.order = data
       if (data.is_legacy_history && (['finance', 'aftersales'].includes(this.activeTab) || (this.activeTab === 'production' && !this.$can('production.work_order.view')))) this.activeTab = 'info'
+      // 用户可在订单首屏返回前切到售后。此时页签监听还拿不到订单 ID，收到主单后补拉一次。
+      if (!preserveView && orderChanged && this.activeTab === 'aftersales') this.loadAftersalesTab()
       if (changeLabor && !changeLabor.loading) changeLabor.load()
       if (!preserveView) {
         if (this.contractFiles.length) this.attachmentsOpen = true
@@ -1359,7 +1513,7 @@ export default {
       try {
         const { data } = await listSalesOrderWorkOrders(id)
         if (sequence === this.workOrderSequence && id === this.order.id) this.workOrders = data.data || []
-      } catch (error) {
+      } catch {
         if (sequence === this.workOrderSequence && id === this.order.id) this.workOrders = []
       } finally {
         if (sequence === this.workOrderSequence) this.workOrderLoading = false
@@ -1371,7 +1525,7 @@ export default {
       // 一步确认：服务端先做确认前检查，通过后立即正式确认；未通过不改变订单状态。
       try {
         await this.$confirm('确认后将锁定本次销售单位、默认库存物料、物料基本单位和单位换算比例，订单进入核实期：此时不会生成工单，金额及结算条件修改需财务审核，其他修改按实际影响处理。系统会先自动检查，是否继续？', '确认订单', { type: 'warning' })
-      } catch (error) {
+      } catch {
         return
       }
       if (this.order.id !== orderId) return
@@ -1380,7 +1534,7 @@ export default {
       const blocked = (result.checks || []).find(item => item.status === 'blocked')
       const passed = Boolean(result.passed) && !blocked
       if (passed) {
-        this.$message.success(result.message || '订单已确认，已流转至生产端进行生产确认与排产。')
+        this.$message.success(result.message || '订单已确认，可直接进行生产确认，或等待生产端核对排产。')
         await this.load()
         return
       }
@@ -1396,7 +1550,7 @@ export default {
         await this.$alert(content, '订单暂不能确认', {
           confirmButtonText: canEdit ? '返回编辑' : '关闭'
         })
-      } catch (error) {
+      } catch {
         return
       }
       if (!canEdit || this.order.id !== orderId) return
@@ -1404,9 +1558,6 @@ export default {
         path: `/sales/orders/${orderId}/edit`,
         query: blocked && blocked.field ? { focus: blocked.field } : {}
       })
-    },
-    priorityTagType(p) {
-      return { 1: 'danger', 2: 'warning', 4: 'info' }[p] || ''
     },
     openPriority() {
       this.priority = { visible: true, saving: false, value: this.order.priority || 3, reason: '' }
@@ -1429,7 +1580,7 @@ export default {
       const orderId = this.order.id
       this.depositSaving = true
       try {
-        await promptAgreedDeposit(this, orderId, this.order.funding_status)
+        await promptAgreedDeposit(this, orderId, this.order.funding_status, this.order.currency)
         if (this.isPageRouteActive && String(this.pageRoute.params.id) === String(orderId)) await this.load()
       } catch (error) {
         if (!['cancel', 'close'].includes(error)) this.$message.error(error.userMessage || '约定定金保存失败')
@@ -1504,7 +1655,7 @@ export default {
       if (row && row.version_no) return Number(row.version_no)
       return Math.max(1, ...(this.order.versions || []).filter(item => String(item.remark || '').includes(row.change_no)).map(item => Number(item.version_no || 0)))
     },
-    changeAmountText(row) { const before = this.changeSnapshotTotal(row.before_snapshot); const after = this.changeSnapshotTotal(row.after_snapshot); const diff = after - before; return `${diff >= 0 ? '+' : '-'}¥${this.money(Math.abs(diff))}` },
+    changeAmountText(row) { const before = this.changeSnapshotTotal(row.before_snapshot); const after = this.changeSnapshotTotal(row.after_snapshot); const diff = after - before; return `${diff >= 0 ? '+' : '-'}${this.money(Math.abs(diff))}` },
     changeSnapshotTotal(snapshot) { return ((snapshot && snapshot.lines) || []).reduce((sum, line) => sum + Number(line.amount_incl_tax || line.amount || 0), 0) },
     openChange(row) { this.selectedChange = row; this.changeDetailVisible = true },
     changeDiffRows(row) { return row && Array.isArray(row.structured_diffs) ? row.structured_diffs : [] },
@@ -1532,7 +1683,7 @@ export default {
     },
     percent(v) { return `${(Number(v || 0) * 100).toFixed(2)}%` },
     money(v) {
-      return displayMoney(v || 0)
+      return salesMoney(v || 0, this.order.currency)
     },
     numberText(v) { return Number(v || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },
     date(v) {
@@ -1631,7 +1782,7 @@ export default {
       try {
         const parsed = JSON.parse(value)
         return Array.isArray(parsed) ? parsed : []
-      } catch (error) {
+      } catch {
         return String(value).split(',').map((name, index) => ({
           uid: `legacy-contract-${index}`,
           file_name: name.trim(),
@@ -1649,6 +1800,16 @@ export default {
       if (bytes < 1024) return `${bytes} B`
       if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
       return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    },
+    openProgressDrawing(file) {
+      // 受控技术图与订单附件各走原鉴权接口，不能把下载地址当成公开链接交给浏览器。
+      if (file.technical_drawing) return this.$refs.technicalDrawing.open(file)
+      if (file.attachment_id) {
+        if (this.previewable(file)) return this.previewAttachment(file)
+        if (file.can_download) return this.downloadAttachment(file)
+        return
+      }
+      if (file.url) this.$refs.filePreview.open({ file, src: file.url, downloadUrl: file.can_download ? file.url : null })
     },
     previewAttachment(file) {
       this.previewFile = file
@@ -1829,9 +1990,14 @@ export default {
 }
 .header-actions {
   display: flex;
+  box-sizing: border-box;
+  max-width: 100%;
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+.header-actions .el-button {
+  margin-left: 0;
 }
 
 .kpi-of {
@@ -2015,6 +2181,19 @@ export default {
   text-overflow: ellipsis;
 }
 
+.kpi-card--receipt .kpi-label,
+.kpi-card--receipt .kpi-value,
+.kpi-card--receipt .kpi-sub,
+.kpi-card--amount .kpi-value,
+.kpi-card--amount .kpi-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kpi-card--receipt .kpi-sub {
+  color: #64748b;
+  line-height: 1.5;
+}
+
 /* 通用详情卡片 */
 .detail-card {
   min-width: 0;
@@ -2153,7 +2332,7 @@ export default {
 }
 
 .item-code-text {
-  color: #0369a1;
+  color: #008b4b;
   font-size: 12px;
 }
 
@@ -2167,11 +2346,24 @@ export default {
 }
 
 .config-tags-cell {
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
 }
+.config-tags-cell .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.amount-cell.item-abnormal {
+  color: #dc2626;
+}
 .bom-option-tag {
+  display: inline-flex;
+  flex-wrap: wrap;
+  box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
   padding: 1px 6px;
@@ -2181,7 +2373,36 @@ export default {
   font-size: 12px;
   line-height: 18px;
   white-space: normal;
+}
+.bom-option-tag > span {
+  min-width: 0;
+  max-width: 100%;
+  word-break: normal;
   overflow-wrap: anywhere;
+}
+.order-aftersales-table ::v-deep .cell {
+  padding-inline: 6px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.aftersales-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.aftersales-heading h4 {
+  margin: 0;
+}
+.as-description {
+  white-space: pre-wrap;
+}
+.as-action-tag {
+  margin-block: 2px;
+  color: #00763f;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
 }
 
 .drawing-count-badge {
@@ -2238,7 +2459,7 @@ export default {
   overflow: visible;
 }
 
-/* 明细主表可横向滚动，展开的图纸资料始终按表格可见宽度排版。 */
+/* 展开的图纸资料跟随明细表可见宽度。 */
 .line-expand-box {
   box-sizing: border-box;
   position: sticky;
@@ -2911,6 +3132,22 @@ export default {
   background: #008b4b;
   border-color: #008b4b;
 }
+.sales-detail-page ::v-deep .el-button--success.is-plain {
+  background: #f0fdf4;
+  color: #00763f;
+  border-color: #bbf7d0;
+}
+.sales-detail-page ::v-deep .el-button--success.is-plain:enabled:hover {
+  border-color: #008b4b;
+}
+@media (max-width: 1100px) {
+  .tracking-tabs ::v-deep .el-tabs__item {
+    padding-inline: 9px;
+  }
+  .header-actions .el-button {
+    padding-inline: 9px;
+  }
+}
 
 /* ==========================================================================
    全分辨率响应式断点 (自适应 1366px 笔记本、1200px 平板、768px 及 375px 移动端)
@@ -2986,6 +3223,49 @@ export default {
     margin-bottom: 4px;
   }
 }
-.wo-step { display: inline-block; margin: 0 6px 2px 0; padding: 1px 6px; border-radius: 4px; background: #f3f5f9; font-size: 12px; }
-.wo-stuck { color: #d92d20; }
+.wo-hierarchy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: #64748b;
+  line-height: 1.5;
+}
+.wo-level {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: #eaf7ef;
+  color: #00763f;
+  font-weight: 600;
+}
+.wo-level.is-child {
+  background: #eef4f5;
+  color: #36656d;
+}
+.wo-hierarchy .wo-link,
+.wo-hierarchy small {
+  min-width: 0;
+  flex: 1 0 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.wo-hierarchy .wo-link {
+  color: #008b4b;
+  padding: 0;
+  text-align: left;
+  font-size: 13px;
+}
+.wo-step {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 6px 2px 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f3f5f9;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.wo-stuck {
+  color: #d92d20;
+}
 </style>

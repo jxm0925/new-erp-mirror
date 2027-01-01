@@ -5,10 +5,11 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Models\Erp\InventoryStocktake;
-use App\Services\Erp\{AuthContextService, WarehouseWorkspaceService};
+use App\Services\Erp\{AuthContextService, SystemSettingService, WarehouseWorkspaceService};
 use App\Services\Erp\Inventory\InventoryTransferService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 final class WarehouseWorkspaceController extends Controller
 {
@@ -83,14 +84,15 @@ final class WarehouseWorkspaceController extends Controller
             'production.material_delivery.manage', 'production.material_return.approve', 'inventory.inbound.confirm', 'production.receipt.execute', 'inventory.stocktake.create'];
         $allowed = array_merge($allowed, ['inventory.transfer.view', 'inventory.transfer.create', 'inventory.transfer.post', 'inventory.physical.manage', 'production.work_order.edit']);
         if (! array_intersect($allowed, $permissions)) throw new WorkOrderDomainException('permission_denied', '没有选择入出库位置的权限。', 403);
+        $purposes = Rule::in(array_column(app(SystemSettingService::class)->locationPurposes(), 'code'));
         $filters = $request->validate(['mode' => 'required|in:warehouse,location', 'warehouse_id' => 'required_if:mode,location|integer|min:1',
             'keyword' => 'nullable|string|max:100', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100',
             'id' => 'nullable|integer|min:1', 'ids' => 'nullable|array|max:100', 'ids.*' => 'integer|min:1|distinct',
             'stocktake_id' => 'nullable|integer|min:1',
             'kind' => 'nullable|in:inventory_transfer,material_physical_transfer,stocktake,cutting_run',
-            'location_purpose' => 'nullable|in:general,finished,shipping_staging,repair',
-            'location_purposes' => 'nullable|array|max:4',
-            'location_purposes.*' => 'required|in:general,finished,shipping_staging,repair|distinct']);
+            'location_purpose' => ['nullable', 'string', $purposes],
+            'location_purposes' => 'nullable|array',
+            'location_purposes.*' => ['required', 'string', 'distinct', $purposes]]);
         $mode = $filters['mode'];
         $query = DB::table($mode === 'warehouse' ? 'erp_warehouses' : 'erp_locations');
         if (isset($filters['stocktake_id'])) {

@@ -97,9 +97,8 @@ final class GlobalSearchService
                     'erp_boms.status', 'audit_status', 'submitted_at', 'effective_date', 'expire_date')
                 ->whereAny(['bom_no', 'bom_name', 'product.product_name'], 'like', $like),
             'finance_invoices' => FinanceInvoice::query()
-                ->select('id', 'invoice_no as code', 'party_name_snapshot as title', 'invoice_direction', 'document_no', 'status')
-                ->where('currency', 'CNY')
-                ->whereAny(['invoice_no', 'party_name_snapshot'], 'like', $like),
+                ->select('id', 'invoice_no as code', 'party_name_snapshot as title', 'invoice_direction', 'document_no', 'status', 'currency')
+                ->whereAny(['invoice_no', 'document_no', 'party_name_snapshot'], 'like', $like),
             'master_items_products.products' => Product::query()
                 ->select('id', 'product_code as code', 'product_name as title', 'model as subtitle', 'status')
                 ->whereAny(['product_code', 'product_name', 'model'], 'like', $like),
@@ -125,7 +124,7 @@ final class GlobalSearchService
         $code = trim((string) $row->code);
         $subtitle = (string) ($row->subtitle ?? '');
         if ($key === 'finance_invoices') {
-            $subtitle = $row->invoice_direction === 'sales' ? '销项发票' : '进项发票';
+            $subtitle = ($row->invoice_direction === 'sales' ? '销项发票' : '进项发票').' · '.$row->currency;
         } elseif ($key === 'master_items_products.items' && $row->model && $row->model !== $subtitle) {
             $subtitle = trim($subtitle.' '.$row->model);
         }

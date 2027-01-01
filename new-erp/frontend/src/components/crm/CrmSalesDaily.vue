@@ -30,9 +30,9 @@
           size="small"
           style="width: 92px"
           filterable
-          allow-create
           :disabled="!editable || !amountsAvailable"
         >
+          <el-option v-if="form.currency && !currencies.includes(form.currency)" :value="form.currency" disabled />
           <el-option v-for="c in currencies" :key="c" :value="c" :label="c" />
         </el-select>
         <span v-if="autoSavedAt" class="daily-muted">已本地暂存 {{ autoSavedAt }}</span>
@@ -165,7 +165,7 @@
                 <el-button v-if="editable" size="mini" type="text" @click="applySinglePoolAdvice(r)">采纳此客户</el-button>
               </header>
               <div><b>最大卡点：</b>{{ r.max_blocker }}</div>
-              <div><b>明天必须动作：</b>{{ r.tmr_must_action }}　｜　<b>推进到：</b>{{ r.tmr_advance_to || '-' }}</div>
+              <div><b>明天必须动作：</b>{{ r.tmr_must_action }} ｜ <b>推进到：</b>{{ r.tmr_advance_to || '-' }}</div>
               <details v-if="r.sources && r.sources.length">
                 <summary class="daily-muted" style="cursor: pointer">查看引用跟进依据（{{ r.sources.length }} 条）</summary>
                 <p v-for="s in r.sources" :key="s.id" class="daily-muted">#{{ s.id }} · {{ s.at }} · {{ s.content }} {{ s.result }}</p>
@@ -493,7 +493,7 @@ import {
 const emptyForm = () => ({
   template_version: 2,
   title: '',
-  currency: 'CNY',
+  currency: '',
   close_target: null,
   ship_target: null,
   base: { today_close_target: null, today_ship_target: null, month_close_target: null, month_ship_target: null },
@@ -534,7 +534,6 @@ export default {
     reviewFields,
     states: helpStatus,
     labels: { primary: '主攻', backup: '补位', review: '仅复盘' },
-    currencies: ['CNY', 'USD', 'EUR', 'GBP', 'HKD', 'JPY'],
     aiExpanded: true,
     aiTab: 'pool',
     autoSaveTimer: null,
@@ -542,6 +541,7 @@ export default {
     pendingLocalDraft: null
   }),
   computed: {
+    currencies() { return this.record.dictionaries?.currencies || [] },
     otherPlanRows() { return this.form.plan.filter(row => row.source !== 'followup') },
     customerPlanRows() {
       const tomorrow = new Date(this.date + 'T12:00:00'); tomorrow.setDate(tomorrow.getDate() + 1)
@@ -720,6 +720,7 @@ export default {
       this.form = {
         ...emptyForm(),
         ...b,
+        currency: b.currency || data.dictionaries.base_currency,
         base: { ...emptyForm().base, ...(b.base || {}) },
         review_detail: { ...emptyForm().review_detail, ...(b.review_detail || {}) },
         pool_others: poolOthers,
@@ -751,7 +752,7 @@ export default {
         } else {
           this.pendingLocalDraft = null
         }
-      } catch (_) {
+      } catch {
         this.pendingLocalDraft = null
       }
     },
@@ -761,6 +762,7 @@ export default {
       this.form = {
         ...emptyForm(),
         ...restored,
+        currency: restored.currency || this.record.body.currency || this.record.dictionaries.base_currency,
         template_version: 2,
         base: { ...emptyForm().base, ...(restored.base || {}) },
         review_detail: { ...emptyForm().review_detail, ...(restored.review_detail || {}) }
@@ -776,7 +778,7 @@ export default {
       this.form.pool_others.forEach(row => { row.expected_amount = null })
     },
     dismissLocalDraft() {
-      try { localStorage.removeItem(this.draftStorageKey()) } catch (_) {}
+      try { localStorage.removeItem(this.draftStorageKey()) } catch { /* 禁用本地存储时仍可关闭恢复提示。 */ }
       this.pendingLocalDraft = null
     },
     autoSaveDraft() {
@@ -786,7 +788,9 @@ export default {
         const t = now.toTimeString().slice(0, 8)
         localStorage.setItem(this.draftStorageKey(), JSON.stringify({ savedAt: t, form: this.form }))
         this.autoSavedAt = t
-      } catch (_) {}
+      } catch {
+        this.autoSavedAt = ''
+      }
     },
     async editHelp(entry) {
       const row = entry ? entry.row : this.form.pool_others.find(r => r.key === this.helpTarget)
@@ -800,7 +804,7 @@ export default {
         else if (this.form.department_help.some((n, i) => n === text && i !== entry?.index)) this.$message.info('该协调事项已在列表中')
         else if (entry) this.form.department_help.splice(entry.index, 1, text)
         else this.form.department_help.push(text)
-      } catch (_) {}
+      } catch { /* 取消填写时保留原协调事项。 */ }
     },
     removeHelp(entry) {
       if (entry.row) this.$set(entry.row, 'help_request', '')
@@ -835,7 +839,7 @@ export default {
       if (this.dirty) {
         try {
           await this.$confirm('重新加载将放弃未保存的修改。', '重新加载')
-        } catch (_) {
+        } catch {
           return
         }
       }
@@ -899,7 +903,7 @@ export default {
             inputErrorMessage: '请填写具体事项'
           })
         ).value
-      } catch (_) {
+      } catch {
         return
       }
       return this.run(async () => {
@@ -919,7 +923,7 @@ export default {
           `确认 ${this.date} 的作战表后将锁定填报，并生成 ${n} 项 ${planned.toLocaleDateString('zh-CN')} 的工作台跟进待办及协调事项。`,
           '确认销售作战表'
         )
-      } catch (_) {
+      } catch {
         return
       }
       return this.persist(true)

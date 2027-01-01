@@ -188,19 +188,29 @@
           >
             <el-option v-for="u in owners" :key="u.id" :label="u.name" :value="u.id" />
           </el-select>
-          <el-select
-            v-model="filters.source_type"
-            size="small"
-            clearable
-            placeholder="需求来源：全部"
-            class="filter-select-sm"
-            @change="search"
-          >
-            <el-option label="全部来源" value="" />
-            <el-option label="销售订单" value="sales_order" />
-            <el-option label="常规备货" value="stock" />
-            <el-option label="半成品补做" value="work_order" />
-          </el-select>
+          <div class="source-filters">
+            <el-select
+              v-model="filters.source_type"
+              size="small"
+              clearable
+              placeholder="需求来源：全部"
+              class="filter-select"
+              @change="sourceChanged"
+            >
+              <el-option v-for="source in sources" :key="source.value" :label="source.label" :value="source.value" />
+            </el-select>
+            <el-select
+              v-model="filters.stock_reason"
+              size="small"
+              clearable
+              :disabled="!!filters.source_type && filters.source_type !== 'stock'"
+              placeholder="备货原因：全部"
+              class="filter-reason"
+              @change="reasonChanged"
+            >
+              <el-option v-for="reason in stockReasons" :key="reason.value" :label="reason.label" :value="reason.value" />
+            </el-select>
+          </div>
           <div class="filter-toggles">
             <el-checkbox
               v-model="filters.flat"
@@ -246,7 +256,7 @@
                 <span class="code-mono wo-no-link" @click.stop="open(row)">
                   <i class="el-icon-document" /> {{ row.work_order_no }}
                 </span>
-                <span v-if="row.priority === 1" class="urgent-badge">特急</span><span v-else-if="row.is_urgent" class="urgent-badge">加急</span><span v-else-if="row.priority === 4" class="urgent-badge later-badge">可延后</span>
+                <el-tag v-if="showProductionPriority(row)" size="mini" :type="priorityTagType(row.priority || 2)" :title="priorityRule(row.priority || 2).description">{{ priorityText(row) }}</el-tag>
               </div>
               <div class="product-title-row">
                 <span class="product-name font-medium">{{ productName(row) }}</span>
@@ -279,8 +289,9 @@
               </template>
               <template v-else>
                 <div class="source-stock-box">
-                  <el-tag size="mini" type="info" effect="plain">{{ row.source_type === 'work_order' ? '半成品补做' : '库存备货' }}</el-tag>
-                  <span class="stock-reason-text">{{ row.source_type === 'work_order' ? (row.sales_order_no || '总装缺料') : (row.stock_reason_label || '常规备货') }}</span>
+                  <el-tag size="mini" type="info" effect="plain">{{ row.source_type === 'work_order' ? '半成品补做' : '备货生产' }}</el-tag>
+                  <span v-if="row.source_type === 'work_order'">{{ row.sales_order_no || '总装缺料' }}</span>
+                  <work-order-stock-reason v-else :order="row" />
                 </div>
               </template>
             </template>
@@ -361,7 +372,7 @@
             <span class="code-mono mobile-wo-no">{{ row.work_order_no }}</span>
             <div class="mobile-status-wrap">
               <el-tag size="mini" :type="unitStatusType(row.status)" effect="plain">{{ row.status_label }}</el-tag>
-              <span v-if="row.priority === 1" class="urgent-badge">特急</span><span v-else-if="row.is_urgent" class="urgent-badge">加急</span><span v-else-if="row.priority === 4" class="urgent-badge later-badge">可延后</span>
+              <el-tag v-if="showProductionPriority(row)" size="mini" :type="priorityTagType(row.priority || 2)" :title="priorityRule(row.priority || 2).description">{{ priorityText(row) }}</el-tag>
             </div>
           </div>
           <div class="mobile-product-title font-medium">
@@ -380,7 +391,8 @@
           </div>
           <div v-if="row.parent_work_order" class="semi-line semi-parent">给总装工单 {{ row.parent_work_order.work_order_no }}</div>
           <div class="mobile-source-sub">
-            {{ row.source_type === 'stock' ? '备货 · ' + (row.stock_reason_label || '常规备货') : (row.source_type === 'work_order' ? '半成品补做 · ' : '') + (row.sales_order_no || '总装缺料') + ' · ' + (row.customer_name || '—') }}
+            <template v-if="row.source_type === 'stock'">备货生产 · <work-order-stock-reason :order="row" /></template>
+            <template v-else>{{ (row.source_type === 'work_order' ? '半成品补做 · ' : '') + (row.sales_order_no || '总装缺料') + ' · ' + (row.customer_name || '—') }}</template>
           </div>
           <div v-if="row.progress && row.progress.length" class="ops-progress-flow mobile-ops">
             <div
@@ -400,19 +412,22 @@
             <span :class="['stuck-status-box', stuckClass(row)]">
               {{ stuckText(row) }}
             </span>
+            <el-button type="text" size="small" class="action-link-theme" @click.stop="open(row)">查看详情</el-button>
           </div>
         </div>
       </div>
 
       <!-- 分页栏 (默认每页 10 条，对齐主数据中心规范) -->
       <div class="pagination-container">
-        <span class="total-text">共 {{ total }} 条记录</span>
         <el-pagination
           background
           small
-          layout="total, prev, pager, next, jumper"
+          layout="total, sizes, prev, pager, next, jumper"
+          :pager-count="5"
           :current-page="page"
-          :page-size="10"
+          :page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          @size-change="size => { pageSize = size; search() }"
           :total="total"
           @current-change="onPageChange"
         />
@@ -422,27 +437,37 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { listWorkOrders } from '../../../api/erp/production'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
-import { STATUS_CHIP, STATUS_TABS, qty, shortDate, errorText, searchProductionUsers } from './mfg-helpers'
+import WorkOrderStockReason from './WorkOrderStockReason.vue'
+import { STATUS_CHIP, STATUS_TABS, STOCK_REASONS, qty, shortDate, errorText, searchProductionUsers } from './mfg-helpers'
 
-const emptyFilters = () => ({ keyword: '', status: '', owner_legacy_id: '', source_type: '', stuck_only: false, flat: false })
+const emptyFilters = () => ({ keyword: '', status: '', owner_legacy_id: '', source_type: '', stock_reason: '', stuck_only: false, flat: false })
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
+  mixins: [salesRulesMixin, createTabRefreshMixin(function () {
     if (!this.loading) this.load()
   })],
   name: 'WorkOrderList',
-  components: { CancellationDispositions },
+  components: { CancellationDispositions, WorkOrderStockReason },
   data: () => ({
     loading: false,
     rows: [],
     total: 0,
     page: 1,
+    pageSize: 10,
     summary: {},
     filters: emptyFilters(),
+    sources: [
+      { value: '', label: '全部来源' },
+      { value: 'sales_order', label: '销售订单' },
+      { value: 'stock', label: '备货生产' },
+      { value: 'work_order', label: '半成品补做' }
+    ],
+    stockReasons: STOCK_REASONS,
     dueRange: [],
     owners: [],
     tabs: STATUS_TABS
@@ -456,9 +481,10 @@ export default {
     qty,
     shortDate,
     async load() {
+      const request = this._listRequest = {}
       this.loading = true
       try {
-        const params = { ...this.filters, page: this.page, per_page: 10 }
+        const params = { ...this.filters, page: this.page, per_page: this.pageSize }
         params.stuck_only = this.filters.stuck_only ? 1 : undefined
         params.flat = this.filters.flat ? 1 : undefined
         if (this.dueRange && this.dueRange.length) {
@@ -469,13 +495,16 @@ export default {
           if (params[k] === '' || params[k] === null) delete params[k]
         })
         const { data } = await listWorkOrders(params)
+        if (request !== this._listRequest) return
         this.rows = data.data || []
         this.total = data.total || 0
         this.summary = data.summary || {}
+        this.stockReasons = data.stock_reason_options || STOCK_REASONS
       } catch (e) {
+        if (request !== this._listRequest) return
         this.$message.error(errorText(e, '工单列表加载失败'))
       } finally {
-        this.loading = false
+        if (request === this._listRequest) this.loading = false
       }
     },
     semiText(row) {
@@ -491,6 +520,14 @@ export default {
     search() {
       this.page = 1
       this.load()
+    },
+    sourceChanged(source) {
+      if (source !== 'stock') this.filters.stock_reason = ''
+      this.search()
+    },
+    reasonChanged(reason) {
+      if (reason) this.filters.source_type = 'stock'
+      this.search()
     },
     resetFilters() {
       this.filters = emptyFilters()
@@ -816,15 +853,17 @@ export default {
 /* 状态标签选项栏 */
 .status-tab-bar {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   padding: 10px 18px 0;
   background: #ffffff;
   border-bottom: 1px solid #f1f5f9;
-  overflow-x: auto;
 }
 
 .status-tab-item {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -875,14 +914,16 @@ export default {
   display: contents;
 }
 .filter-toolbar > *,
-.filter-fields > * {
+.filter-fields > *,
+.source-filters > * {
+  box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
 }
 
 .filter-input-search {
   width: 320px;
-  flex: 1 1 300px;
+  flex: 1 1 260px;
 }
 
 .filter-date-picker {
@@ -905,8 +946,14 @@ export default {
   width: 130px;
 }
 
-.filter-select-sm {
-  width: 130px;
+.source-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.filter-reason {
+  width: 184px;
 }
 
 .filter-toggles {
@@ -985,24 +1032,6 @@ export default {
   text-decoration: underline;
 }
 
-.urgent-badge {
-  display: inline-block;
-  padding: 1px 6px;
-  background: #fee2e2;
-  color: #dc2626;
-  border: 1px solid #fca5a5;
-  border-radius: 3px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.2;
-}
-
-.urgent-badge.later-badge {
-  background: #f3f4f6;
-  color: #6b7280;
-  border-color: #d1d5db;
-}
-
 .product-title-row {
   display: flex;
   align-items: center;
@@ -1067,11 +1096,10 @@ export default {
 
 .source-stock-box {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 6px;
-}
-
-.stock-reason-text {
   font-size: 12px;
   color: #64748b;
 }
@@ -1187,7 +1215,7 @@ export default {
 /* 分页容器 (对齐主数据中心) */
 .pagination-container {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   padding: 12px 18px;
   background: #ffffff;
@@ -1196,10 +1224,6 @@ export default {
   gap: 10px;
 }
 
-.total-text {
-  font-size: 13px;
-  color: #64748b;
-}
 
 /* 移动端视图 */
 .mobile-only {
@@ -1229,6 +1253,7 @@ export default {
 
 .mobile-card-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -1242,6 +1267,7 @@ export default {
 
 .mobile-status-wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -1314,6 +1340,25 @@ export default {
   }
 }
 
+@media (max-width: 1279px) {
+  .desktop-only {
+    display: none;
+  }
+  .mobile-only {
+    display: block;
+  }
+}
+
+@media (max-width: 1180px) {
+  .status-tab-bar {
+    padding: 8px 12px 0;
+    gap: 4px 8px;
+  }
+  .status-tab-item {
+    padding: 8px 10px;
+  }
+}
+
 @media (max-width: 900px) {
   .metric-overview-grid {
     grid-template-columns: repeat(2, 1fr);
@@ -1333,16 +1378,11 @@ export default {
     width: 100%;
     justify-content: flex-start;
   }
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: block;
-  }
   .filter-input-search,
   .filter-date-picker,
   .filter-select,
-  .filter-select-sm {
+  .source-filters,
+  .filter-reason {
     width: 100%;
   }
 }

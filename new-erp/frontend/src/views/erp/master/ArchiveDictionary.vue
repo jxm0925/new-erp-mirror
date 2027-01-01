@@ -173,7 +173,10 @@
               <template slot-scope="{ row }">
                 <div>{{ poolGroups[row.group_code] || row.group_code }}</div>
                 <div class="usage-tags-row">
-                  <el-tag v-for="scope in row.applicable_scopes || []" :key="scope" size="mini" type="success" class="usage-tag">{{ scopeLabels[scope] || scope }}</el-tag>
+                  <el-tag v-for="scope in row.applicable_scopes || []" :key="scope" size="mini"
+                    :type="(row.default_scopes || []).includes(scope) ? 'success' : 'info'" class="usage-tag">
+                    {{ scopeLabels[scope] || scope }}{{ (row.default_scopes || []).includes(scope) ? '默认' : '' }}
+                  </el-tag>
                 </div>
               </template>
             </el-table-column>
@@ -343,9 +346,26 @@
           <template v-if="kind === 'customer-pools'">
             <div class="form-grid-2col">
               <el-form-item label="所属阶段分组" required><el-select v-model="form.group_code" class="full"><el-option v-for="(name,code) in poolGroups" :key="code" :value="code" :label="name" /></el-select></el-form-item>
-              <el-form-item label="适用范围" required><el-checkbox-group v-model="form.applicable_scopes"><el-checkbox v-for="(name,scope) in scopeLabels" :key="scope" :label="scope">{{ name }}</el-checkbox></el-checkbox-group></el-form-item>
+              <el-form-item label="历史别名"><el-select v-model="form.legacy_aliases" class="full" multiple filterable allow-create default-first-option><el-option v-for="name in form.legacy_aliases || []" :key="name" :value="name" :label="name" /></el-select></el-form-item>
             </div>
-            <el-form-item label="历史别名"><el-select v-model="form.legacy_aliases" class="full" multiple filterable allow-create default-first-option><el-option v-for="name in form.legacy_aliases || []" :key="name" :value="name" :label="name" /></el-select></el-form-item>
+            <div class="form-grid-2col">
+              <el-form-item label="适用范围" required>
+                <el-checkbox-group v-model="form.applicable_scopes" @change="syncDefaultScopes">
+                  <el-checkbox v-for="(name,scope) in scopeLabels" :key="scope" :label="scope">{{ name }}</el-checkbox>
+                </el-checkbox-group>
+              </el-form-item>
+              <el-form-item>
+                <span slot="label">设为默认池
+                  <el-tooltip content="仅可选择已勾选的适用范围。保存后将替换同一归属范围内的原默认池，停用后取消默认。" placement="top">
+                    <i class="el-icon-question" />
+                  </el-tooltip>
+                </span>
+                <el-checkbox-group v-model="form.default_scopes" :disabled="form.status !== 'enabled'">
+                  <el-checkbox v-for="(name,scope) in scopeLabels" :key="scope" :label="scope"
+                    :disabled="!(form.applicable_scopes || []).includes(scope)">{{ name }}</el-checkbox>
+                </el-checkbox-group>
+              </el-form-item>
+            </div>
           </template>
           <el-form-item v-if="departmentScoped && dialogVisible" label="归属范围" required>
             <archive-department-picker ref="departmentPicker" v-model="form.department_legacy_ids"
@@ -356,7 +376,7 @@
           </el-form-item>
           <div class="form-grid-2col carrier-last-fields">
             <el-form-item label="显示排序"><el-input-number v-model="form[sortField]" :min="0" :max="9999" :precision="0" controls-position="right" class="full" /></el-form-item>
-            <el-form-item label="启用状态"><el-radio-group v-model="form.status" class="status-radio-group"><el-radio label="enabled"><span class="radio-label-text text-success">正常启用</span></el-radio><el-radio label="disabled"><span class="radio-label-text text-muted">停用</span></el-radio></el-radio-group></el-form-item>
+            <el-form-item label="启用状态"><el-radio-group v-model="form.status" class="status-radio-group" @change="syncDefaultScopes"><el-radio label="enabled"><span class="radio-label-text text-success">正常启用</span></el-radio><el-radio label="disabled"><span class="radio-label-text text-muted">停用</span></el-radio></el-radio-group></el-form-item>
           </div>
           <el-form-item v-if="kind === 'business-lines' || isChannel" label="备注说明"><el-input v-model.trim="form.remark" type="textarea" :rows="3" maxlength="500" show-word-limit /></el-form-item>
         </template>
@@ -659,7 +679,7 @@ export default {
         [this.codeField]: '',
         [this.nameField]: '',
         [this.sortField]: 0,
-        status: 'enabled', group_code: 'lead', applicable_scopes: ['lead'], legacy_aliases: [],
+        status: 'enabled', group_code: 'lead', applicable_scopes: ['lead'], default_scopes: [], legacy_aliases: [],
         department_legacy_ids: this.departmentScoped ? this.initialDepartmentIds() : [], requires_platform_identity: false,
         remark: '',
         parent_id: parent ? parent.id : null,
@@ -682,6 +702,8 @@ export default {
       if (!this.canEdit(row)) return
       this.form = {
         ...row,
+        applicable_scopes: [...(row.applicable_scopes || [])],
+        default_scopes: [...(row.default_scopes || [])],
         department_legacy_ids: (row.department_legacy_ids || []).map(Number),
         requires_platform_identity: !!row.requires_platform_identity,
         payment_mode: row.payment_mode || '',
@@ -695,6 +717,12 @@ export default {
       this.formParentName = this.parentName(row)
       this.dialogVisible = true
       this.clearValidation()
+    },
+    syncDefaultScopes () {
+      if (this.kind !== 'customer-pools') return
+      this.form.default_scopes = this.form.status === 'enabled'
+        ? this.form.default_scopes.filter(scope => this.form.applicable_scopes.includes(scope))
+        : []
     },
     clearValidation () {
       this.$nextTick(() => this.$refs.form && this.$refs.form.clearValidate())
@@ -719,7 +747,11 @@ export default {
           payload = { id: f.id, name: f.name, code: f.code || null, [this.sortField]: f[this.sortField], status: f.status }
           if (this.kind === 'customer-pools') {
             if (!f.pool_code || !f.pool_name || !f.group_code || !f.applicable_scopes.length) return this.$message.warning('请填写客户池编码、名称、分组与适用范围')
-            payload = { id: f.id, pool_code: f.pool_code, pool_name: f.pool_name, group_code: f.group_code, applicable_scopes: f.applicable_scopes, legacy_aliases: f.legacy_aliases || [], sort_order: f.sort_order, status: f.status }
+            payload = {
+              id: f.id, pool_code: f.pool_code, pool_name: f.pool_name, group_code: f.group_code,
+              applicable_scopes: f.applicable_scopes, default_scopes: f.default_scopes,
+              legacy_aliases: f.legacy_aliases || [], sort_order: f.sort_order, status: f.status
+            }
           }
           if (this.departmentScoped) payload.department_legacy_ids = f.department_legacy_ids
           if (this.kind === 'business-lines' || this.isChannel) payload.remark = f.remark
@@ -783,7 +815,8 @@ export default {
       if (!this.canEdit(row) || row.is_legacy_multi_department) return
       const enabled = !this.isEnabled(row)
       try {
-        await this.$confirm(`确认${enabled ? '启用' : '停用'}“${row[this.nameField]}”？`, this.label, { type: 'warning' })
+        const hint = !enabled && this.kind === 'customer-pools' && row.default_scopes?.length ? '停用后将同时取消默认池设置。' : ''
+        await this.$confirm(`确认${enabled ? '启用' : '停用'}“${row[this.nameField]}”？${hint}`, this.label, { type: 'warning' })
         await setArchiveStatus(this.kind, row, enabled)
         this.$message.success('状态已更新')
         await this.load()

@@ -188,6 +188,8 @@ class InventoryPostingKernel
             $transactionItem->update(['material_lot_id' => $line['material_lot_id']]);
             InventoryBatch::where('item_id', $line['item_id'])->where('batch_no', $line['batch_no'])->update(['material_lot_id' => $line['material_lot_id']]);
         }
+        // 流水和在库数量落库为四位，FIFO 的八位字段只保留已实际入账的精度。
+        $this->trackPurchaseLayers($balance, $transactionItem, Money::normalize($changeQty));
 
         // Alert facts belong to the same inventory transaction. The alert service deduplicates identical state/severity.
         $this->alerts->recalculateForItemWarehouse(
@@ -195,6 +197,44 @@ class InventoryPostingKernel
         );
 
         return $transactionItem;
+    }
+
+    /**
+     * 新采购层只跟踪数量，金额沿入库流水 ID 读取，实际金额重估无需维护第二份成本。
+     * 仅在已锁余额上登记，既不补历史开仓，也不改变实物、序列号和加权平均的出库计价。
+     */
+    private function trackPurchaseLayers(InventoryBalance $balance, InventoryTransactionItem $movement, string $change): void
+    {
+        $now = now();
+        if (bccomp($change, '0', 8) >= 0) {
+            if ($movement->source_type !== 'purchase_receipt' || bccomp($change, '0', 8) === 0) return;
+            DB::table('erp_inventory_fifo_layers')->insert([
+                'inventory_balance_id' => $balance->id, 'inbound_transaction_item_id' => $movement->id,
+                'received_at' => $now, 'fifo_at' => $now, 'received_qty' => $change, 'remaining_qty' => $change,
+                'created_at' => $now, 'updated_at' => $now,
+            ]);
+            return;
+        }
+
+        $layers = DB::table('erp_inventory_fifo_layers as layer')
+            ->join('erp_inventory_transaction_items as inbound', 'inbound.id', '=', 'layer.inbound_transaction_item_id')
+            ->where('layer.inventory_balance_id', $balance->id)->where('inbound.source_type', 'purchase_receipt')
+            ->where('layer.legacy_opening', false)->where('layer.remaining_qty', '>', 0)
+            ->orderBy('layer.fifo_at')->orderBy('layer.id')->lockForUpdate()->get(['layer.id', 'layer.remaining_qty']);
+        // 混有未建层的旧数量时，只有超出当前结余的部分可确定已从新层消耗。
+        $tracked = $layers->reduce(fn (string $qty, $layer) => bcadd($qty, $layer->remaining_qty, 8), '0');
+        $used = bcsub($tracked, Money::normalize((string) $balance->quantity_on_hand), 8);
+        if (bccomp($used, Money::negate($change), 8) > 0) $used = Money::negate($change);
+        foreach ($layers as $layer) {
+            if (bccomp($used, '0', 8) <= 0) break;
+            $take = bccomp($used, $layer->remaining_qty, 8) > 0 ? $layer->remaining_qty : $used;
+            DB::table('erp_inventory_fifo_layers')->where('id', $layer->id)
+                ->update(['remaining_qty' => bcsub($layer->remaining_qty, $take, 8), 'updated_at' => $now]);
+            DB::table('erp_inventory_fifo_consumptions')->insert([
+                'transaction_item_id' => $movement->id, 'layer_id' => $layer->id, 'quantity' => $take, 'created_at' => $now,
+            ]);
+            $used = bcsub($used, $take, 8);
+        }
     }
 
     private function applyCostAdjustment(InventoryTransaction $transaction, array $line, Item $item, InventoryBalance $balance): InventoryTransactionItem

@@ -20,6 +20,7 @@ use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ShipmentDirectSourcePolicy;
 use App\Services\Erp\ShipmentSourceResolver;
+use App\Services\Erp\SystemSettingService;
 use App\Services\Erp\WarehouseManagementScopeService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -31,7 +32,6 @@ use Illuminate\Validation\ValidationException;
  */
 class InventoryTransferService
 {
-    public const TARGET_LOCATION_PURPOSES = ['general', 'finished'];
     public const STATUSES = ['draft' => '草稿', 'in_transit' => '在途待接收', 'posted' => '已过账', 'cancelled' => '已取消'];
 
     public function __construct(
@@ -54,9 +54,10 @@ class InventoryTransferService
             self::assertWarehouseScope((int) $data['source_warehouse_id'], $actor);
             $this->assertWarehouse((int) $data['source_warehouse_id']);
             $this->assertWarehouse((int) $data['target_warehouse_id']);
+            $purposes = app(SystemSettingService::class)->transferTargetLocationPurposes();
             $rows = [];
             foreach ($data['lines'] as $index => $line) {
-                $rows[] = $this->validatedLine((int) $data['source_warehouse_id'], (int) $data['target_warehouse_id'], $line, $index + 1, false);
+                $rows[] = $this->validatedLine((int) $data['source_warehouse_id'], (int) $data['target_warehouse_id'], $line, $index + 1, false, $purposes);
             }
             $header = [
                 'source_warehouse_id' => (int) $data['source_warehouse_id'],
@@ -91,6 +92,8 @@ class InventoryTransferService
             $this->assertWarehouse((int) $transfer->source_warehouse_id);
             $this->assertWarehouse((int) $transfer->target_warehouse_id);
 
+            // 草稿保存后用途可能停用或取消调入。每次过账在事务内重新锁定一次字典，整单共用。
+            $purposes = app(SystemSettingService::class)->transferTargetLocationPurposes();
             $crossWarehouse = (int) $transfer->source_warehouse_id !== (int) $transfer->target_warehouse_id;
             $transaction = $this->kernel->begin([
                 'transaction_type' => $crossWarehouse ? 'inventory_transfer_outbound' : 'inventory_transfer',
@@ -114,7 +117,7 @@ class InventoryTransferService
                     'target_location_id' => $line->target_location_id,
                     'quantity' => $line->quantity,
                     'serial_ids' => $line->serial_ids ?? [],
-                ], $index + 1, true);
+                ], $index + 1, true, $purposes);
                 $source = InventoryBalance::query()->whereKey($line->inventory_balance_id)->lockForUpdate()->firstOrFail();
                 $target = Location::query()->findOrFail($line->target_location_id);
                 $qty = number_format((float) $line->quantity, 8, '.', '');
@@ -170,6 +173,7 @@ class InventoryTransferService
             $transfer = $this->lockTransit($id, $data);
             self::assertWarehouseScope((int) $transfer->target_warehouse_id, $actor);
             $this->assertWarehouse((int) $transfer->target_warehouse_id);
+            $purposes = app(SystemSettingService::class)->transferTargetLocationPurposes();
             $lines = InventoryTransferLine::query()->where('transfer_id', $id)->orderBy('id')->lockForUpdate()->get();
             $requested = collect($data['lines'] ?? [])->keyBy('line_id');
             if ($lines->isEmpty() || $requested->count() !== count($data['lines'] ?? []) || $requested->count() !== $lines->count()
@@ -200,8 +204,8 @@ class InventoryTransferService
                     throw ValidationException::withMessages(['source_snapshot' => '调拨明细与已冻结调出流水不一致，不能接收。']);
                 $target = Location::query()->whereKey((int) ($requested->get($line->id)['target_location_id'] ?? 0))->lockForUpdate()->first();
                 if (! $target || (int) $target->warehouse_id !== (int) $transfer->target_warehouse_id
-                    || ! in_array($target->status, ['enabled', 'active'], true) || ! in_array($target->location_purpose, self::TARGET_LOCATION_PURPOSES, true))
-                    throw ValidationException::withMessages(['target_location_id' => '请在原目标仓库内选择启用的普通或成品库位。']);
+                    || ! in_array($target->status, ['enabled', 'active'], true) || ! in_array($target->location_purpose, $purposes, true))
+                    throw ValidationException::withMessages(['target_location_id' => '请在原目标仓库内选择已启用且用途允许调入的库位。待发区和返修区不可调入。']);
                 $provenance = $snapshot['provenance'] ?? ShipmentDirectSourcePolicy::TRANSFER_NONE;
                 if (! in_array($provenance, [...ShipmentDirectSourcePolicy::TRANSFER_SOURCES, ShipmentDirectSourcePolicy::TRANSFER_NONE], true))
                     throw ValidationException::withMessages(['source_snapshot' => '冻结的调拨来源口径不完整。']);
@@ -268,7 +272,7 @@ class InventoryTransferService
         });
     }
 
-    private function validatedLine(int $sourceWarehouseId, int $targetWarehouseId, array $line, int $rowNo, bool $lock): array
+    private function validatedLine(int $sourceWarehouseId, int $targetWarehouseId, array $line, int $rowNo, bool $lock, array $purposes): array
     {
         $fail = fn (string $message) => throw ValidationException::withMessages(['lines' => "第 {$rowNo} 行：{$message}"]);
         $balance = $this->transferableBalances()->whereKey((int) ($line['inventory_balance_id'] ?? 0))->when($lock, fn ($q) => $q->lockForUpdate())->first();
@@ -282,7 +286,7 @@ class InventoryTransferService
             $fail('调入库位不存在、已停用或不属于调入仓库。');
         }
         if ((int) $target->id === (int) $balance->location_id) $fail('调入库位与来源库位相同。');
-        if (! in_array($target->location_purpose, self::TARGET_LOCATION_PURPOSES, true)) $fail('调拨只能调入普通库位或成品库位，不能调入发货待发区、返修区。');
+        if (! in_array($target->location_purpose, $purposes, true)) $fail('库位用途已停用或不允许作为调拨目标，待发区和返修区不可调入。');
         $qty = round((float) ($line['quantity'] ?? 0), 4);
         if ($qty <= 0) $fail('调拨数量必须大于 0。');
         $available = $this->availability->availableForOutbound($balance);

@@ -72,8 +72,27 @@ final class ShipmentDispatchApplicationService
         if ($batch->tracking_no !== null && $batch->tracking_no !== '') throw ValidationException::withMessages(['tracking_no' => '该批次已登记运单号，请刷新核对。']);
         $batch->update(['tracking_no' => $tracking]);
         $shipment->packages()->whereIn('id', $batch->package_ids)->update(['tracking_no' => $tracking]);
-        $shipment->increment('business_version');
+        // 补录早期批次不能改写后续批次已同步到单头的运单号。
+        $latest = (int) $shipment->dispatches()->where('delivery_mode', 'dispatch')->max('id') === (int) $batch->id;
+        $shipment->increment('business_version', 1, $latest ? ['tracking_no' => $tracking] : []);
         $this->log($shipment, 'add_tracking', $shipment->shipment_status, $shipment->shipment_status, $operator, "批次 {$batch->dispatch_no} 补录运单号 {$tracking}");
+    }
+
+    /** 同一批次只认一个运单号。兼容旧客户端漏传或传空，只有明确清空才撤掉预填值。 */
+    private function dispatchTracking(SalesShipment $shipment, Collection $packages, array $payload): ?string
+    {
+        if ($payload['delivery_mode'] !== 'dispatch') return null;
+        $tracking = trim((string) ($payload['tracking_no'] ?? ''));
+        if ($tracking !== '') return $tracking;
+        $numbers = $packages->pluck('tracking_no')->map(fn ($number) => trim((string) $number))
+            ->filter(fn ($number) => $number !== '')->uniqueStrict();
+        if ($numbers->count() > 1)
+            throw ValidationException::withMessages(['tracking_no' => '所选包裹的运单号不同，请分批发货或填写本批共用的运单号。']);
+        if (! empty($payload['clear_tracking_no'])) return null;
+        if ($numbers->isNotEmpty()) return $numbers->first();
+        // 单头也记录最近发运号，后续批次没有独立包裹预填时不能自动套用已发批次。
+        $header = trim((string) $shipment->tracking_no);
+        return $header !== '' && ! $shipment->dispatches()->where('tracking_no', $header)->exists() ? $header : null;
     }
 
     private function postDispatch(SalesShipment $shipment, string $operator, array $payload, object $actor, ?ShipmentOutboundApplication $application = null): ShipmentDispatch
@@ -82,8 +101,8 @@ final class ShipmentDispatchApplicationService
         $packageIds = array_values(array_unique(array_map('intval', $payload['package_ids'] ?? [])));
         $mode = $payload['delivery_mode'] ?? '';
         if (! in_array($mode, ['dispatch', 'pickup'], true)) throw ValidationException::withMessages(['delivery_mode' => '请选择发货或客户提货。']);
-        // 所有入口在同一命令事务内收口装车；后续齐套/库存校验失败会一并回滚。
-        $this->completeLoadingOperations($shipment, $packageIds, $actor);
+        // 所有入口在同一命令事务内完成发运作业，后续齐套、库存校验失败会一并回滚。
+        $this->completeDispatchOperations($shipment, $packageIds, $actor);
         [$packages, $lines] = $this->readiness->dispatchSelection($shipment, $packageIds);
         if (! $application) $this->withdrawLegacyDispatch($shipment, $packageIds, $actor);
         if (array_intersect($packageIds, $this->openDispatchPackageIds((int) $shipment->id, $application?->id)) !== []) {
@@ -104,8 +123,8 @@ final class ShipmentDispatchApplicationService
         }
         // 这次选中的包裹共用一个快递公司和运单号（海运填柜号），填一次即可
         $carrier = trim((string) ($payload['carrier_name'] ?? '')) ?: null;
-        $tracking = trim((string) ($payload['tracking_no'] ?? '')) ?: null;
-        $dispatch = ShipmentDispatch::create(['dispatch_no' => $this->numbers->next('shipment_dispatch', 'DSP'), 'shipment_id' => $shipment->id,
+        $tracking = $this->dispatchTracking($shipment, $packages, $payload);
+        $dispatch = ShipmentDispatch::create(['dispatch_no' => $this->numbers->next('shipment_dispatch', 'SD'), 'shipment_id' => $shipment->id,
             'delivery_mode' => $mode, 'carrier_name' => $carrier, 'tracking_no' => $tracking, 'package_ids' => $packageIds, 'shipment_line_ids' => $lineIds,
             'operator_legacy_id' => (int) $actor->legacy_id, 'operator_name' => $operator, 'dispatched_at' => now()]);
         $transaction = $legacy ?: $this->inventory->postSalesShipmentDispatch($dispatch, $shipment, $lineIds, $actor);
@@ -126,10 +145,14 @@ final class ShipmentDispatchApplicationService
             $line->update($update);
         }
         // 本次填的快递公司、运单号同时记到这次发出的每个包裹上
-        $shipment->packages()->whereIn('id', $packageIds)->update(array_merge(['package_status' => 'shipped'], array_filter(['carrier_name' => $carrier, 'tracking_no' => $tracking])));
+        $trackingUpdate = $mode === 'dispatch' && ($tracking !== null || ! empty($payload['clear_tracking_no'])) ? ['tracking_no' => $tracking] : [];
+        $shipment->packages()->whereIn('id', $packageIds)->update(['package_status' => 'shipped'] + $trackingUpdate + array_filter(['carrier_name' => $carrier]));
         $remaining = $shipment->lines()->whereNotIn('line_status', ['shipped', 'replaced', 'cancelled'])->exists();
         $before = $shipment->shipment_status;
-        $shipment->update(['shipment_status' => $remaining ? 'partially_shipped' : 'shipped', 'delivery_mode' => $mode,
+        if ($mode === 'dispatch' && $carrier !== null) {
+            $shipment->carrier_name_snapshot = $carrier;
+        }
+        $shipment->update($trackingUpdate + ['shipment_status' => $remaining ? 'partially_shipped' : 'shipped', 'delivery_mode' => $mode,
             'shipped_at' => now(), 'outbound_posted_at' => $shipment->outbound_posted_at ?: now(), 'outbound_posted_by' => $operator]);
         $this->orderStates->handle(SalesOrderStateCoordinator::SHIPMENT_CHANGED, (int) $shipment->sales_order_id);
         $this->log($shipment, 'dispatch', $before, $shipment->shipment_status, $operator, ($mode === 'pickup' ? '客户已提货' : '物流已发货').'，批次 '.$dispatch->dispatch_no
@@ -137,14 +160,21 @@ final class ShipmentDispatchApplicationService
         return $dispatch;
     }
 
-    private function completeLoadingOperations(SalesShipment $shipment, array $packageIds, object $actor): void
+    private function completeDispatchOperations(SalesShipment $shipment, array $packageIds, object $actor): void
     {
         $actorId = (int) $actor->legacy_id;
         $now = now();
         $operations = $shipment->packingOperations()->whereIn('package_id', $packageIds)
-            ->where('shipment_operation_type_snapshot', 'loading')->where('status', '!=', 'CANCELLED')
-            ->orderBy('id')->lockForUpdate()->get();
+            ->where('status', '!=', 'CANCELLED')->orderBy('id')->lockForUpdate()->get()
+            ->filter(fn ($op) => ShipmentOperationCapabilities::isDispatchStep($op))->sortBy('sequence');
         foreach ($operations as $op) {
+            // 发运可以自动记工，但不能代替必检节点作出合格判定，也不能覆盖已送检、判退的事实。
+            $name = $op->operation_name_snapshot ?: $op->stage_name_snapshot ?: '发运作业';
+            if ($op->status === 'WAIT_QUALITY' || $op->quality_result === 'failed'
+                || ($op->quality_mode_snapshot === 'required' && $op->quality_result !== 'passed')) {
+                $this->fail("请先完成「{$name}」的检验并确认合格。");
+            }
+            if ($op->status !== 'COMPLETED') app(ShipmentPackingActualMaterialService::class)->assertForCompletion($op);
             app(ShipmentPackingKittingService::class)->confirmLoading($op, $actor);
             $sessions = $op->laborSessions()->orderBy('id')->lockForUpdate()->get();
             // 历史已完成工序如仍有活跃会话，工时最多计到原完成时刻，不能计到补收口时刻。
@@ -179,12 +209,23 @@ final class ShipmentDispatchApplicationService
                 $op->business_version = (int) $op->business_version + 1;
                 $op->save();
             }
-            foreach ($op->contents()->current()->with('shipmentLine')->get() as $content) {
+            $contents = $op->contents()->current()->with('shipmentLine')->get();
+            $anonymous = $contents->filter(fn ($content) => empty($content->serial_snapshot['inventory_serial_ids']));
+            // 自动和手工完成发运作业共用同一种无码完成凭据。否则逐台投影只统计 SN，会少报随箱配件。
+            if ($anonymous->isNotEmpty() && $anonymous->count() < $contents->count()
+                && bccomp(app(ShipmentPackingStateService::class)->completedAnonymousQuantity($op), (string) $anonymous->sum('base_qty'), 8) < 0) {
+                app(ShipmentPackagePreparationService::class)->log((int) $shipment->id, (int) $op->id, 'complete_non_serial_contents', $actor,
+                    ['content_ids' => $anonymous->modelKeys(), 'base_qty' => (string) $anonymous->sum('base_qty')]);
+            }
+            foreach ($contents as $content) {
                 $line = $content->shipmentLine;
                 $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
                 if (count($serialIds) !== 1 || bccomp((string) $line->base_qty, '1', 8) !== 0) continue;
                 $result = ShipmentSerialResult::firstOrCreate(['operation_id' => $op->id, 'shipment_line_id' => $line->id, 'round' => (int) $line->quality_round],
                     ['shipment_id' => $shipment->id, 'inventory_serial_id' => $serialIds[0], 'status' => 'waiting']);
+                if (in_array($result->status, ['wait_quality', 'failed'], true) || $result->quality_result === 'failed') {
+                    $this->fail("请先完成「{$name}」的本轮逐台检验并确认合格。");
+                }
                 if ($result->status !== 'completed') $result->update(['status' => 'completed',
                     'completed_by_legacy_id' => $ownerId, 'completed_at' => $ended]);
             }
@@ -202,7 +243,7 @@ final class ShipmentDispatchApplicationService
     {
         foreach (ShipmentOutboundApplication::query()->where('shipment_id', $shipment->id)->where('kind', 'dispatch')->open()->get() as $application) {
             if (array_intersect($packageIds, $application->package_ids) !== []) {
-                $application->update($this->withdrawal((int) $actor->legacy_id, '打包齐套已确认，直接办理实际发货，不再重复仓库审核。'));
+                $application->update($this->withdrawal((int) $actor->legacy_id, '发运就绪已确认，直接办理实际发货，不再重复仓库审核。'));
             }
         }
     }
@@ -216,8 +257,8 @@ final class ShipmentDispatchApplicationService
 
             return $identity;
         }, $application->lines_snapshot);
-        // 库位、数量、序列号或试水轮次变了就重新申请，避免沿用旧审核发出另一批货。
-        if ($current !== $requested) $this->fail('发货产品、数量、库存来源或试水轮次已变化，请撤回后重新申请。');
+        // 库位、数量、序列号或检验轮次变了就重新申请，避免沿用旧审核发出另一批货。
+        if ($current !== $requested) $this->fail('发货产品、数量、库存来源或检验轮次已变化，请撤回后重新申请。');
     }
 
     public function dispatchIdentity($line): array

@@ -23,22 +23,35 @@ export function bomOptionValue(line, option) {
   return text
 }
 
+// 商品属性与 BOM 使用同一种快照，只有真正的 BOM 定义才能参与用料试算。
+export function lineOptionDefinitions(line) {
+  const bom = line.bom_option_definitions_preview || line.bom_option_definitions || []
+  return bom.length ? bom : (line.custom_options || [])
+}
+
 // 按定义重建整份选择，换规格不沿用旧键。无默认值的空项留给确认前补齐。
 export function configureBomOptions(line, { reset = false, code, value } = {}) {
   const snapshot = { ...line.configuration_snapshot }
+  // 旧单初始化、修改独立电气列都不能移除已冻结而现已停用的属性，或替历史行补入新默认值。
+  if (!reset && !code && line.id && snapshot.bom_option_source === 'product') return
+  delete snapshot.bom_option_source
   delete snapshot.bom_option_labels
   const options = {}
-  for (const option of line.bom_option_definitions_preview) {
+  const definitions = lineOptionDefinitions(line)
+  for (const option of definitions) {
     const selected = code === option.option_code ? value : !reset && bomOptionValue(line, option)
-    const next = selected || option.default_value
+    const next = code === option.option_code ? selected : selected || option.default_value
     if (next) options[option.option_code] = next
   }
-  if (line.bom_option_definitions_preview.length) {
+  if (definitions.length) {
     snapshot.bom_options = options
+  } else {
+    delete snapshot.bom_options
+  }
+  if (line.bom_option_definitions_preview.length) {
     line.electric = options.electric || ''
     line.need_pump = pumpFlag(options.need_pump)
   } else {
-    delete snapshot.bom_options
     if (reset || line.product_electric_mode === 'hidden') line.electric = ''
     if (reset || line.product_need_pump_mode === 'hidden') line.need_pump = null
   }
@@ -47,11 +60,14 @@ export function configureBomOptions(line, { reset = false, code, value } = {}) {
 
 // 详情优先使用成交时的中文名称，后续 BOM 改名或停用不影响旧单。
 export function selectedBomOptions(line) {
-  const { bom_options: options, bom_option_labels: labels } = line.configuration_snapshot || {}
-  if (!options) return []
-  const definitions = line.bom_option_definitions_preview || line.bom_option_definitions || []
+  const { bom_options: options = {}, bom_option_labels: labels } = line.configuration_snapshot || {}
+  if (!options || !Object.keys(options).length) return []
+  const definitions = lineOptionDefinitions(line)
   const names = new Map(definitions.map(option => [option.option_code, option.option_name]))
-  return Object.entries(options).filter(([, value]) => value != null && value !== '').map(([code, value]) => {
+  const values = { ...options }
+  if (values.electric == null && line.electric) values.electric = line.electric
+  if (values.need_pump == null && line.need_pump != null) values.need_pump = line.need_pump
+  return Object.entries(values).filter(([, value]) => value != null && value !== '').map(([code, value]) => {
     const pump = code === 'need_pump' ? pumpFlag(value) : null
     const name = labels?.[code] || names.get(code) || ({ electric: '工作电压', need_pump: '原水泵控制' })[code] || code
     const text = pump == null ? value : (pump ? '需要' : '不需要')

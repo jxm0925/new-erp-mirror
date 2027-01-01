@@ -1417,13 +1417,21 @@ final class WorkOrderService
         $planBomId = (int) ($bom['id'] ?? 0);
         $planBom = $planBomId ? \App\Models\Erp\Bom::query()->find($planBomId) : null;
         if ($planBom) $bom['bom_type'] = $planBom->bom_type;
+        // 按比例拆分的各行来自同一个位置及同一类规则，来源随 BOM 一起冻结，避免历史工单回查今天的分类。
+        foreach ($plan['materials'] as $material) {
+            $index = $material['source_line_index'] ?? null;
+            if (isset($bom['items'][$index])) {
+                $bom['items'][$index]['operation_assignment_source'] = $material['operation_assignment_source'] ?? null;
+            }
+        }
         $bom = app(\App\Services\Erp\TechnicalDrawingSourceService::class)->freezeForWorkOrder($wo, $bom, ! $replace || $refreshBom || $planBomId !== (int) $wo->bom_id);
         $wo->update([
             'bom_id' => ! empty($bom['standalone_custom']) ? null : ($bom['id'] ?? $bomId), 'bom_no' => $bom['bom_no'] ?? null, 'bom_version' => isset($bom['version']) ? (string) $bom['version'] : null,
             'bom_snapshot' => $bom, 'routing_id' => $routing['routing_id'] ?? $routingId, 'routing_no' => $routing['routing_no'] ?? null,
             'routing_name' => $routing['routing_name'] ?? null, 'routing_version' => $routing['version'] ?? null,
             'routing_snapshot' => $routing,
-            'performance_plan' => $planBom ? app(\App\Services\Erp\BomPositionPerformanceService::class)->freezePlan($planBom) : null,
+            'performance_plan' => $planBom || $plan['operations']
+                ? app(\App\Services\Erp\BomPositionPerformanceService::class)->freezePlan($planBom, $plan['operations']) : null,
             'block_reason' => $plan['block_reasons'] ? mb_substr(implode('；', $plan['block_reasons']), 0, 500) : null,
         ]);
         $opIds = [];
@@ -1435,11 +1443,17 @@ final class WorkOrderService
                 'work_mode' => $op['work_mode'], 'output_mode' => $op['output_mode'], 'quality_mode' => $op['quality_mode'],
                 'is_key_operation' => $op['is_key_operation'], 'setup_standard_minutes' => $op['setup_standard_minutes'] ?? null,
                 'unit_standard_minutes' => $op['unit_standard_minutes'] ?? null, 'performance_rate' => $op['performance_rate'] ?? null,
+                'pricing_mode' => $op['pricing_mode'] ?? 'sales_ratio', 'fixed_unit_price' => $op['fixed_unit_price'] ?? null,
                 'packaging_scheme_name' => $op['packaging_scheme_name'], 'status' => 'pending',
             ])->id;
         }
         foreach ($plan['materials'] as $m) {
-            MfgWorkOrderMaterial::create(collect($m)->except(['operation_key'])->all() + [
+            // 规划结果还含分料来源和展开行号，不能作为工单用料表字段写入。
+            MfgWorkOrderMaterial::create(collect($m)->only([
+                'bom_item_id', 'position_path', 'component_item_id', 'component_item_code', 'component_item_name', 'unit_name',
+                'unit_qty', 'loss_rate', 'fixed_qty', 'qty_ratio', 'required_qty', 'issued_qty', 'supply_mode',
+                'participates_in_kitting', 'cutting_mode', 'remark',
+            ])->all() + [
                 'work_order_id' => $wo->id, 'work_order_operation_id' => $opIds[$m['operation_key']] ?? null,
             ]);
         }

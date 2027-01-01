@@ -12,10 +12,17 @@ final class SalesOrderFundingGateService
 {
     /** 分次付款条件允许销售按与客户的约定逐单填写定金。 */
     public const AGREED_DEPOSIT_POLICY_TYPES = ['deposit_production', 'installment_contract', 'custom_threshold'];
+    public const CREDIT_SHIPMENT_BLOCKED = '订单实收未达到约定发货门槛，暂不能发货。';
 
     public static function supportsAgreedDeposit(?string $policyType): bool
     {
         return in_array((string) $policyType, self::AGREED_DEPOSIT_POLICY_TYPES, true);
+    }
+
+    public static function shipmentRequiresFullPayment(array $snapshot): bool
+    {
+        // 旧单缺少发货开关时保持原全款要求，不能把旧定金标记或空值解释成授信。
+        return !in_array($snapshot['shipment_requires_full_payment'] ?? true, [false, 0, '0'], true);
     }
 
     /** 统一校验销售填写的约定定金：空值表示按付款条件默认值计算。 */
@@ -49,6 +56,8 @@ final class SalesOrderFundingGateService
             'history_only' => true, 'contract_amount' => (string) $order->total_amount,
             'payment_status' => 'unknown', 'production_funding_status' => 'blocked', 'shipment_funding_status' => 'blocked',
             'production_funds_satisfied' => false, 'shipment_funds_satisfied' => false,
+            'shipment_requires_full_payment' => true, 'shipment_required_amount' => null,
+            'full_payment_settled' => false, 'credit_shipment_enabled' => false,
             'production_block_message' => '旧系统历史订单须核对后接续。',
             'shipment_block_message' => '旧系统收款及库存未迁入，不能据历史订单办理发运。',
             'platform_payment' => null, 'platform_payment_eligible' => false, 'platform_payment_required' => false,
@@ -61,12 +70,18 @@ final class SalesOrderFundingGateService
         $net = $settlement['net_received_amount'];
         $productionPassed = $settlement['production_funds_satisfied'];
         $platform = $this->platformPayments->status($order, $settlement);
-        $shipmentPassed = $settlement['shipment_funds_satisfied'] || $platform['platform_payment'] !== null;
+        // 结算层始终按净应收判断足额。账期只放宽发货，不得改变回款状态或触发提前关单。
+        $fullPaid = $settlement['shipment_funds_satisfied'];
+        $shipmentRequiredAmount = $policy['shipment_requires_full_payment'] ? $receivable : $policy['production_required_amount'];
+        $shipmentFundsMet = $order->order_status !== 'cancelled' && Money::compare($net, $shipmentRequiredAmount) >= 0;
+        $shipmentPassed = $shipmentFundsMet || $platform['platform_payment'] !== null;
+        $fullPaymentSettled = $fullPaid || $platform['platform_payment'] !== null;
         $platformPaymentRequired = $productionPassed && !$shipmentPassed && $order->channel_type_snapshot === 'online_platform';
         $productionReason = $productionPassed ? null : 'order_cancelled';
         $shipmentReason = match (true) {
             $shipmentPassed => null,
             !$productionPassed => 'order_cancelled',
+            !$policy['shipment_requires_full_payment'] => 'shipment_threshold_unmet',
             $platformPaymentRequired && !$platform['platform_payment_eligible'] => 'platform_payment_order_missing',
             $platformPaymentRequired => 'platform_payment_unconfirmed',
             default => 'shipment_funds_insufficient',
@@ -80,7 +95,10 @@ final class SalesOrderFundingGateService
             'policy_valid' => $policy['valid'],
             'policy_type' => $policy['policy_type'],
             'policy_name' => $policy['policy_name'],
-            'shipment_requires_full_payment' => true,
+            'shipment_requires_full_payment' => $policy['shipment_requires_full_payment'],
+            'shipment_required_amount' => $shipmentRequiredAmount,
+            'credit_shipment_enabled' => !$policy['shipment_requires_full_payment'],
+            'full_payment_settled' => $fullPaymentSettled,
             'production_required_amount' => $policy['production_required_amount'],
             'deposit_source' => $policy['deposit_source'],
             'agreed_deposit_supported' => self::supportsAgreedDeposit($policy['policy_type']),
@@ -93,9 +111,9 @@ final class SalesOrderFundingGateService
             'production_block_reason' => $productionReason,
             'production_block_message' => $this->reasonMessage($productionReason),
             'shipment_block_reason' => $shipmentReason,
-            'shipment_block_message' => $this->reasonMessage($shipmentReason),
+            'shipment_block_message' => $this->reasonMessage($shipmentReason, trim($order->currency.' '.Money::settle($shipmentRequiredAmount))),
             'platform_payment_required' => $platformPaymentRequired,
-            'payment_status' => Money::compare($net, '0') <= 0 ? 'unpaid' : ($settlement['shipment_funds_satisfied'] ? 'paid' : 'partially_paid'),
+            'payment_status' => Money::compare($net, '0') <= 0 ? 'unpaid' : ($fullPaid ? 'paid' : 'partially_paid'),
             'production_funding_status' => $productionPassed ? 'passed' : 'blocked',
             'shipment_funding_status' => $shipmentPassed ? 'passed' : 'blocked',
         ]);
@@ -146,6 +164,7 @@ final class SalesOrderFundingGateService
             'configured' => $configured,
             'policy_type' => $policyType ?: 'unconfigured',
             'policy_name' => $policyName,
+            'shipment_requires_full_payment' => true,
             'production_required_amount' => $receivable,
             'deposit_source' => 'policy',
             'policy_deposit_amount' => null,
@@ -154,27 +173,27 @@ final class SalesOrderFundingGateService
         ];
         if (! $configured || $policyType === '') return $base;
 
-        $shipmentFull = array_key_exists('shipment_requires_full_payment', $snapshot)
-            ? (bool) $snapshot['shipment_requires_full_payment']
-            : ($legacyFullPayment === null ? true : (bool) $legacyFullPayment);
+        $shipmentFull = self::shipmentRequiresFullPayment($snapshot);
         if ($policyType === 'full_prepay') {
             $base['deposit_source'] = 'full_prepay';
+            $base['shipment_requires_full_payment'] = $shipmentFull;
             $base['valid'] = $shipmentFull;
             return $base;
         }
-        if (! in_array($policyType, ['deposit_production', 'installment_contract', 'custom_threshold'], true)) {
+        if (!self::supportsAgreedDeposit($policyType)) {
             return $base;
         }
 
         $thresholdType = (string) ($snapshot['production_threshold_type'] ?? '');
         $thresholdValue = (string) ($snapshot['production_threshold_value'] ?? '');
         try {
-            $normalized = Money::normalize($thresholdValue);
+            // 比例列保留六位，过早按金额四舍五入会把很小的非零比例误作零门槛。
+            $normalized = Money::normalize($thresholdValue, 6);
             if ($thresholdType === 'ratio') {
-                if (Money::compare($normalized, '0') < 0 || Money::compare($normalized, '1') > 0) throw new \InvalidArgumentException();
+                if (bccomp($normalized, '0', 6) < 0 || bccomp($normalized, '1', 6) > 0) throw new \InvalidArgumentException();
                 $required = Money::settle(bcmul($receivable, $normalized, Money::CALC_SCALE));
             } elseif ($thresholdType === 'amount') {
-                if (Money::compare($normalized, '0') < 0) throw new \InvalidArgumentException();
+                if (bccomp($normalized, '0', 6) < 0) throw new \InvalidArgumentException();
                 $required = Money::compare($normalized, $receivable) > 0 ? $receivable : Money::settle($normalized);
             } else {
                 throw new \InvalidArgumentException();
@@ -198,17 +217,19 @@ final class SalesOrderFundingGateService
             }
         }
         $base['production_required_amount'] = Money::normalize($required);
-        $base['valid'] = $shipmentFull;
+        $base['shipment_requires_full_payment'] = $shipmentFull;
+        $base['valid'] = true;
         return $base;
     }
 
-    private function reasonMessage(?string $reason): ?string
+    private function reasonMessage(?string $reason, ?string $required = null): ?string
     {
         return match ($reason) {
             null => null,
             'order_cancelled' => '销售订单已取消，不能按原订单开工或发货。',
             'platform_payment_order_missing' => '请先补齐成交平台和原始单号，再由录单人核对平台全款。',
             'platform_payment_unconfirmed' => '请由录单人在订单表单核对平台全款并勾选确认，确认后才能发货。',
+            'shipment_threshold_unmet' => "订单实收未达到约定发货门槛（需先收款至 {$required}），暂不能发货。",
             'shipment_funds_insufficient' => '订单款项未收齐，暂不能发货。',
             default => '当前资金条件未满足。',
         };

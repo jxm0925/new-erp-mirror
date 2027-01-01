@@ -89,7 +89,10 @@ class ErpPackagingWoodMaterialSeeder extends Seeder
         $matches = ItemCategory::where('category_code', self::CATEGORY['category_code'])
             ->orWhere(fn ($q) => $q->where($identity))->lockForUpdate()->get();
         if ($matches->count() > 1) throw new RuntimeException('包装耗材的分类名称与编码指向不同档案。');
-        $category = $matches->first() ?? app(ItemCategoryApplicationService::class)->create(self::CATEGORY);
+        // 空库迁移时还没有分类，首次建档补默认标记。已有分类沿用人工选择。
+        $category = $matches->first() ?? app(ItemCategoryApplicationService::class)->create(
+            self::CATEGORY + ['is_default_packing_material_category' => true]
+        );
         $this->checkFields($category, self::CATEGORY, '包装耗材分类');
         if ($category->children()->where('category_type', 'item')->lockForUpdate()->exists()) {
             throw new RuntimeException('包装耗材不是末级物料分类。');

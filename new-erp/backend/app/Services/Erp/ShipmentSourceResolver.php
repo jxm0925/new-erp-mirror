@@ -122,7 +122,12 @@ class ShipmentSourceResolver
                 : app(ProductionMasterDataService::class)->defaultRoutingMatches((int) $line->item_id,
                     $orderLine?->product_id ? (int) $orderLine->product_id : null, $orderLine?->sku_id ? (int) $orderLine->sku_id : null, false);
             if ($matches->count() > 1) $blockers[] = '该产品的默认包装工艺不唯一，请先核对工艺配置。';
-            elseif ($matches->count() === 1) $route = app(ProductionMasterDataService::class)->snapshot($matches->first(), (int) $line->item_id, $this->readFacts ? $line->item : null);
+            elseif ($matches->count() === 1) {
+                $master = app(ProductionMasterDataService::class);
+                // 工位批量预览只需路线结构，不逐行读取提成主档。正式冻结按本行的销售对象解析。
+                $route = $this->readFacts ? $master->snapshot($matches->first(), (int) $line->item_id, $line->item)
+                    : $master->shipmentSnapshot($matches->first(), $line);
+            }
         }
         $firstContent = $this->readFacts ? $this->readFacts->contents->get($line->id, collect())->first()
             : $line->shipment->packingContents()->current()->where('shipment_line_id', $line->id)->orderBy('id')->first();
@@ -249,7 +254,7 @@ class ShipmentSourceResolver
     }
 
     /**
-     * 某库存批次行的直接来源入库事实：采购到货、手工调整，以及携带来源口径的库存调拨入库。
+     * 直接来源包括采购到货、手工调整、期初入库，以及携带来源口径的库存调拨入库。
      * 调拨入库的 cost_source_type 记录其来源口径（见 ShipmentDirectSourcePolicy::TRANSFER_*）。
      */
     public function inboundFactsAt(int $itemId, int $warehouseId, int $locationId, string $batchNo): \Illuminate\Database\Query\Builder
@@ -261,6 +266,8 @@ class ShipmentSourceResolver
             ->where(fn ($types) => $types->where(fn ($purchase) => $purchase->where('inbound.source_type', 'purchase_receipt')
                 ->whereIn('tx.transaction_type', ['purchase_receipt_posting', 'purchase_receipt_quality_release']))
                 ->orWhere(fn ($stock) => $stock->where('inbound.source_type', 'inventory_adjustment')->where('tx.source_type', 'inventory_adjustment')->where('tx.transaction_type', 'manual_adjustment'))
+                ->orWhere(fn ($opening) => $opening->where('inbound.source_type', 'opening_inventory')
+                    ->where('tx.source_type', 'opening_inventory')->where('tx.transaction_type', 'opening_inbound'))
                 ->orWhere(fn ($transfer) => $transfer->where('inbound.source_type', 'inventory_transfer')
                     ->where(fn ($mode) => $mode->where('tx.transaction_type', 'inventory_transfer')
                         ->orWhere(fn ($split) => $split->where('tx.transaction_type', 'inventory_transfer_inbound')

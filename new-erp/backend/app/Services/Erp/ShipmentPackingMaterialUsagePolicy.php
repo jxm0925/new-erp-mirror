@@ -8,6 +8,12 @@ use App\Models\Erp\Unit;
 /** Actual packing consumption keeps warehouse quantities and measured-use notes separate. */
 final class ShipmentPackingMaterialUsagePolicy
 {
+    /** 库存余额与流水只保留四位。面积向上取整和界面预览须采用同一扣库精度。 */
+    public static function stockPlaces(?Unit $unit): int
+    {
+        return $unit?->allow_decimal ? min(4, (int) $unit->decimal_places) : 0;
+    }
+
     public function snapshot(array $row): ?array
     {
         $dimensions = $row['usage_dimensions'] ?? [];
@@ -18,10 +24,11 @@ final class ShipmentPackingMaterialUsagePolicy
         foreach ($dimensions as $axis => $value) {
             if ($value === null || $value === '') continue;
             $text = is_float($value) && is_finite($value) ? rtrim(rtrim(sprintf('%.10F', $value), '0'), '.') : (is_string($value) || is_int($value) ? trim((string) $value) : '');
-            if (! preg_match('/^\d{1,10}(?:\.\d{1,2})?$/D', $text) || bccomp($text, '0', 2) <= 0) {
-                $this->fail('实际用料尺寸必须大于0，且最多保留两位小数；未知尺寸请留空。');
+            $scale = $axis === 'thickness_mm' ? 3 : 2;
+            if (! preg_match('/^\d{1,10}(?:\.\d{1,'.$scale.'})?$/D', $text) || bccomp($text, '0', $scale) <= 0) {
+                $this->fail('实际用料尺寸必须大于 0，长宽最多两位小数，厚度最多三位小数。未知尺寸请留空。');
             }
-            $normalized[$axis] = bcadd($text, '0', 2);
+            $normalized[$axis] = bcadd($text, '0', $scale);
         }
         $remark = $row['usage_remark'] ?? null;
         if ($remark !== null && ! is_string($remark)) $this->fail('实际用料备注必须是文字。');
@@ -33,8 +40,8 @@ final class ShipmentPackingMaterialUsagePolicy
     }
 
     /**
-     * 木板按面积扣库存：所有裁切块面积之和 ÷ 整张板面积 = 耗用张数，成本仍按所选批次单价过账。
-     * 余板“回库”只扣用掉的面积（按库存单位精度向上取），余下的留在原批次；“损耗”按开用的整张扣，余板记为损耗面积。
+     * 板材以裁切面积占单片面积的比例换算耗用量，成本仍按所选批次单价过账。
+     * 余板回库按库存单位精度向上取，余下的留在原批次。算损耗时按开用的整片扣，余板计入损耗面积。
      */
     public function areaUsage(array $row, string $quantity, ?Unit $unit): ?array
     {
@@ -42,7 +49,7 @@ final class ShipmentPackingMaterialUsagePolicy
         if ($area === null) return null;
         if (! is_array($area) || array_diff(array_keys($area), ['board_length_mm', 'board_width_mm', 'pieces', 'remnant']) !== [])
             $this->fail('按面积用料只支持整板长宽、裁切块和余板处理方式。');
-        if (! empty($row['physical_material_ids'])) $this->fail('实物板料按整张领用，不能再按面积扣减。');
+        if (! empty($row['physical_material_ids'])) $this->fail('实物板材按整片领用，不能再按面积扣减。');
         if (! in_array($area['remnant'] ?? null, ['return', 'loss'], true)) $this->fail('请选择余板回库或算损耗。');
         $boardLength = $this->positive($area['board_length_mm'] ?? null, '整板长度');
         $boardWidth = $this->positive($area['board_width_mm'] ?? null, '整板宽度');
@@ -59,14 +66,25 @@ final class ShipmentPackingMaterialUsagePolicy
             $normalized[] = ['length_mm' => $length, 'width_mm' => $width, 'qty' => $count];
         }
         $board = bcmul($boardLength, $boardWidth, 4);
-        $boards = bcdiv($used, $board, 8);
-        $places = $unit && $unit->allow_decimal ? (int) $unit->decimal_places : 0;
-        $expected = $area['remnant'] === 'loss' ? $this->ceil($boards, 0) : $this->ceil($boards, $places);
+        $boards = bcdiv($used, $board, 18);
+        $places = self::stockPlaces($unit);
+        $whole = $area['remnant'] === 'loss';
+        $consumedBoards = $this->ceil($boards, $whole ? 0 : $places);
+        $consumedArea = bcmul($consumedBoards, $board, 4);
+        $expected = $consumedBoards;
+        if ($unit?->isAreaMeasure()) {
+            // 按面积记账时整片仅决定损耗范围。库存单位数量由实际面积与该单位折合的平方米数决定。
+            $perUnit = bcmul(CuttingQuantityCalculator::metricFactor($unit->cuttingSpec()), '1000000', 8);
+            $expected = $this->ceil(bcdiv($whole ? $consumedArea : $used, $perUnit, 24), $places);
+            if (!$whole) $consumedBoards = bcadd($boards, '0', 8);
+        } elseif ($unit?->isLengthMeasure() || $unit?->isLengthPiece()) {
+            $this->fail('长度单位不能按板材面积登记实耗。');
+        }
         if (bccomp($quantity, $expected, 8) !== 0)
-            $this->fail('按面积计算本次应耗用 '.rtrim(rtrim($expected, '0'), '.').'（'.($area['remnant'] === 'loss' ? '余板算损耗，按整张扣' : '余板回库，按面积扣').'），请核对实际耗用数量。');
-        $consumedArea = bcmul($expected, $board, 4);
+            $this->fail('按面积计算本次应耗用 '.rtrim(rtrim($expected, '0'), '.').($unit?->unit_name ?? '')
+                .'（'.($area['remnant'] === 'loss' ? '余板算损耗，按整片扣' : '余板回库，按面积扣').'），请核对实际耗用数量。');
         return ['board_length_mm' => $boardLength, 'board_width_mm' => $boardWidth, 'pieces' => $normalized, 'remnant' => $area['remnant'],
-            'used_area_m2' => bcdiv($used, '1000000', 4), 'consumed_boards' => $expected,
+            'used_area_m2' => bcdiv($used, '1000000', 4), 'consumed_boards' => $consumedBoards,
             'loss_area_m2' => $area['remnant'] === 'loss' ? bcdiv(bcsub($consumedArea, $used, 4), '1000000', 4) : '0.0000'];
     }
 
@@ -80,7 +98,7 @@ final class ShipmentPackingMaterialUsagePolicy
     private function ceil(string $value, int $places): string
     {
         $rounded = bcadd($value, '0', $places);
-        if (bccomp($rounded, $value, 8) < 0) $rounded = bcadd($rounded, $places > 0 ? '0.'.str_repeat('0', $places - 1).'1' : '1', $places);
+        if (bccomp($rounded, $value, 24) < 0) $rounded = bcadd($rounded, $places > 0 ? '0.'.str_repeat('0', $places - 1).'1' : '1', $places);
         return bcadd($rounded, '0', 8);
     }
 
@@ -89,7 +107,7 @@ final class ShipmentPackingMaterialUsagePolicy
         if (bccomp($quantity, '0', 8) <= 0 || bccomp($quantity, $available, 8) > 0) $this->fail('实际包装耗用必须大于0且不能超过所选库存来源的可用数量。');
         if (! $unit || $unit->status !== 'enabled' || ! is_numeric($unit->decimal_places)
             || (int) $unit->decimal_places < 0 || (int) $unit->decimal_places > 8) $this->fail('实际包装耗用必须使用已维护计量精度的启用库存单位。');
-        $places = $unit->allow_decimal ? (int) $unit->decimal_places : 0;
+        $places = self::stockPlaces($unit);
         if (bccomp($quantity, bcadd($quantity, '0', $places), 8) !== 0) {
             $this->fail("库存单位 {$unit->unit_name} 的实际耗用最多保留{$places}位小数，不能用理论份额代替实物耗用。");
         }

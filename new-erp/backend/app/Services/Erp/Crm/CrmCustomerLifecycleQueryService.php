@@ -15,6 +15,7 @@ use App\Services\Erp\FinanceCashDocumentReadAccessService;
 use App\Services\Erp\Manufacturing\WorkOrderQueryService;
 use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use App\Services\Erp\SalesOrderVisibilityService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -146,9 +147,11 @@ final class CrmCustomerLifecycleQueryService
         })->with('order:id,sales_order_no');
         $page = $query->orderByDesc('reported_at')->orderByDesc('id')
             ->paginate((int) ($filters['per_page'] ?? 10), ['*'], 'page', (int) ($filters['page'] ?? 1));
+        $issues = array_column(app(SystemSettingService::class)->aftersalesOptionRows('issue_types'), 'label', 'code');
         $page->through(fn (AftersalesCase $case) => [
             'id' => $case->id, 'case_no' => $case->case_no, 'order_id' => $case->sales_order_id,
             'sales_order_no' => $case->order?->sales_order_no, 'issue_type' => $case->issue_type,
+            'issue_type_label' => $issues[$case->issue_type] ?? $case->issue_type,
             'description' => $case->description, 'status' => $case->status, 'result' => $case->result,
             'reported_at' => $case->reported_at?->toDateTimeString(), 'closed_at' => $case->closed_at?->toDateTimeString(),
             'can_view' => true, 'order_can_view' => true,

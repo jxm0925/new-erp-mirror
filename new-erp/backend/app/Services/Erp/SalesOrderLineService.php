@@ -38,12 +38,22 @@ class SalesOrderLineService
         $drawings = app(SalesOrderConfirmedDrawingService::class);
         $confirmedDrawingSelections ??= $drawings->prepare($order, $lines, $actor, protectedLineSplits: $protectedLineSplits);
 
-        $pending = $configurable = [];
+        $pending = $configurable = $productDrafts = [];
         foreach (array_values($lines) as $index => $line) {
             $line = app(SalesCostVisibilityService::class)->redact($line);
             $existing = !empty($line['id'])
                 ? $order->lines()->lockForUpdate()->findOrFail($line['id'])
                 : null;
+            if ($order->order_status === 'draft' && $existing && (int) $existing->sku_id === (int) $line['sku_id']
+                && ($existing->configuration_snapshot['bom_option_source'] ?? null) === 'product') {
+                // 同名同值也可能代表不同的用料条件，只有明确切换且提交整组选项才允许换来源。
+                $productDrafts[$index] = ($line['use_current_bom_options'] ?? false) === true;
+                if ($productDrafts[$index] && !is_array($line['configuration_snapshot']['bom_options'] ?? null)) {
+                    throw ValidationException::withMessages(["lines.$index.configuration_snapshot.bom_options" => '请提交当前 BOM 的选配。']);
+                }
+            } elseif (!empty($line['use_current_bom_options'])) {
+                throw ValidationException::withMessages(["lines.$index.use_current_bom_options" => '只有原商品选配草稿行可以切换到当前 BOM。']);
+            }
             [$data, $splitSource] = $this->prepareLine($order, $line, $index, $existing, $preservedLineIds, $protectedLineSplits);
             $drawingSource = $existing ?: ($splitSource && (int) $splitSource->sku_id === (int) $line['sku_id'] ? $splitSource : null);
             // 所有行都在此按服务端解析结果冻结，不能让新行、拆行或保留行直接采信客户端提交的文件快照。
@@ -53,7 +63,7 @@ class SalesOrderLineService
         }
 
         // 只按服务端已解析的实际物料批量取选配。仅改价或增量的保留行不能按当前 BOM 重算。
-        $options = $this->options->prepare($configurable, $order->order_status !== 'draft');
+        $options = $this->options->prepare($configurable, $order->order_status !== 'draft', productDrafts: $productDrafts);
         foreach ($pending as $index => [$existing, $data]) {
             $data = array_replace($data, $options[$index] ?? []);
             if ($existing) {
@@ -82,6 +92,32 @@ class SalesOrderLineService
                 $draftLineUuid
             );
         }
+    }
+
+    /** 正式改单预览、提交时就校验新行和改选行，避免无效选配进入审批。保留行沿用原有的生产事实。 */
+    public function prepareChangeOptions(SalesOrder $order, array $lines, array $splits): array
+    {
+        $current = $order->lines->keyBy('id');
+        $changed = [];
+        foreach ($lines as $index => $line) {
+            if (!empty($line['use_current_bom_options'])) {
+                throw ValidationException::withMessages(["lines.$index.use_current_bom_options" => '正式订单不能按草稿切换选配来源。']);
+            }
+            $old = $current->get((int) ($line['id'] ?? 0));
+            if ($old && (int) $old->sku_id === (int) $line['sku_id'] && (int) $old->product_id === (int) $line['product_id']) {
+                $stored = $old->bomConfiguration();
+                $configuration = $this->configurationSnapshot($line, $stored);
+                if ($this->sameOptions($configuration, $stored)) continue;
+            }
+            [$changed[$index]] = $this->prepareLine($order, $line, $index, $old, [], $splits);
+        }
+        foreach ($this->options->prepare($changed) as $index => $update) {
+            // 默认值要一并进入差异和审核快照。正式落单仍按锁定的业务数据再次校验。
+            foreach (['configuration_snapshot', 'electric', 'need_pump'] as $field) {
+                $lines[$index][$field] = $update[$field];
+            }
+        }
+        return $lines;
     }
 
     /** 拆分后的已发行仍按原价计算。预览复用正式行的计价和扣减方向，不采信客户端的小计或行类型。 */
@@ -206,7 +242,7 @@ class SalesOrderLineService
         $previous = $existing?->configuration_snapshot;
         if ($previous && (int) $existing->sku_id !== (int) $sku->id) {
             // 换 SKU 不得继承旧版用料选项和电气值，报价有效期等其他配置仍沿用原合并规则。
-            unset($previous['bom_options'], $previous['bom_option_labels'], $previous['electric'], $previous['need_pump']);
+            unset($previous['bom_options'], $previous['bom_option_labels'], $previous['bom_option_source'], $previous['electric'], $previous['need_pump']);
         }
         $configuration = $this->configurationSnapshot($line, $previous);
         $isCustomized = $configuration['is_customized'];
@@ -339,11 +375,18 @@ class SalesOrderLineService
         $configuration = array_key_exists('configuration_snapshot', $line) && $line['configuration_snapshot'] === null
             ? []
             : array_replace($storedConfiguration ?? [], $incoming);
-        unset($configuration['bom_option_labels']);
+        // 来源决定能否沿用历史选项，不能从请求直接继承；只有同一 SKU 的原始快照有此权限。
+        unset($configuration['bom_option_labels'], $configuration['bom_option_source']);
         if (is_array($configuration['bom_options'] ?? null)) {
             $configuration['bom_options'] = array_filter($configuration['bom_options'],
                 static fn ($value) => $value !== null && (!is_string($value) || trim($value) !== ''));
             if (!$configuration['bom_options']) unset($configuration['bom_options']);
+        }
+        if (($storedConfiguration['bom_option_source'] ?? null) === 'product'
+            && $this->sameOptions($configuration, $storedConfiguration)) {
+            $configuration['bom_option_source'] = 'product';
+            $configuration['bom_options'] = $storedConfiguration['bom_options'];
+            $configuration['bom_option_labels'] = $storedConfiguration['bom_option_labels'];
         }
         $value = fn (string $field, mixed $default = null) => array_key_exists($field, $line)
             ? $line[$field]
@@ -364,6 +407,17 @@ class SalesOrderLineService
             'is_special_customized' => (bool) $value('is_special_customized', false),
             'special_custom_description' => $description === '' ? null : $description,
         ] + $configuration + ['cut_requirements' => []];
+    }
+
+    private function sameOptions(array $current, array $stored): bool
+    {
+        // MySQL JSON 会调整对象键序。值的类型仍须完全一致，避免数字、布尔值冒充已冻结的字符串。
+        $after = $current['bom_options'] ?? [];
+        $before = $stored['bom_options'] ?? [];
+        if (!is_array($after) || !is_array($before)) return false;
+        ksort($after);
+        ksort($before);
+        return $after === $before;
     }
 
     private function lineType(Sku $sku, Product $product, ?string $legacyGoodsType): string

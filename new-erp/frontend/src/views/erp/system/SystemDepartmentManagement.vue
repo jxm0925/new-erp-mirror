@@ -96,7 +96,17 @@
             @click="openDepartment(node)"
           >
             <i :class="node.parent_legacy_id ? 'el-icon-folder' : 'el-icon-office-building'" class="node-type-icon" />
-            <span class="node-name" :title="node.name">{{ node.name }}</span>
+            <span class="node-caption">
+              <span class="node-name">{{ node.name }}</span>
+              <span
+                v-if="node.resolvedTradeType"
+                class="badge-tag"
+                :class="node.resolvedTradeType.inherited ? 'badge-dark' : 'badge-green'"
+                :title="node.resolvedTradeType.inherited ? '跟随上级' : '本部门设置'"
+              >
+                {{ node.resolvedTradeType.value }}
+              </span>
+            </span>
             <span class="node-status" :class="{ disabled: node.status !== 'normal' }">
               {{ node.status === 'normal' ? '启用' : '停用' }}
             </span>
@@ -139,6 +149,14 @@
             <dt>部门负责人：</dt><dd>{{ principalNames || '未设置' }}</dd>
             <dt>排序号：</dt><dd class="code-mono">{{ current.sort || 0 }}</dd>
             <dt>上级部门：</dt><dd>{{ parentName(current) }}</dd>
+            <dt>贸易归属：</dt>
+            <dd>
+              <template v-if="currentTradeType">
+                <span class="badge-tag" :class="currentTradeType.inherited ? 'badge-dark' : 'badge-green'">{{ currentTradeType.value }}</span>
+                <small v-if="currentTradeType.inherited">跟随上级</small>
+              </template>
+              <span v-else class="empty-text">未设置</span>
+            </dd>
             <dt>部门成员：</dt><dd><span class="member-highlight">{{ current.member_count || 0 }}</span> 名在册员工</dd>
             <dt>状态：</dt><dd><el-switch :value="current.status === 'normal'" active-color="#008b4b" disabled /></dd>
             <dt>部门编号：</dt><dd class="code-mono">{{ current.legacy_id }}</dd>
@@ -308,6 +326,12 @@
           <el-form-item label="显示排序号">
             <el-input-number v-model="departmentForm.sort" controls-position="right" :min="-999999" :max="999999" style="width: 100%;" />
           </el-form-item>
+          <el-form-item label="贸易归属类型" prop="trade_type" class="trade-field">
+            <el-select v-model="departmentForm.trade_type" clearable placeholder="跟随上级 / 不设置" style="width: 100%;">
+              <el-option label="跟随上级 / 不设置" value="" />
+              <el-option v-for="type in ['内贸销售', '内贸业务', '外贸']" :key="type" :label="type" :value="type" />
+            </el-select>
+          </el-form-item>
         </div>
       </el-form>
       <span slot="footer" class="dialog-footer">
@@ -334,7 +358,7 @@ import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import { departmentTree, flatDepartmentTree, newSystemCommand, systemMutation, systemTime, systemFormCommand } from '@/utils/systemManagement'
 import '@/styles/system-management.css'
 
-const emptyDepartment = () => ({ legacy_id: null, name: '', parent_legacy_id: 0, status: 'normal', sort: 0 })
+const emptyDepartment = () => ({ legacy_id: null, name: '', parent_legacy_id: 0, status: 'normal', sort: 0, trade_type: '' })
 
 export default {
   mixins: [createTabRefreshMixin(function () {
@@ -376,9 +400,17 @@ export default {
     }
   }),
   computed: {
+    departmentById() {
+      return new Map(this.departments.map(dept => [Number(dept.legacy_id), dept]))
+    },
+    currentTradeType() {
+      return this.resolvedTradeType(this.current)
+    },
     filteredTree() {
       const keyword = this.keyword.trim()
-      return flatDepartmentTree(this.departments).filter(item => !keyword || item.name.includes(keyword))
+      return flatDepartmentTree(this.departments)
+        .filter(item => !keyword || item.name.includes(keyword))
+        .map(node => ({ ...node, resolvedTradeType: this.resolvedTradeType(node) }))
     },
     parentOptions() {
       return [{ value: 0, label: '无上级部门' }, ...departmentTree(this.departments, this.departmentForm.legacy_id)]
@@ -427,6 +459,20 @@ export default {
     }
   },
   methods: {
+    resolvedTradeType(node) {
+      const visited = new Set()
+      let cursor = node
+      while (cursor) {
+        const value = (cursor.trade_type || '').trim()
+        if (value) return { value, inherited: cursor !== node }
+
+        visited.add(Number(cursor.legacy_id))
+        const parentId = Number(cursor.parent_legacy_id)
+        if (!Number.isFinite(parentId) || parentId <= 0 || visited.has(parentId)) break
+        cursor = this.departmentById.get(parentId)
+      }
+      return null
+    },
     async load(preferredId = this.current?.legacy_id, { preserveView = false } = {}) {
       const serial = ++this.loadSerial
       this.loading = true
@@ -526,7 +572,7 @@ export default {
     },
     openDepartmentForm(row, parent = 0) {
       this.resetDepartmentForm()
-      this.departmentForm = row ? { ...emptyDepartment(), ...row } : { ...emptyDepartment(), parent_legacy_id: parent }
+      this.departmentForm = row ? { ...emptyDepartment(), ...row, trade_type: row.trade_type || '' } : { ...emptyDepartment(), parent_legacy_id: parent }
       this.formCommand = newSystemCommand()
       this.departmentFormVisible = true
     },
@@ -534,9 +580,10 @@ export default {
       if (this.saving || !(await this.$refs.departmentForm.validate().catch(() => false))) return
       this.saving = true
       try {
+        const { legacy_id, name, parent_legacy_id, status, sort, trade_type, business_version } = this.departmentForm
         const payload = {
-          ...this.departmentForm,
-          ...(this.departmentForm.legacy_id ? { expected_version: this.departmentForm.business_version } : {})
+          legacy_id, name, parent_legacy_id, status, sort, trade_type: trade_type || null,
+          ...(legacy_id ? { expected_version: business_version } : {})
         }
         this.formCommandState = systemFormCommand(this.formCommandState, payload, this.formCommand)
         const { data } = await saveDepartment({ ...payload, client_command_id: this.formCommandState.id })
@@ -563,7 +610,7 @@ export default {
           confirmButtonText: '删除',
           confirmButtonClass: 'el-button--danger'
         })
-      } catch (_) {
+      } catch {
         return
       }
       this.saving = true
@@ -867,10 +914,15 @@ export default {
   color: #008b4b;
   font-size: 16px;
 }
+.node-caption {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+}
 .node-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   font-size: 13px;
 }
 .node-status {
@@ -1016,6 +1068,11 @@ export default {
   margin: 0;
   color: #1e293b;
   overflow-wrap: anywhere;
+}
+.info-dl dd small {
+  display: inline-block;
+  color: #64748b;
+  margin-inline-start: 4px;
 }
 .fw-bold {
   font-weight: 600;
@@ -1200,6 +1257,9 @@ export default {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 18px;
+}
+.trade-field {
+  grid-column: 1 / -1;
 }
 .btn-theme-submit {
   background: #008b4b !important;

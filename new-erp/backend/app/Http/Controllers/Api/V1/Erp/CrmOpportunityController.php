@@ -36,12 +36,13 @@ final class CrmOpportunityController extends Controller
         if ($canView) $this->opportunities->applyVisible($query, $actor);
         else $query->whereRaw('1 = 0');
         $department = $staff->departmentOf((int) $actor->legacy_id);
+        $metadata = CrmNineStepCatalog::metadataForDepartment('opportunity', $department);
         $abilities = [];
         foreach (['view', 'create', 'edit', 'stage', 'lose', 'follow', 'file', 'order'] as $action) $abilities[$action] = $access->can($actor, 'crm.opportunity.'.$action);
         return response()->json(['data' => [
-            ...CrmNineStepCatalog::metadata('opportunity'), 'stages' => array_column(CrmNineStepCatalog::stages('opportunity'), 'label', 'value'), 'statuses' => CrmOpportunityApplicationService::STATUSES,
+            ...$metadata, 'stages' => array_column($metadata['nine_step_stages'], 'label', 'value'), 'statuses' => CrmOpportunityApplicationService::STATUSES,
             'file_categories' => CrmOpportunityApplicationService::FILE_CATEGORIES, 'file_statuses' => CrmOpportunityApplicationService::FILE_STATUSES,
-            'currencies' => array_values(array_unique(array_merge(['CNY', 'USD', 'EUR', 'HKD'], (clone $query)->distinct()->pluck('currency')->all()))),
+            'currency_filters' => array_values(array_unique(array_merge($metadata['currencies'], (clone $query)->distinct()->pluck('currency')->filter()->all()))),
             'business_lines' => CrmBusinessLineOptions::forVisibleRecords(opportunities: $query),
             'current_user' => ['id' => (int) $actor->legacy_id, 'name' => ($actor->nickname ?? null) ?: $actor->username,
                 'department_legacy_id' => $department, 'department_name' => $access->departmentName($department),
@@ -69,7 +70,7 @@ final class CrmOpportunityController extends Controller
             'expected_close_to' => ['nullable', 'date_format:Y-m-d', Rule::when($request->filled('expected_close_from'), 'after_or_equal:expected_close_from')],
             'collaboratable' => 'nullable|boolean', 'customer_pool' => 'nullable|string|max:80',
         ] + $this->pageRules() + $this->idsRules() + CrmListViewQueryService::rules('opportunities'));
-        $query = CrmOpportunity::query()->with(['customer', 'latestFollowup']);
+        $query = CrmOpportunity::query()->with('customer');
         $this->opportunities->applyVisible($query, $actor);
         if (! empty($data['department_legacy_id'])) {
             $query->whereIn('department_legacy_id', app(\App\Services\Erp\Crm\CrmAssignmentAccessService::class)->expandDepartments([(int) $data['department_legacy_id']]));
@@ -117,7 +118,8 @@ final class CrmOpportunityController extends Controller
             'expected_amounts' => $amounts, 'stage_counts' => array_replace(array_fill_keys(array_column(CrmNineStepCatalog::stages('opportunity'), 'value'), 0), $stageCounts->map(fn ($value) => (int) $value)->all())];
         $query->orderByDesc('id');
         CrmListViewQueryService::apply($query, $data);
-        $page = $query->paginate((int) ($data['per_page'] ?? 10))->through(fn ($opportunity) => $this->opportunities->present($opportunity, $actor));
+        $page = $query->paginate((int) ($data['per_page'] ?? 10), total: $tabs[$tab]);
+        $page->setCollection($this->opportunities->presentMany($page->getCollection(), $actor));
         return response()->json($page->toArray() + ['tabs' => $tabs] + $summary);
     }
 
@@ -125,6 +127,21 @@ final class CrmOpportunityController extends Controller
     {
         $actor = $this->user($request, 'view');
         return response()->json(['data' => $this->opportunities->present($this->opportunities->visible($id, $actor), $actor)]);
+    }
+
+    public function suggestName(Request $request)
+    {
+        $actor = app(AuthContextService::class)->currentUser($request);
+        abort_unless($actor, 401, '未登录');
+        $access = app(CrmCustomerAccessService::class);
+        abort_unless($access->can($actor, 'crm.opportunity.create') || $access->can($actor, 'crm.opportunity.edit'),
+            403, '没有创建或编辑商机的权限。');
+        $data = $request->validate([
+            'customer_id' => 'nullable|integer|min:1', 'source_lead_id' => 'nullable|integer|min:1',
+            'opportunity_id' => 'nullable|integer|min:1', 'business_line' => 'nullable|string|max:120',
+            'trade_type' => 'nullable|string|max:80', 'demand_summary' => 'nullable|string|max:5000',
+        ]);
+        return response()->json(['data' => $this->opportunities->suggestName($data, $actor)]);
     }
 
     public function store(Request $request)
@@ -236,12 +253,18 @@ final class CrmOpportunityController extends Controller
 
     private function opportunityData(Request $request, bool $editing): array
     {
+        // 老版转商机会复制整段需求，超长副本应在 160 字的入参校验前丢弃。
+        $name = $request->input('name');
+        if (is_string($name) && mb_strlen($name) > 32 && $name === $request->input('demand_summary')) {
+            $request->merge(['name' => null]);
+        }
         $rules = [
             'version' => ($editing ? 'required' : 'nullable').'|integer|min:1', 'reason' => ($editing ? 'required' : 'nullable').'|string|max:5000',
             'request_key' => ($editing ? 'nullable' : 'required').'|string|max:64', 'customer_id' => ($editing ? 'nullable' : 'required').'|integer|min:1',
-            'source_lead_id' => 'nullable|integer|min:1', 'source_lead_version' => ($editing ? 'nullable' : 'required_with:source_lead_id').'|integer|min:1',
-            'name' => 'required|string|max:160', 'contact_id' => 'nullable|integer|min:1', 'owner_legacy_id' => 'nullable|integer|min:1', 'business_line' => 'nullable|string|max:120',
-            'expected_amount' => self::EXPECTED_AMOUNT_RULE, 'currency' => 'nullable|string|size:3',
+            'source_lead_id' => 'nullable|integer|min:1', 'source_lead_version' => ($editing ? 'nullable' : 'nullable|required_with:source_lead_id').'|integer|min:1',
+            'name' => 'nullable|string|max:160', 'regenerate_name' => 'nullable|boolean', 'name_previewed' => 'nullable|boolean',
+            'contact_id' => 'nullable|integer|min:1', 'owner_legacy_id' => 'nullable|integer|min:1', 'business_line' => 'nullable|string|max:120',
+            'expected_amount' => self::EXPECTED_AMOUNT_RULE, 'currency' => 'nullable|string|max:3',
             'expected_close_date' => 'nullable|date_format:Y-m-d', 'demand_summary' => 'nullable|string|max:5000',
             'customer_pool' => 'nullable|string|max:80', 'trade_type' => 'nullable|string|max:80',
             'next_contact_at' => 'nullable|date', 'next_plan' => 'nullable|string|max:5000', 'files' => 'nullable|array|max:30',

@@ -17,11 +17,11 @@
       <svg class="alert-info-icon" viewBox="0 0 20 20" fill="currentColor" width="16" height="16">
         <path fill-rule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-7-4a1 1 0 1 1-2 0 1 1 0 0 1 2 0ZM9 9a.75.75 0 0 0 0 1.5h.253a.25.25 0 0 1 .247.25v3.25a.75.75 0 0 0 1.5 0v-3.5A1.75 1.75 0 0 0 9.25 9H9Z" clip-rule="evenodd" />
       </svg>
-      <span>发票登记仅用于记录发票信息，后续需在【发票匹配】中与采购订单、入库单等单据进行匹配后，才能进行付款分配。</span>
+      <span>保存草稿后，按发票币种匹配同一供应商的采购结算单，确认前请上传发票扫描件。</span>
     </div>
 
     <!-- 主表单 -->
-    <el-form ref="form" :model="form" :rules="rules" label-width="112px" class="invoice-form" size="small">
+    <el-form ref="form" :model="form" :rules="rules" label-width="112px" class="invoice-form" size="small" @submit.native.prevent>
       <section class="form-grid">
         <!-- 左侧卡片：发票基本信息 -->
         <article class="form-card">
@@ -65,6 +65,7 @@
           <el-form-item label="开票日期" prop="invoice_date" required>
             <el-date-picker
               v-model="form.invoice_date"
+              @change="loadCurrencies"
               :disabled="!editable"
               type="date"
               value-format="yyyy-MM-dd"
@@ -84,8 +85,11 @@
             />
           </el-form-item>
 
-          <el-form-item label="币种">
-            <el-input value="人民币 CNY" disabled class="disabled-input" />
+          <el-form-item label="币种" prop="currency" required>
+            <el-select v-model="form.currency" :loading="loadingCurrencies" :disabled="!editable || Boolean(form.allocations && form.allocations.length)" style="width: 100%">
+              <el-option v-for="c in currencies" :key="c.currency_code" :value="c.currency_code" :label="c.currency_code + ' ' + c.currency_name" />
+            </el-select>
+            <div v-if="rateHint" class="rate-hint" :class="{ missing: !hasRate }">{{ rateHint }}</div>
           </el-form-item>
         </article>
 
@@ -95,19 +99,19 @@
 
           <el-form-item label="未税金额" prop="amount_excl_tax" required>
             <el-input :value="settlementAmount(form.amount_excl_tax)" disabled placeholder="由税率明细自动汇总">
-              <template slot="append">CNY</template>
+              <template slot="append">{{ form.currency }}</template>
             </el-input>
           </el-form-item>
 
           <el-form-item label="税额" prop="tax_amount" required>
             <el-input :value="settlementAmount(form.tax_amount)" disabled placeholder="由税率明细自动计算">
-              <template slot="append">CNY</template>
+              <template slot="append">{{ form.currency }}</template>
             </el-input>
           </el-form-item>
 
           <el-form-item label="价税合计" required>
             <el-input :value="form.amount_incl_tax ? money(form.amount_incl_tax) : '0.00'" disabled class="disabled-input">
-              <template slot="append">CNY</template>
+              <template slot="append">{{ form.currency }}</template>
             </el-input>
           </el-form-item>
 
@@ -119,9 +123,9 @@
                   <tr>
                     <th class="th-index">序号</th>
                     <th class="th-rate">税率(%)</th>
-                    <th class="th-amount">含税金额（CNY）</th>
-                    <th class="th-amount">未税金额（CNY）</th>
-                    <th class="th-tax">税额（CNY）</th>
+                    <th class="th-amount">含税金额（{{ form.currency }}）</th>
+                    <th class="th-amount">未税金额（{{ form.currency }}）</th>
+                    <th class="th-tax">税额（{{ form.currency }}）</th>
                     <th class="th-op">操作</th>
                   </tr>
                 </thead>
@@ -130,12 +134,7 @@
                     <td class="col-center">{{ index + 1 }}</td>
                     <td class="col-center">
                       <el-select v-model="row.tax_rate" :disabled="!editable" size="small" placeholder="选择税率" class="cell-select-rate" @change="syncTaxRow(row)">
-                        <el-option label="0%" :value="0" />
-                        <el-option label="1%" :value="1" />
-                        <el-option label="3%" :value="3" />
-                        <el-option label="6%" :value="6" />
-                        <el-option label="9%" :value="9" />
-                        <el-option label="13%" :value="13" />
+                        <el-option v-for="rate in taxRateOptions(row.tax_rate)" :key="rate" :label="rate + '%'" :value="rate" />
                       </el-select>
                     </td>
                     <td class="col-center">
@@ -211,7 +210,7 @@
             <!-- 文件列表 -->
             <div v-if="attachmentsBy('invoice_scan').length" class="attachment-file-list">
               <div v-for="item in attachmentsBy('invoice_scan')" :key="item.id || item.original_name" class="file-item-row">
-                <div class="badge-tag badge-red">Pdf</div>
+                <div class="badge-tag" :data-type="attachmentBadge(item)">{{ attachmentBadge(item) }}</div>
                 <div class="file-info-block">
                   <span class="file-title" :title="item.original_name">{{ item.original_name }}</span>
                   <span class="file-size-text">{{ formatSize(item.file_size || item.size) }}</span>
@@ -257,7 +256,7 @@
             <!-- 文件列表 -->
             <div v-if="attachmentsBy('reconciliation_voucher').length" class="attachment-file-list">
               <div v-for="item in attachmentsBy('reconciliation_voucher')" :key="item.id || item.original_name" class="file-item-row">
-                <div class="badge-tag badge-primary">Pdf</div>
+                <div class="badge-tag" :data-type="attachmentBadge(item)">{{ attachmentBadge(item) }}</div>
                 <div class="file-info-block">
                   <span class="file-title" :title="item.original_name">{{ item.original_name }}</span>
                   <span class="file-size-text">{{ formatSize(item.file_size || item.size) }}</span>
@@ -303,7 +302,7 @@
             <!-- 文件列表 -->
             <div v-if="attachmentsBy('other').length" class="attachment-file-list">
               <div v-for="item in attachmentsBy('other')" :key="item.id || item.original_name" class="file-item-row">
-                <div class="badge-tag badge-green">Xl</div>
+                <div class="badge-tag" :data-type="attachmentBadge(item)">{{ attachmentBadge(item) }}</div>
                 <div class="file-info-block">
                   <span class="file-title" :title="item.original_name">{{ item.original_name }}</span>
                   <span class="file-size-text">{{ formatSize(item.file_size || item.size) }}</span>
@@ -338,11 +337,11 @@
           </div>
 
           <div class="check-item">
-            <svg class="check-svg pass" viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
+            <svg :class="['check-svg', hasRate ? 'pass' : 'fail']" viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
               <path fill-rule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.857-9.809a.75.75 0 0 0-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 1 0-1.06 1.061l2.5 2.5a.75.75 0 0 0 1.137-.089l4-5.5Z" clip-rule="evenodd" />
             </svg>
             <span class="chk-label">币种</span>
-            <span class="chk-val">人民币 (CNY)</span>
+            <span class="chk-val">{{ form.currency }}</span>
           </div>
 
           <div class="check-item">
@@ -364,7 +363,7 @@
               <path fill-rule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM8.28 7.22a.75.75 0 0 0-1.06 1.06L8.94 10l-1.72 1.72a.75.75 0 1 0 1.06 1.06L10 11.06l1.72 1.72a.75.75 0 1 0 1.06-1.06L11.06 10l1.72-1.72a.75.75 0 0 0-1.06-1.06L10 8.94 8.28 7.22Z" clip-rule="evenodd" />
             </svg>
             <span class="chk-label">金额限制</span>
-            <span class="chk-val">单张发票价税合计不超过 1,000,000.00 CNY</span>
+            <span class="chk-val">{{ limitText }}</span>
           </div>
         </div>
 
@@ -378,7 +377,7 @@
     </section>
 
     <!-- 选择供应商弹窗 -->
-    <el-dialog title="选择供应商" :visible.sync="pickerVisible" width="884px" top="18vh" :close-on-click-modal="false" class="supplier-picker-dialog">
+    <el-dialog title="选择供应商" :visible.sync="pickerVisible" width="min(884px, calc(100vw - 48px))" top="5vh" :close-on-click-modal="false" class="supplier-picker-dialog">
       <div class="picker-filters">
         <label>
           <span>供应商编码 / 名称</span>
@@ -435,8 +434,10 @@
 
 <script>
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import financeRules from '@/mixins/financeRules'
 import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
+import { listPurchase } from '@/api/erp/purchase'
 import { listEntity } from '../../../api/erp/master'
 import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils/documentNumberReservation'
 import { roundInvoiceAmount, invoiceTaxAmount, splitGrossInvoiceAmount, sumInvoiceAmounts } from '../../../utils/financeInvoiceAmount'
@@ -455,7 +456,7 @@ const empty = () => ({
   party_name_snapshot: '',
   invoice_date: '',
   received_date: '',
-  currency: 'CNY',
+  currency: '',
   amount_excl_tax: '',
   tax_amount: '',
   amount_incl_tax: '',
@@ -464,13 +465,16 @@ const empty = () => ({
 })
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, financeRules],
   name: 'FinanceInvoiceForm',
   components: { FilePreviewDialog },
   data: () => ({
     loading: false,
     saving: false,
     reservation: null,
+    currencies: [],
+    baseCurrency: '',
+    loadingCurrencies: false,
     form: empty(),
     taxRows: [emptyTaxRow()],
     pickerVisible: false,
@@ -483,6 +487,7 @@ export default {
     supplierPerPage: 10,
     supplierTotal: 0,
     rules: {
+      currency: [{ required: true, message: '请选择币种', trigger: 'change' }],
       invoice_no: [{ required: true, message: '请输入发票号码', trigger: 'blur' }],
       invoice_type: [{ required: true, message: '请选择发票类型', trigger: 'change' }],
       party_id: [{ required: true, message: '请选择供应商', trigger: 'change' }],
@@ -520,9 +525,32 @@ export default {
       const form = this.form
       return Number(form.amount_incl_tax) > 0 && sumInvoiceAmounts([form.amount_excl_tax, form.tax_amount]) === roundInvoiceAmount(form.amount_incl_tax)
     },
+    currencyOption() {
+      return this.currencies.find(c => c.currency_code === this.form.currency)
+    },
+    hasRate() {
+      return !this.loadingCurrencies && Number(this.currencyOption?.business_exchange_rate) > 0
+    },
+    rateHint() {
+      if (!this.form.currency || this.loadingCurrencies) return ''
+      if (!this.currencyOption) return '当前币种不可用，请核对币种配置'
+      if (!this.hasRate) return '请先在汇率管理维护开票日有效的业务汇率'
+      if (this.form.currency === this.baseCurrency) return ''
+      return `参考汇率 1 ${this.form.currency} = ${Number(this.currencyOption.business_exchange_rate)} ${this.baseCurrency}（${this.currencyOption.exchange_rate_date}）`
+    },
+    limitText() {
+      const limit = this.financeRules.invoice_amount_limit
+      return limit.enabled ? `单张发票价税合计不得超过 ${this.baseCurrency} ${this.money(limit.max_amount_base_currency)}（本位币）` : '未启用单张发票金额限制'
+    },
     amountUnderLimit() {
-      const incl = Number(this.form.amount_incl_tax || 0)
-      return incl <= 1000000
+      const limit = this.financeRules.invoice_amount_limit
+      if (!limit.enabled) return true
+      if (!this.hasRate) return false
+      // 与后端对齐，原币分乘以十位小数汇率后再四舍五入到本位币分。
+      const cents = BigInt(roundInvoiceAmount(this.form.amount_incl_tax || 0).replace('.', ''))
+      const rate = BigInt(roundInvoiceAmount(this.currencyOption.business_exchange_rate, 10).replace('.', ''))
+      const max = BigInt(roundInvoiceAmount(limit.max_amount_base_currency).replace('.', ''))
+      return (cents * rate + 5000000000n) / 10000000000n <= max
     },
     taxDetailValid() {
       const rows = this.taxRows || []
@@ -535,9 +563,27 @@ export default {
   },
   methods: {
     settlementAmount,
+    async loadCurrencies() {
+      const sequence = this._currencySequence = (this._currencySequence || 0) + 1
+      this.loadingCurrencies = true
+      try {
+        const { data } = await listPurchase('currencies', { date: this.form.invoice_date || undefined })
+        if (sequence !== this._currencySequence) return
+        this.currencies = data.data.currencies
+        this.baseCurrency = data.data.base_currency
+        if (!this.form.currency) this.form.currency = this.baseCurrency
+      } catch (e) {
+        if (sequence !== this._currencySequence) return
+        this.currencies = []
+        this.$message.error(e.userMessage || '币种与汇率加载失败，请重新选择开票日期')
+      } finally {
+        if (sequence === this._currencySequence) this.loadingCurrencies = false
+      }
+    },
     async init() {
       this.loading = true
       try {
+        await this.loadFinanceRules()
         if (this.pageRoute.params.id != null) {
           if (!Number.isSafeInteger(this.id) || this.id <= 0) {
             this.$message.error('发票编号无效')
@@ -560,6 +606,7 @@ export default {
           this.reservation = await reserveForCreatePage('finance_invoice', '/finance/invoices/create')
           this.form.document_no = this.reservation.document_no
         }
+        await this.loadCurrencies()
         if (this.editable) await this.loadSuppliers()
       } catch (e) {
         this.$message.error(e.userMessage || '发票页面加载失败')
@@ -572,7 +619,8 @@ export default {
     },
     hydrateTaxRows(rows) {
       const normalized = Array.isArray(rows) ? rows.map(x => ({
-        ...emptyTaxRow(), ...x, amount_incl_tax: x.amount_incl_tax || sumInvoiceAmounts([x.amount_excl_tax, x.tax_amount])
+        ...emptyTaxRow(), ...x, tax_rate: x.tax_rate == null || x.tax_rate === '' ? '' : Number(x.tax_rate),
+        amount_incl_tax: x.amount_incl_tax || sumInvoiceAmounts([x.amount_excl_tax, x.tax_amount])
       })) : []
       const detailExcl = normalized.reduce((sum, row) => sum + Number(row.amount_excl_tax || 0), 0)
       const detailTax = normalized.reduce((sum, row) => sum + Number(row.tax_amount || 0), 0)
@@ -670,7 +718,6 @@ export default {
         ...this.form,
         invoice_direction: 'purchase',
         party_type: 'supplier',
-        currency: 'CNY',
         tax_detail: this.taxRows.map(x => ({
           tax_rate: Number(x.tax_rate || 0),
           amount_basis: x.amount_basis,
@@ -684,10 +731,14 @@ export default {
       if (!this.editable || this.saving || this.loading || (enterMatch && !this.canMatch)) return
       return new Promise(resolve =>
         this.$refs.form.validate(async valid => {
+          if (!this.hasRate) {
+            this.$message.warning(this.rateHint || '请等待币种与汇率加载完成')
+            return resolve(false)
+          }
           if (!valid || !this.amountValid || !this.amountUnderLimit || !this.taxDetailValid) {
             if (!this.amountValid) this.$message.error('请核对未税金额、税额与价税合计')
             if (!this.taxDetailValid) this.$message.error('请完整填写税率明细，并使明细金额与发票金额一致')
-            if (!this.amountUnderLimit) this.$message.error('单张发票价税合计不得超过 1,000,000.00 CNY')
+            if (!this.amountUnderLimit) this.$message.error(this.limitText)
             return resolve(false)
           }
           this.saving = true
@@ -734,6 +785,25 @@ export default {
     },
     attachmentsBy(type) {
       return (this.form.attachments || []).filter(x => x.status === 'active' && x.attachment_type === type)
+    },
+    attachmentBadge(item) {
+      const mime = String(item.mime_type || '').split(';')[0].trim().toLowerCase()
+      const filename = String(item.original_name || item.name || '').trim().toLowerCase()
+      if (mime === 'application/pdf') return 'PDF'
+      if (mime === 'image/png') return 'PNG'
+      if (mime === 'image/jpeg' || mime === 'image/jpg') return 'JPG'
+      if (mime === 'image/webp') return 'WEBP'
+      if (mime.startsWith('image/')) return 'IMG'
+      if (/excel|spreadsheetml/.test(mime)) return 'XLS'
+      if (/msword|wordprocessingml/.test(mime)) return 'DOC'
+      if (/\.pdf$/.test(filename)) return 'PDF'
+      if (/\.png$/.test(filename)) return 'PNG'
+      if (/\.jpe?g$/.test(filename)) return 'JPG'
+      if (/\.webp$/.test(filename)) return 'WEBP'
+      if (/\.(gif|bmp|tiff?|svg|heic|avif)$/.test(filename)) return 'IMG'
+      if (/\.xlsx?$/.test(filename)) return 'XLS'
+      if (/\.docx?$/.test(filename)) return 'DOC'
+      return 'FILE'
     },
     async uploadAttachment(type, req) {
       if (!this.canManageAttachments) return
@@ -963,7 +1033,16 @@ export default {
   padding-right: 30px;
 }
 
-/* 输入框后缀挂载 CNY */
+.rate-hint {
+  margin-top: 4px;
+  line-height: 1.5;
+  font-size: 12px;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+.rate-hint.missing {
+  color: #b45309;
+}
 .invoice-form ::v-deep .el-input-group__append {
   background-color: #f9fafb;
   color: #6b7280;
@@ -1015,8 +1094,8 @@ export default {
 }
 .tax-table {
   width: 100%;
-  min-width: 520px;
   table-layout: fixed;
+  overflow-wrap: anywhere;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -1237,7 +1316,11 @@ export default {
   border-radius: 4px;
 }
 .badge-tag {
-  width: 22px;
+  min-width: 28px;
+  width: auto;
+  padding: 0 4px;
+  box-sizing: border-box;
+  background: #64748b;
   height: 22px;
   border-radius: 3px;
   display: inline-flex;
@@ -1248,13 +1331,16 @@ export default {
   font-weight: 700;
   flex-shrink: 0;
 }
-.badge-red {
-  background: #ff4d4f;
+.badge-tag[data-type="PDF"] {
+  background: #dc2626;
 }
-.badge-primary {
+.badge-tag[data-type="PNG"],
+.badge-tag[data-type="JPG"],
+.badge-tag[data-type="WEBP"],
+.badge-tag[data-type="IMG"] {
   background: #008b4b;
 }
-.badge-green {
+.badge-tag[data-type="XLS"] {
   background: #107c41;
 }
 .file-info-block {

@@ -58,7 +58,7 @@
 
             <!-- Account Selector (editable state) -->
             <div v-if="canEdit" class="account-selector-wrap">
-              <paged-record-select v-model="form.source_account_id" size="small" placeholder="选择转出账户" :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }]" :params="{ status: 'enabled' }" :selected-rows.sync="accounts" :label="accountLabel" title="选择资金账户" @change="accountChanged" />
+              <paged-record-select v-model="form.source_account_id" size="small" placeholder="选择转出账户" :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }, { prop: 'current_balance', label: '可用余额', format: accountBalance }]" :params="{ status: 'enabled' }" :selected-rows.sync="accounts" :label="accountLabel" title="选择资金账户" @change="accountChanged" />
             </div>
 
             <!-- Account Profile -->
@@ -93,7 +93,7 @@
               </div>
               <div class="kv-row">
                 <span class="kv-label">可用余额</span>
-                <span class="kv-val font-semibold">{{ fxPreview.source_original_balance !== undefined ? `${money(fxPreview.source_original_balance)} ${sourceCurrency}` : '—' }}</span>
+                <span class="kv-val font-semibold">{{ accountBalance(source, fxPreview.source_original_balance) }}</span>
               </div>
               <div class="kv-row">
                 <span class="kv-label">历史账面CNY</span>
@@ -102,7 +102,7 @@
             </div>
 
             <div class="card-footer-note">
-              <span>截至 {{ form.business_date || '2024-05-22' }} 09:00:00</span>
+              <span>按已确认账户流水汇总</span>
             </div>
           </div>
 
@@ -201,7 +201,7 @@
 
             <!-- Account Selector (editable state) -->
             <div v-if="canEdit" class="account-selector-wrap">
-              <paged-record-select v-model="form.target_account_id" size="small" placeholder="选择转入账户" :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }]" :params="{ status: 'enabled' }" :selected-rows.sync="accounts" :label="accountLabel" title="选择资金账户" @change="accountChanged" />
+              <paged-record-select v-model="form.target_account_id" size="small" placeholder="选择转入账户" :request="listAccounts" :columns="[{ prop: 'account_no', label: '账户编号' }, { prop: 'account_name', label: '账户名称' }, { prop: 'currency', label: '币种' }, { prop: 'current_balance', label: '可用余额', format: accountBalance }]" :params="{ status: 'enabled' }" :selected-rows.sync="accounts" :label="accountLabel" title="选择资金账户" @change="accountChanged" />
             </div>
 
             <!-- Account Profile -->
@@ -237,7 +237,7 @@
               </div>
               <div class="kv-row">
                 <span class="kv-label">可用余额</span>
-                <span class="kv-val font-semibold">{{ fxPreview.target_original_balance !== undefined ? `${money(fxPreview.target_original_balance)} ${targetCurrency}` : '—' }}</span>
+                <span class="kv-val font-semibold">{{ accountBalance(target, fxPreview.target_original_balance) }}</span>
               </div>
               <div class="kv-row">
                 <span class="kv-label">本次到账</span>
@@ -516,10 +516,10 @@ export default {
         this.$can('finance.payment.create')
     },
     source() {
-      return this.accounts.find(x => Number(x.id) === Number(this.form.source_account_id)) || this.detail.source_account || {}
+      return this.accounts.find(x => Number(x.id) === Number(this.form.source_account_id)) || {}
     },
     target() {
-      return this.accounts.find(x => Number(x.id) === Number(this.form.target_account_id)) || this.detail.target_account || {}
+      return this.accounts.find(x => Number(x.id) === Number(this.form.target_account_id)) || {}
     },
     sourceCurrency() {
       return this.source.currency || ''
@@ -588,6 +588,10 @@ export default {
   methods: {
     normalizeAmount(field) { this.form[field] = settlementAmount(this.form[field]) || this.form[field]; this.recalculate() },
     listAccounts: listFinanceAccounts,
+    accountBalance(row, previewBalance) {
+      const balance = previewBalance ?? row.current_balance
+      return balance == null ? '—' : `${this.money(balance)} ${row.currency || ''}`.trim()
+    },
     accountLabel(row) { return `${row.account_name} · ${row.currency}` },
     async bootstrap() {
       clearTimeout(this.previewTimer)
@@ -595,12 +599,12 @@ export default {
       this.previewData = null
       this.loading = true
       try {
-        const r = await listFinanceAccounts({ page: 1, per_page: 10 })
-        if (this._isDestroyed) return
-        this.accounts = r.data.data || []
         if (this.docId) {
           await this.loadDetail()
         } else {
+          const r = await listFinanceAccounts({ status: 'enabled', page: 1, per_page: 10 })
+          if (this._isDestroyed) return
+          this.accounts = r.data.data || []
           this.status = 'draft'
           this.detail = { attachments: [], logs: [] }
           this.form = blank()
@@ -620,8 +624,20 @@ export default {
     async loadDetail() {
       const r = await getFinanceTransfer(this.docId)
       if (this._isDestroyed) return
-      this.detail = r.data.data || {}
-      this.accounts = [...this.accounts.filter(row => ![this.detail.source_account_id, this.detail.target_account_id].some(id => Number(id) === Number(row.id))), ...[this.detail.source_account, this.detail.target_account].filter(Boolean)]
+      const detail = r.data.data || {}
+      // 详情关系没有实时余额，按两端 ID 回读，选中账户可能不在第一页。
+      const ids = [...new Set([detail.source_account_id, detail.target_account_id].filter(Boolean))]
+      let accounts = [detail.source_account, detail.target_account].filter(Boolean)
+      try {
+        const { data } = await listFinanceAccounts({ ids })
+        accounts = Array.from(new Map([...accounts, ...(data.data || [])].map(row => [Number(row.id), row])).values())
+      } catch (error) {
+        // 余额读取失败不能使已入账的详情或作废结果丢失，也不能沿用入账前的余额。
+        if (!this._isDestroyed && error.code !== 'ERR_CANCELED') this.$message.warning(error.userMessage || '账户余额加载失败')
+      }
+      if (this._isDestroyed) return
+      this.detail = detail
+      this.accounts = accounts
       this.status = this.detail.status
       this.form = { ...blank(), ...this.detail }
       for (const field of ['source_amount', 'target_amount', 'fee_amount']) this.form[field] = settlementAmount(this.form[field])
@@ -629,8 +645,7 @@ export default {
       if (this.canEdit) this.schedulePreview()
     },
     accountChanged() {
-      this.previewData = null
-      if (!this.sourceCurrency || !this.targetCurrency) return
+      if (!this.sourceCurrency || !this.targetCurrency) return this.schedulePreview()
       this.mode = this.sourceCurrency === this.targetCurrency ? 'transfer' : 'exchange'
       if (this.mode === 'transfer') this.form.target_amount = this.form.source_amount
       this.recalculate()

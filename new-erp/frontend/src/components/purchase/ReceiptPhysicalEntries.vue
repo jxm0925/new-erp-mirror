@@ -1,14 +1,20 @@
 <template>
   <section class="physical-entries">
-    <div class="entry-heading"><strong>{{ mode === 'length' ? '逐根管材长度' : '逐张板材尺寸' }}（mm）</strong><span>{{ measureUnit ? entries.length + ' ' + countUnit + ' · ' + measuredQuantity + ' / ' + quantity + ' ' + measureUnit : entries.length + ' / ' + quantity + ' ' + countUnit }}</span></div>
+    <div class="entry-heading">
+      <strong>{{ mode === 'length' ? '管材实测长度' : '板材实测尺寸' }}（mm）</strong>
+      <span v-if="measured">{{ entries.length }} {{ countUnit }} · {{ measuredQuantity }} / {{ quantity }} {{ baseName }}</span>
+      <span v-else>{{ entries.length }} / {{ quantity }} {{ countUnit }}</span>
+    </div>
+    <div v-if="metricFactor" class="entry-conversion">1 {{ baseName }} = {{ metricFactor }} {{ mode === 'length' ? 'm' : 'm²' }}</div>
     <div class="batch-fields">
       <el-input v-model="batch.length_mm" size="mini" placeholder="实际长度" />
       <el-input v-if="mode !== 'length'" v-model="batch.width_mm" size="mini" placeholder="实际宽度" />
       <el-input v-if="mode !== 'length'" v-model="batch.thickness_mm" size="mini" placeholder="实际厚度" />
       <el-input v-if="mode !== 'length'" v-model="batch.nominal_thickness_mm" size="mini" placeholder="公称厚度（选填）" />
-      <label v-if="measureUnit">本次添加{{ mode === 'length' ? '根数' : '张数' }}<el-input-number v-model="appendQty" size="mini" :min="1" :max="500" :precision="0" :step="1" step-strictly controls-position="right" /></label>
+      <label v-if="measured">本次添加（{{ countUnit }}）<el-input-number v-model="appendQty" size="mini" :min="1" :max="500" :precision="0" :step="1" step-strictly controls-position="right" /></label>
     </div>
-    <el-button size="mini" @click="append">{{ measureUnit ? '按以上尺寸添加 ' + appendQty + ' ' + countUnit : '按以上尺寸补齐' + (mode === 'length' ? '根数' : '张数') }}</el-button>
+    <el-button size="mini" :disabled="!validUnit" @click="append">{{ measured ? '按以上尺寸添加 ' + appendQty + ' ' + countUnit : '按以上尺寸补齐件数' }}</el-button>
+    <span v-if="!validUnit" class="entry-warning">请核对库存单位的下料物理角色及换算因子</span>
     <div v-for="(entry,index) in entries" :key="index" class="physical-entry">
       <div class="entry-heading"><span>第 {{ index + 1 }} {{ countUnit }}</span><el-button type="text" size="mini" @click="remove(index)">删除</el-button></div>
       <div class="batch-fields">
@@ -22,21 +28,47 @@
 </template>
 
 <script>
+import { cuttingMetricFactor, cuttingUnitRole, physicalInventoryQuantity, sheetDimensions } from '@/utils/cutting-quantity.mjs'
+
 export default {
-  props: { entries: { type: Array, required: true }, quantity: { type: Number, required: true }, mode: { type: String, default: 'sheet' }, measureUnit: { type: String, default: '' } },
-  data: () => ({ batch: { length_mm: '', width_mm: '', thickness_mm: '', nominal_thickness_mm: '' }, appendQty: 1 }),
+  props: {
+    entries: { type: Array, required: true },
+    quantity: { type: Number, required: true },
+    mode: { type: String, required: true },
+    unit: { type: Object, required: true },
+    countUnit: { type: String, default: '件' },
+    material: { type: Object, required: true }
+  },
+  data() {
+    const size = this.mode === 'length'
+      ? { length_mm: Number(this.material.standard_stock_length_mm || this.material.standard_length_mm) }
+      : sheetDimensions(this.material)
+    return {
+      batch: {
+        length_mm: String(size.length_mm || ''),
+        width_mm: String(size.width_mm || ''),
+        thickness_mm: String(size.thickness_mm || ''),
+        nominal_thickness_mm: ''
+      },
+      appendQty: 1
+    }
+  },
   computed: {
-    countUnit() { return this.mode === 'length' ? '根' : '张' },
-    measuredQuantity() { return Number(this.entries.reduce((sum, entry) => sum + Number(entry.dimensions.length_mm || 0) * (this.mode === 'length' ? 1 / 1000 : Number(entry.dimensions.width_mm || 0) / 1000000), 0).toFixed(8)) }
+    measured() { return ['length_measure', 'area_measure'].includes(cuttingUnitRole(this.unit)) },
+    metricFactor() { return cuttingMetricFactor(this.unit) },
+    baseName() { return this.unit.unit_name || this.unit.unit_code || '库存单位' },
+    measuredQuantity() { return physicalInventoryQuantity(this.entries, this.mode, this.unit) },
+    validUnit() { return this.measuredQuantity !== null }
   },
   methods: {
     append() {
-      if (this.measureUnit ? !Number.isInteger(this.appendQty) || this.appendQty < 1 || this.entries.length + this.appendQty > 500 : !Number.isInteger(this.quantity) || this.quantity < 1 || this.quantity > 500) return this.$message.error('每个库位最多登记 500 张板材或 500 根管材，按件计量须为整数')
+      if (this.measured ? !Number.isInteger(this.appendQty) || this.appendQty < 1 || this.entries.length + this.appendQty > 500 : !Number.isInteger(this.quantity) || this.quantity < 1 || this.quantity > 500) return this.$message.error('每个库位最多登记 500 件实物，按件计量须为整数')
       const valid = value => /^\d+(\.\d{1,2})?$/.test(String(value)) && Number(value) > 0
-      const keys = this.mode === 'length' ? ['length_mm'] : ['length_mm', 'width_mm', 'thickness_mm']
-      if (!keys.every(key => valid(this.batch[key])) || (this.mode !== 'length' && this.batch.nominal_thickness_mm && !valid(this.batch.nominal_thickness_mm))) return this.$message.error('请填写正数尺寸，最多保留两位小数')
+      const validThickness = value => /^\d+(\.\d{1,3})?$/.test(String(value)) && Number(value) > 0
+      if (!valid(this.batch.length_mm) || (this.mode !== 'length' && !valid(this.batch.width_mm))) return this.$message.error('长宽须为正数，最多保留两位小数')
+      if (this.mode !== 'length' && (!validThickness(this.batch.thickness_mm) || (this.batch.nominal_thickness_mm && !validThickness(this.batch.nominal_thickness_mm)))) return this.$message.error('厚度须为正数，最多保留三位小数')
       const rows = this.entries.slice()
-      const count = this.measureUnit ? rows.length + this.appendQty : this.quantity
+      const count = this.measured ? rows.length + this.appendQty : this.quantity
       while (rows.length < count) rows.push({ dimensions: this.mode === 'length' ? { length_mm: this.batch.length_mm } : { ...this.batch } })
       this.$emit('change', rows)
     },
@@ -46,5 +78,49 @@ export default {
 </script>
 
 <style scoped>
-.physical-entries{min-width:0;display:grid;gap:8px}.entry-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px}.batch-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.batch-fields label{min-width:0;font-size:11px;display:grid;gap:4px}.physical-entry{border-top:1px solid #edf0f2;padding-top:6px}.physical-entries>.el-button{justify-self:start;max-width:100%;white-space:normal}
+.physical-entries {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.entry-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.entry-conversion,
+.entry-warning {
+  color: #64748b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.entry-warning {
+  color: #b45309;
+}
+.batch-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.batch-fields label {
+  min-width: 0;
+  font-size: 11px;
+  display: grid;
+  gap: 4px;
+}
+.batch-fields .el-input-number {
+  max-width: 100%;
+}
+.physical-entry {
+  border-top: 1px solid #edf0f2;
+  padding-top: 6px;
+}
+.physical-entries > .el-button {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+}
 </style>

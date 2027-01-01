@@ -73,12 +73,12 @@
           <input class="packing-box-input" type="digit" placeholder="实际宽 mm（选填）" value="{{material.usage_dimensions.width_mm}}" data-id="{{material.id}}" data-axis="width_mm" bindinput="usageDimensionInput" disabled="{{busy || pending}}"/>
           <input class="packing-box-input" type="digit" placeholder="实际厚 mm（选填）" value="{{material.usage_dimensions.thickness_mm}}" data-id="{{material.id}}" data-axis="thickness_mm" bindinput="usageDimensionInput" disabled="{{busy || pending}}"/>
         </view>
-        <view wx:if="{{!material.physical}}" class="packing-area">
-          <view class="packing-chip-btn {{material.area.enabled ? 'active' : ''}}" data-id="{{material.id}}" bindtap="areaToggle">{{material.area.enabled ? '✓ 按木板裁切面积核算' : '按木板裁切面积核算'}}</view>
+        <view wx:if="{{!material.physical && material.cutting_measure_role !== 'length_measure' && material.cutting_measure_role !== 'length_piece'}}" class="packing-area">
+          <view class="packing-chip-btn {{material.area.enabled ? 'active' : ''}}" data-id="{{material.id}}" bindtap="areaToggle">{{material.area.enabled ? '✓ 按板材裁切面积核算' : '按板材裁切面积核算'}}</view>
           <block wx:if="{{material.area.enabled}}">
             <view class="packing-usage-dimensions">
-              <input class="packing-box-input" type="digit" placeholder="整板长 mm" value="{{material.area.board_length_mm}}" data-id="{{material.id}}" data-field="board_length_mm" bindinput="areaInput" disabled="{{busy || pending}}"/>
-              <input class="packing-box-input" type="digit" placeholder="整板宽 mm" value="{{material.area.board_width_mm}}" data-id="{{material.id}}" data-field="board_width_mm" bindinput="areaInput" disabled="{{busy || pending}}"/>
+              <input class="packing-box-input" type="digit" placeholder="单片长 mm" value="{{material.area.board_length_mm}}" data-id="{{material.id}}" data-field="board_length_mm" bindinput="areaInput" disabled="{{busy || pending}}"/>
+              <input class="packing-box-input" type="digit" placeholder="单片宽 mm" value="{{material.area.board_width_mm}}" data-id="{{material.id}}" data-field="board_width_mm" bindinput="areaInput" disabled="{{busy || pending}}"/>
             </view>
             <textarea class="packing-textarea packing-area-text" placeholder="裁切块，每行：长*宽*块数，例如 1200*600*2" value="{{material.area.pieces_text}}" data-id="{{material.id}}" data-field="pieces_text" bindinput="areaInput" disabled="{{busy || pending}}"/>
             <view class="packing-field">
@@ -92,7 +92,7 @@
         <view wx:if="{{material.physical || material.serial_tracking_mode !== 'none'}}" class="packing-select-card" style="margin-top:12rpx;" data-id="{{material.id}}" bindtap="openIdentities">
           <view class="packing-select-left">
             <van-icon name="qr" size="32rpx" color="#d81e06" />
-            <text class="packing-select-val">{{material.physical ? '选择实物板料' : '选择序列号'}}（已选 {{material.identities.length}} 件）</text>
+            <text class="packing-select-val">{{material.physical ? '选择实物' : '选择序列号'}}（已选 {{material.identities.length}} 件）</text>
           </view>
           <van-icon name="arrow" size="28rpx" color="#94a3b8" />
         </view>
@@ -106,13 +106,13 @@
   </view>
 </view>
 
-<!-- 选择实物板料 / 序列号弹窗 -->
+<!-- 选择实物 / 序列号弹窗 -->
 <view wx:if="{{identityOpen}}" class="packing-overlay packing-identity-overlay" catchtouchmove="stop">
   <view class="packing-dialog">
     <view class="packing-dialog-accent"></view>
     <view class="packing-dialog-head">
       <view class="packing-dialog-head-left">
-        <view class="packing-dialog-title">{{identityMaterial.physical ? '选择实物板料' : '选择序列号'}}</view>
+        <view class="packing-dialog-title">{{identityMaterial.physical ? '选择实物' : '选择序列号'}}</view>
         <view class="packing-dialog-sub">勾选本次申请出库的实物或序列号</view>
       </view>
       <view class="packing-close-btn" bindtap="closeIdentities"><van-icon name="cross" size="30rpx" color="#64748b" /></view>
@@ -130,7 +130,8 @@
           </view>
           <view class="collab-person-info">
             <view class="collab-person-name mono">{{identity.physical_no || identity.serial_no}}</view>
-            <view wx:if="{{identityMaterial.physical}}" class="collab-person-meta">{{identity.length_mm}} × {{identity.width_mm}} × {{identity.thickness_mm}} mm</view>
+            <view wx:if="{{identityMaterial.physical && identity.length_mm}}" class="collab-person-meta">{{identity.length_mm}}{{identity.width_mm ? ' × ' + identity.width_mm : ''}}{{identity.thickness_mm ? ' × ' + identity.thickness_mm : ''}} mm</view>
+            <view wx:if="{{identityMaterial.physical && identity.inventory_qty}}" class="collab-person-meta">库存数量 {{identity.inventory_qty}} {{identity.unit_name || identityMaterial.unit_name}}</view>
           </view>
         </view>
       </view>

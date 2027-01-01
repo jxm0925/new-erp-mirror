@@ -8,7 +8,8 @@ class BomOperationStandard extends MasterModel
     public const MODES = ['inherit', 'override', 'zero'];
 
     protected $table = 'erp_bom_operation_standards';
-    protected $casts = ['bom_id' => 'integer', 'routing_operation_id' => 'integer'];
+    protected $casts = ['bom_id' => 'integer', 'routing_operation_id' => 'integer',
+        'pricing_mode' => 'string', 'fixed_unit_price' => 'decimal:4'];
 
     public function bom() { return $this->belongsTo(Bom::class, 'bom_id')->withTrashed(); }
     public function routingOperation() { return $this->belongsTo(ProductionRoutingOperation::class, 'routing_operation_id'); }

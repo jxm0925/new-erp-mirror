@@ -66,9 +66,9 @@ return [
             'bucket' => env('OSS_BUCKET'),
             'endpoint' => env('OSS_ENDPOINT'),
             'prefix' => env('OSS_PREFIX', ''),
-            'domain' => env('OSS_DOMAIN', 'media.sdjiantan.com'),
+            'domain' => env('OSS_DOMAIN'),
             'use_ssl' => env('OSS_SSL', true),
-            'ca_cert' => env('OSS_CAINFO', 'C:\\Program Files\\Git\\usr\\ssl\\certs\\ca-bundle.crt'),
+            ...(filled($ca = env('OSS_CAINFO')) ? ['ca_cert' => trim((string) $ca)] : []),
             'throw' => env('OSS_THROW', true),
             'is_cname' => false, // 原来是 isCName，统一命名规范
         ],

@@ -1,3 +1,7 @@
+export function canApproveDefect(can) {
+  return can('purchase.quality.view') && can(['purchase.quality.approve', 'purchase.quality.handle'])
+}
+
 // 列表投影与详情关联的任务字段不同。跳转仅使用本单有效的任务 ID，避免退回全部任务。
 export function purchaseApproval(row, can) {
   const canView = can('approval.task.view')

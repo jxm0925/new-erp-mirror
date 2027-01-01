@@ -25,7 +25,10 @@ module.exports = {
   confirmKitting() {
     const op = this.data.operation;
     if (this.data.busy || this.data.pending || this.data.showKittingShortages || !op.kitting?.can_confirm) return;
-    view.modal(this, { title: '东西都齐了吗？', content: '请确认清单中的整机、随货配件和包装材料已经全部拿齐，设备编号与现场一致。', confirmText: '确认已拿齐',
+    const content = op.actual_material_report?.enabled
+      ? '请确认包裹内的整机和随货配件已拿齐，设备编号与现场一致。'
+      : '请确认清单中的整机、随货配件和包装材料已经全部拿齐，设备编号与现场一致。';
+    view.modal(this, { title: '东西都齐了吗？', content, confirmText: '确认已拿齐',
       success: result => { if (result.confirm && this.data.operation.id === op.id) this.execute('confirm_kitting', { kitting_fingerprint: op.kitting.fingerprint }); } });
   },
   changeOutbound(event) {
@@ -58,11 +61,21 @@ module.exports = {
   searchMaterials() { this.setData({ materialPage: 1 }); this.loadMaterials(); },
   chooseCategory(event) { this.setData({ categoryIndex: Number(event.detail.value), materialPage: 1 }); this.loadMaterials(); },
   turnMaterials(event) { const page = this.data.materialPage + Number(event.currentTarget.dataset.delta); if (page > 0 && page <= this.data.materialLast) { this.setData({ materialPage: page }); this.loadMaterials(); } },
-  chooseMaterial(event) { if (this.data.busy || this.data.pending) return; const id = Number(event.currentTarget.dataset.id); const row = this.data.materialRows.find(row => Number(row.id) === id); if (!row || this.materialSelected[id]) return; const size = String(row.spec || '').match(/(\d+(?:\.\d+)?)\s*[*×xX]\s*(\d+(?:\.\d+)?)/); this.materialSelected[id] = Object.assign({}, clone(row), { base_qty: '', identities: [], usage_dimensions: { length_mm: '', width_mm: '', thickness_mm: '' }, usage_remark: '', area: { enabled: false, board_length_mm: size ? size[1] : '', board_width_mm: size ? size[2] : '', pieces_text: '', remnant: 'return', text: '' } }); this.updateDrafts(); },
+  chooseMaterial(event) {
+    if (this.data.busy || this.data.pending) return;
+    const id = Number(event.currentTarget.dataset.id);
+    const row = this.data.materialRows.find(row => Number(row.id) === id);
+    if (!row || this.materialSelected[id]) return;
+    this.materialSelected[id] = Object.assign({}, clone(row), {
+      base_qty: '', identities: [], usage_dimensions: { length_mm: '', width_mm: '', thickness_mm: '' }, usage_remark: '',
+      area: { enabled: false, ...materialUsage.boardDimensions(row), pieces_text: '', remnant: 'return', text: '' },
+    });
+    this.updateDrafts();
+  },
   areaToggle(event) { const id = Number(event.currentTarget.dataset.id); const row = this.materialSelected[id]; if (this.data.busy || this.data.pending || !row || row.physical) return; row.area.enabled = !row.area.enabled; this.applyArea(row); },
   areaInput(event) { const id = Number(event.currentTarget.dataset.id); const field = event.currentTarget.dataset.field; const row = this.materialSelected[id]; if (this.data.busy || this.data.pending || !row || !['board_length_mm', 'board_width_mm', 'pieces_text'].includes(field)) return; row.area[field] = event.detail.value; this.applyArea(row); },
   areaRemnant(event) { const id = Number(event.currentTarget.dataset.id); const row = this.materialSelected[id]; if (this.data.busy || this.data.pending || !row) return; row.area.remnant = event.currentTarget.dataset.value === 'loss' ? 'loss' : 'return'; this.applyArea(row); },
-  applyArea(row) { if (row.area.enabled) { row.area.text = materialUsage.areaText(row); try { row.base_qty = String(materialUsage.areaResult(row).boards); } catch (error) { /* 尺寸未填完整时保留原数量 */ } } this.updateDrafts(); },
+  applyArea(row) { if (row.area.enabled) { row.area.text = materialUsage.areaText(row); try { row.base_qty = String(materialUsage.areaResult(row).quantity); } catch { /* 尺寸未填完整时保留原数量 */ } } this.updateDrafts(); },
   updateDrafts() { this.setData({ materialDrafts: Object.values(this.materialSelected), materialRows: this.data.materialRows.map(row => Object.assign({}, row, { selected: Boolean(this.materialSelected[row.id]) })) }); },
   quantityInput(event) { if (this.data.busy || this.data.pending) return; const id = Number(event.currentTarget.dataset.id); if (this.materialSelected[id]) { this.materialSelected[id].base_qty = event.detail.value; this.updateDrafts(); } },
   usageDimensionInput(event) { const id = Number(event.currentTarget.dataset.id); const axis = event.currentTarget.dataset.axis; if (this.data.busy || this.data.pending || !this.materialSelected[id] || !['length_mm', 'width_mm', 'thickness_mm'].includes(axis)) return; this.materialSelected[id].usage_dimensions[axis] = event.detail.value; this.updateDrafts(); },
@@ -74,7 +87,19 @@ module.exports = {
   searchIdentities() { this.setData({ identityPage: 1 }); this.loadIdentities(); },
   turnIdentities(event) { const page = this.data.identityPage + Number(event.currentTarget.dataset.delta); if (page > 0 && page <= this.data.identityLast) { this.setData({ identityPage: page }); this.loadIdentities(); } },
   toggleIdentity(event) { const id = Number(event.currentTarget.dataset.id); const row = this.data.identityRows.find(row => Number(row.id) === id) || this.identitySelected[id]; if (this.identitySelected[id]) delete this.identitySelected[id]; else this.identitySelected[id] = row; this.setData({ selectedIdentities: Object.values(this.identitySelected), identityRows: this.data.identityRows.map(row => Object.assign({}, row, { selected: Boolean(this.identitySelected[row.id]) })) }); },
-  confirmIdentities() { const material = this.materialSelected[this.data.identityMaterial.id]; material.identities = Object.values(this.identitySelected); material.base_qty = String(material.physical || material.serial_tracking_mode === 'required' ? material.identities.length : Math.max(Number(material.base_qty) || 0, material.identities.length)); this.updateDrafts(); this.setData({ identityOpen: false }); },
+  confirmIdentities() {
+    const material = this.materialSelected[this.data.identityMaterial.id];
+    const selected = Object.values(this.identitySelected);
+    if (material.physical) {
+      try { material.base_qty = materialUsage.physicalQuantity(material, selected); }
+      catch (error) { return wx.showToast({ title: error.message, icon: 'none' }); }
+    } else {
+      material.base_qty = String(material.serial_tracking_mode === 'required' ? selected.length : Math.max(Number(material.base_qty) || 0, selected.length));
+    }
+    material.identities = selected;
+    this.updateDrafts();
+    this.setData({ identityOpen: false });
+  },
   closeIdentities() { if (!this.data.busy) { this.identitySequence = (this.identitySequence || 0) + 1; this.setData({ identityOpen: false }); } },
   saveMaterials() {
     if (this.data.busy) return;

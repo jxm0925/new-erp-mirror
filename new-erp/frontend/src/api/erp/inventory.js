@@ -1,6 +1,15 @@
 import api from './master'
 import { submitWarehouseCommand } from './warehouse'
 
+export const getInventoryDictSettings = () => api.get('/v1/erp/system/settings/inventory')
+export const saveInventoryDictSettings = data => api.put('/v1/erp/system/settings/inventory', data)
+export const getInventoryDictionaries = () => api.get('/v1/erp/inventory/dictionaries')
+
+export function transferTargetPurposeCodes(rows = []) {
+  return rows.filter(row => row.enabled && !row.is_blocking && row.allow_transfer_target &&
+    !['shipping_staging', 'repair'].includes(row.code)).map(row => row.code)
+}
+
 export const listPendingReceipts = params => api.get('/v1/erp/inventory/posting/pending-receipts', { params })
 export const repairPostingReceiptAllocations = (id, data) => api.put(`/v1/erp/inventory/posting/receipts/${id}/allocations`, data)
 export const postPostingReceipt = (id, payload = {}) => api.post(`/v1/erp/inventory/posting/receipts/${id}/post`, payload)

@@ -169,6 +169,10 @@ final class BomExplosionEngine
 
     private function evaluate(Bom $bom, ?array $configuration): array
     {
+        // 合同通用属性与 BOM 使用同一快照格式。工单改版后即使出现同名条件，也不能把合同属性当作用料选项。
+        if (($configuration['bom_option_source'] ?? null) === 'product') {
+            unset($configuration['bom_options'], $configuration['bom_option_labels'], $configuration['bom_option_source']);
+        }
         $base = $this->lengthCut->resolveBomLines($bom, $configuration);
         return $this->conditions->evaluate($bom, $base, $configuration);
     }
@@ -177,7 +181,8 @@ final class BomExplosionEngine
     {
         $result = $this->evaluate($bom, $configuration);
         $snapshot = ['id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'bom_name' => $bom->bom_name, 'version' => $bom->version,
-            'is_default' => (bool) $bom->is_default, 'items' => $result['lines']->all()];
+            'is_default' => (bool) $bom->is_default, 'items' => $result['lines']->all(),
+            'routing_plan' => $result['routing_plan']];
         if ($result['matched_rules'] || $result['resolved_options']) {
             $snapshot['applied_rules'] = $result['matched_rules'];
             $snapshot['resolved_bom_options'] = $result['resolved_options'];
@@ -371,6 +376,7 @@ final class BomExplosionEngine
         }
         if (empty($child['operation_id']) && empty($child['target_routing_operation_id'])) {
             $child['operation_id'] = $line['operation_id'] ?? null;
+            if (isset($line['assignment_source'])) $child['assignment_source'] = $line['assignment_source'];
             if (! empty($line['target_routing_operation_id'])) $child['target_routing_operation_id'] = $line['target_routing_operation_id'];
         }
         if (isset($line['rule_source'])) $child['rule_source'] ??= $line['rule_source'];

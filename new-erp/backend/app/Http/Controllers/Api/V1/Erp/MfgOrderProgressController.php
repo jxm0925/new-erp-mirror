@@ -6,7 +6,9 @@ use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\Manufacturing\OrderProgressQueryService;
+use App\Services\Erp\Manufacturing\WorkOrderQueryService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 final class MfgOrderProgressController extends Controller
 {
@@ -18,6 +20,7 @@ final class MfgOrderProgressController extends Controller
         $filters = $request->validate([
             'keyword' => 'nullable|string|max:120',
             'scope' => 'nullable|in:sales,stock',
+            'stock_reason' => ['nullable', 'string', Rule::in(array_keys(WorkOrderQueryService::STOCK_REASONS))],
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:50',
         ]);

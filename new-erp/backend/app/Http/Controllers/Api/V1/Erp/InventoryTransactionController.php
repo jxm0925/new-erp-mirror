@@ -68,7 +68,7 @@ class InventoryTransactionController extends Controller
         $stats = [
             'today_in_count' => (clone $statsQuery)->whereHas('transaction', fn ($q) => $q
                 ->whereDate('transaction_date', now()->toDateString())
-                ->whereIn('transaction_type', ['purchase_receipt_posting', 'purchase_receipt_quality_release']))->count(),
+                ->whereIn('transaction_type', ['purchase_receipt_posting', 'purchase_receipt_quality_release', 'opening_inbound']))->count(),
             'today_adjust_count' => (clone $statsQuery)->whereHas('transaction', fn ($q) => $q
                 ->whereDate('transaction_date', now()->toDateString())
                 ->where('transaction_type', 'manual_adjustment'))->count(),

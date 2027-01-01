@@ -13,6 +13,11 @@ use Illuminate\Validation\ValidationException;
 /** Small maintainable process catalogs share one permission, command and audit boundary. */
 class ProductionProcessCatalogService
 {
+    public const STAGE_RULES = [
+        'execution_context' => 'sometimes|required|string|in:production,shipment',
+        'show_on_assembly_display' => 'sometimes|boolean',
+    ];
+
     public const PACKAGING_QUANTITY_RULES = ['required', 'numeric', 'gt:0', 'regex:/^\d{1,10}(?:\.\d{1,8})?$/'];
 
     public static function packagingItemRules(): array
@@ -54,11 +59,18 @@ class ProductionProcessCatalogService
                     'request_hash' => $hash, 'catalog_type' => $type, 'operator_legacy_id' => $actorId, 'created_at' => now(), 'updated_at' => now()]);
                 $row = $id ? $model::query()->whereKey($id)->lockForUpdate()->firstOrFail() : new $model;
                 if ($id && (int) $row->business_version !== (int) ($data['expected_version'] ?? 0)) throw ValidationException::withMessages(['expected_version' => '档案已变化，请刷新后重试。']);
-                if ($type === 'stages' && $row->exists && $row->code === 'ASSEMBLY' && trim($data['code']) !== 'ASSEMBLY') {
-                    throw ValidationException::withMessages(['code' => '系统总装展示依赖阶段编码 ASSEMBLY，不能修改其编码']);
-                }
                 if ($type === 'packaging-schemes' && $row->exists) $row->load('items.item.unit');
                 $before = $row->exists ? $row->toArray() : null;
+                if ($type === 'stages') {
+                    $stage = Validator::make($data, self::STAGE_RULES)->validate();
+                    // 旧客户端只改名称、排序时不应将发货阶段重置为车间，也不能清掉已有的展示设置。
+                    $context = $stage['execution_context'] ?? $row->execution_context ?? 'production';
+                    if ($row->exists && $context !== $row->execution_context) {
+                        $this->assertStageContextCanChange((int) $row->id);
+                    }
+                    $row->execution_context = $context;
+                    $row->show_on_assembly_display = (bool) ($stage['show_on_assembly_display'] ?? $row->show_on_assembly_display ?? false);
+                }
                 if (($data['status'] ?? 'enabled') === 'disabled' && $id && $row->status !== 'disabled') {
                     $routes = $this->routingRefs($type, $id, true);
                     if ($routes) throw ValidationException::withMessages(['status' => '生效中的工艺路线 '.implode('、', $routes).' 还在用这个'.$this->noun($type)
@@ -93,7 +105,44 @@ class ProductionProcessCatalogService
         }
     }
 
-    /** 删除：没有任何工艺路线和未完工的工单在用才能删；用过的请改为停用。 */
+    private function assertStageContextCanChange(int $id): void
+    {
+        $routes = $this->routingRefs('stages', $id, true);
+        if ($routes) {
+            throw ValidationException::withMessages(['execution_context' => '生效中的工艺路线 '.implode('、', $routes)
+                .' 正在使用此阶段，不能修改业务环节。请先替换阶段并退役原路线。']);
+        }
+        // 计划工单可能已经选定并冻结了路线，但还没有生成实际工序。
+        $workOrder = DB::table('erp_mfg_work_orders as wo')
+            ->whereNotIn('wo.status', ['completed', 'closed', 'cancelled'])
+            ->where(fn ($q) => $q->whereIn('wo.id', DB::table('erp_mfg_work_order_operations')
+                ->where('production_stage_id', $id)->select('work_order_id'))
+                ->orWhereJsonContains('wo.routing_snapshot->operations', ['production_stage_id' => $id]))
+            ->value('wo.work_order_no');
+        if ($workOrder) {
+            throw ValidationException::withMessages(['execution_context' => "工单 {$workOrder} 尚未完工，不能修改所用阶段的业务环节。"]);
+        }
+
+        $shipment = $this->unfinishedShipmentForStage($id);
+        if ($shipment !== null) {
+            throw ValidationException::withMessages(['execution_context' => "发货单 {$shipment} 尚有未完成的发货作业，不能修改所用阶段的业务环节。"]);
+        }
+    }
+
+    private function unfinishedShipmentForStage(int $id): ?string
+    {
+        $openShipments = DB::table('erp_sales_shipments as sh')->whereNotIn('sh.shipment_status', ['cancelled', 'shipped', 'completed']);
+        $shipment = (clone $openShipments)->join('erp_shipment_packing_operations as op', 'op.shipment_id', '=', 'sh.id')
+            ->where('op.production_stage_id', $id)->whereNotIn('op.status', ['COMPLETED', 'CANCELLED'])
+            ->value('sh.shipment_no');
+        // 拣配后可能只生成了试水，打包和装车要到现场合包才生成。已冻结且仍待执行的发货行也要保护。
+        return $shipment ?? $openShipments->join('erp_sales_shipment_lines as line', 'line.shipment_id', '=', 'sh.id')
+            ->whereIn('line.line_status', ['draft', 'pending_outbound', 'prepared', 'repair'])
+            ->whereJsonContains('line.packing_routing_snapshot->operations', ['production_stage_id' => $id, 'execution_context' => 'shipment'])
+            ->value('sh.shipment_no');
+    }
+
+    /** 只允许删除未被工艺路线、在制工单、发货作业或启用中的分摊规则引用的档案。 */
     public function delete(string $type, int $id, object $actor, array $permissions, bool $super): void
     {
         $this->authorize($permissions, $super, true);
@@ -102,12 +151,20 @@ class ProductionProcessCatalogService
         DB::transaction(function () use ($type, $id, $actor, $model, $noun): void {
             $row = $model::query()->whereKey($id)->lockForUpdate()->first();
             if (! $row) throw ValidationException::withMessages(['id' => $noun.'不存在或已删除，请刷新。']);
+            // 新增覆盖规则也要锁定阶段。移除仅停用并保留版本历史，不能让历史规则永久阻止删除。
+            if ($type === 'stages' && DB::table('erp_production_share_rules')
+                ->where('scope_type', 'stage')->where('scope_id', $id)->where('status', 'enabled')->exists()) {
+                throw ValidationException::withMessages(['id' => '提成分摊覆盖规则正在使用该阶段，请先在「工序提成模板 → 提成分摊规则」中移除对应覆盖规则，或改为停用。']);
+            }
             $routes = $this->routingRefs($type, $id, false);
             if ($routes) throw ValidationException::withMessages(['id' => '工艺路线 '.implode('、', $routes).' 用过这个'.$noun
                 .'，删掉会让这些路线对不上，不能删除。不想再用请改为“停用”。']);
             if ($type === 'stages' && DB::table('erp_mfg_work_order_operations as op')->join('erp_mfg_work_orders as wo', 'wo.id', '=', 'op.work_order_id')
                 ->where('op.production_stage_id', $id)->whereNotIn('wo.status', ['completed', 'closed', 'cancelled'])->exists())
                 throw ValidationException::withMessages(['id' => '还有没完工的工单在这个生产阶段里生产，不能删除，请改为“停用”。']);
+            if ($type === 'stages' && ($shipment = $this->unfinishedShipmentForStage($id)) !== null) {
+                throw ValidationException::withMessages(['id' => "发货单 {$shipment} 尚有未完成的发货作业，不能删除该阶段，请改为停用。"]);
+            }
             if ($type === 'packaging-schemes' && DB::table('erp_shipment_packing_contents')->where('packaging_scheme_id', $id)->exists())
                 throw ValidationException::withMessages(['id' => '发货打包记录用过这个包装方案，不能删除，请改为“停用”。']);
             if ($type === 'packaging-schemes') $row->load('items.item.unit');

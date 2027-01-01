@@ -25,12 +25,13 @@ final class PurchaseSalesDemandQueryService
             ->whereHas('order', fn ($q) => $q->where('order_status', 'confirmed')->whereNull('cancelled_at'))
             ->whereHas('line', fn ($q) => $q->whereNotIn('line_status', self::INACTIVE_LINES)
                 ->whereColumn('erp_sales_order_lines.sales_order_id', 'erp_sales_order_fulfillments.sales_order_id'));
-        // 同单同料的前序行即使被搜索条件隐藏，也已占用在途量。单行带入和列表必须在分配之后再筛选。
+        // 同单同料的前序行即使被搜索条件隐藏，也已占用在途量。单行、批量带入和列表必须在分配之后再筛选。
         $query = app(PurchaseSalesDemandCoverage::class)->withPendingQuantity($awaiting)
             ->with(['line.order', 'line.attachments', 'line.item.unit.standardUnit'])
             ->whereIn('sales_order_id', app(PurchaseRequestSalesAllocationService::class)->eligibleOrders($actor)->select('id'));
         if (empty($filters['include_covered'])) $query->where('pending.pending_base_qty', '>=', '0.00000001');
         if (!empty($filters['fulfillment_id'])) $query->whereKey($filters['fulfillment_id']);
+        if (!empty($filters['fulfillment_ids'])) $query->whereKey($filters['fulfillment_ids']);
         if (!empty($filters['sales_order_id'])) $query->where('sales_order_id', $filters['sales_order_id']);
         if (!empty($filters['special_custom_only'])) $query->whereHas('line', fn ($q) => $q->where(
             fn ($custom) => $custom->where('is_customized', true)->orWhere('is_special_customized', true)

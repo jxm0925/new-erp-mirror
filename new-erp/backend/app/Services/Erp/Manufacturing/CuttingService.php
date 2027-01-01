@@ -116,7 +116,7 @@ final class CuttingService
             ->paginate($filters['per_page'] ?? 10, ['*'], 'page', $filters['page'] ?? 1);
         $page->getCollection()->transform(fn ($balance) => $this->publicData($this->source($balance, $items[$balance->item_id], $stocks[$balance->item_id]), $amounts));
         return $page->toArray() + ['categories' => ItemCategory::query()->where(fn ($q) => $q->whereNull('management_scope')->orWhere('management_scope', 'factory'))
-            ->orderBy('sort_order')->orderBy('id')->get(['id', 'parent_id', 'category_name'])->toArray()];
+            ->orderBy('sort_order')->orderBy('id')->get(ItemCategory::TREE_COLUMNS)->toArray()];
     }
 
     public function preview(int $workOrderId, array $data, bool $amounts): array
@@ -159,14 +159,14 @@ final class CuttingService
                     $key = in_array($source['unit_kind'], ['root', 'sheet'], true) && ! $source['physical_material_id'] ? $source['source_key'].':'.(++$index) : $source['source_key'];
                     $selection = ['source_key' => $key, 'item_id' => (int) $itemId, 'inventory_balance_id' => $source['inventory_balance_id'],
                         'physical_material_id' => $source['physical_material_id'], 'source_version' => $source['source_version'], 'qty' => $qty];
-                    $candidate = array_replace($source, ['source_key' => $key, 'qty' => $qty, 'input_measure' => bcmul($source['measure_qty'], $qty, 8)]);
+                    $candidate = array_replace($source, ['source_key' => $key, 'qty' => $qty, 'input_measure' => CuttingDecimal::measureProduct($qty, $source['measure_qty'])]);
                     $rows = $this->suggest($parts->values()->all(), [$candidate], $units, $pending);
                     if (! $rows) {
                         // 所有来源都装不下单件时，保留一个可实际出库的候选，继续优先寻找满足尺寸的来源。
                         if (! $whole) {
                             $need = '0';
-                            foreach ($parts as $part) $need = bcadd($need, bcmul($pending[$part['part_key']], $part['per_piece_measure'], 8), 8);
-                            $selection['qty'] = $this->minimum($available, bcadd($need, '0.00009999', 4));
+                            foreach ($parts as $part) $need = bcadd($need, bcmul($pending[$part['part_key']], $this->outputFactor($part, $source), 12), 12);
+                            $selection['qty'] = $this->minimum($available, $this->requiredStock($need, $source));
                         }
                         $fallback ??= [$selection, $source['source_key']];
                         break;
@@ -174,9 +174,8 @@ final class CuttingService
                     // 整根／整张实际领出后登记余料；按米／面积的数量来源只领所需量。
                     if (! $whole && in_array($source['unit_kind'], ['m', 'm2'], true)) {
                         $used = '0';
-                        foreach ($rows as $row) $used = bcadd($used, bcmul($row['qty'], $parts->firstWhere('part_key', $row['part_key'])['per_piece_measure'], 8), 8);
-                        $qty = bcdiv($used, $source['measure_qty'], 4);
-                        if (bccomp(bcmul($qty, $source['measure_qty'], 8), $used, 8) < 0) $qty = bcadd($qty, '0.0001', 4);
+                        foreach ($rows as $row) $used = bcadd($used, bcmul($row['qty'], $this->outputFactor($parts->firstWhere('part_key', $row['part_key']), $source), 12), 12);
+                        $qty = $this->requiredStock($used, $source);
                     }
                     $this->assertSourceQuantity($source, $qty);
                     if (count($sources) >= 1000) $this->fail('source_limit', '本次需要的原料来源超过 1000 条，请减少套数分批开料。');
@@ -412,7 +411,7 @@ final class CuttingService
             $costRemaining[$id] = ['qty' => bcsub($costRemaining[$id]['qty'], $inventoryQty, 8), 'cost' => bcsub($costRemaining[$id]['cost'], $cost, 4)];
             $balanceRemaining[$id] = bcsub($balanceRemaining[$id], $inventoryQty, 8);
             $sources[] = array_replace($source, ['source_key' => $key, 'qty' => $qty, 'inventory_qty' => $inventoryQty, 'cost_amount' => $cost, 'unit_ids' => $unitIds,
-                'input_measure' => bcmul($source['measure_qty'], $qty, 8)]);
+                'input_measure' => CuttingDecimal::measureProduct($qty, $source['measure_qty'])]);
         }
         if (! $sources) $this->fail('source_required', '请选择实际领入的板材或管材来源。');
         $assignments = $data['assignments'] ?? $this->suggest($requirements, $sources, $unitQty);
@@ -435,11 +434,25 @@ final class CuttingService
             $this->fail('whole_source_required', '整板、整根和实物余料须逐件登记，每条来源数量必须为一。');
     }
 
-    /** 张／根是领用数量，平方米／米是库存数量；余料按实际面积／长度领用。 */
+    /** 四位库存数的实际米数或平方米数允许带十二位小数，按批次 JSON 冻结后供过账反算。 */
+    private function metricMeasure(string $quantity, array $spec): string
+    {
+        return CuttingDecimal::measureProduct($quantity, CuttingQuantityCalculator::metricFactor($spec));
+    }
+
+    /** 只有领用单位按件且库存按物理量计量时，才从单件实际面积或长度折回库存基本单位。 */
     public function inventoryQuantity(array $source, string $qty): string
     {
         return in_array($source['unit_kind'], ['sheet', 'root'], true) && in_array($source['inventory_unit_kind'] ?? null, ['m2', 'm'], true)
-            ? bcmul((string) $source['measure_qty'], $qty, 8) : $qty;
+            ? CuttingQuantityCalculator::inventoryFromMeasure(bcmul((string) $source['measure_qty'], $qty, 12), $source) : $qty;
+    }
+
+    /** 用未截断的基准耗用向上取至库存最小粒度，反乘时保留四位数量与八位因子的全部乘积。 */
+    private function requiredStock(string $measure, array $source): string
+    {
+        $factor = CuttingQuantityCalculator::metricFactor($source);
+        $qty = bcdiv($measure, $factor, 4);
+        return bccomp(bcmul($qty, $factor, 12), $measure, 12) < 0 ? bcadd($qty, '0.0001', 4) : $qty;
     }
 
     private function requirements(MfgWorkOrder $wo, int $operationId, ?array $unitIds = null): array
@@ -479,7 +492,7 @@ final class CuttingService
                 $measure = bcdiv((string) $snapshot['total_length_mm'], '1000', 8);
             } else {
                 $measure = $material->cutting_mode === 'sheet'
-                    ? bcdiv(bcmul((string) $dimension['length_mm'], (string) $dimension['width_mm'], 8), '1000000', 8)
+                    ? bcdiv(bcmul((string) $dimension['length_mm'], (string) $dimension['width_mm'], 4), '1000000', 10)
                     : bcdiv((string) $dimension['length_mm'], '1000', 8);
                 if (bccomp($ratio, bcadd($ratio, '0', 0), 6) !== 0) $this->fail('cutting_ratio_invalid', '整件开料需求不能分配为不足一件的比例。');
             }
@@ -487,7 +500,10 @@ final class CuttingService
             if ($count < 1 || $count > 1000) $this->fail('cutting_snapshot_invalid', '冻结板件／管件数不在支持范围内。');
             for ($index = 1; $index <= $count; $index++) {
                 $out[] = ['material_id' => (int) $material->id, 'operation_id' => $operationId, 'item_id' => (int) $material->component_item_id,
-                    'item_code' => $material->component_item_code, 'item_name' => $material->component_item_name, 'unit_name' => $material->unit_name,
+                    'item_code' => $material->component_item_code, 'item_name' => $material->component_item_name,
+                    'unit_name' => $snapshot['unit']['name'] ?? $material->unit_name, 'unit_code' => $snapshot['unit']['code'] ?? null,
+                    'cutting_measure_role' => $snapshot['cutting_measure_role'] ?? null, 'cutting_metric_factor' => $snapshot['unit_metric_factor'] ?? null,
+                    'stock_dimensions' => $snapshot['stock_dimensions'] ?? null,
                     'specification' => $items->get($material->component_item_id)?->spec ?: $items->get($material->component_item_id)?->model,
                     'mode' => $material->cutting_mode, 'unit_kind' => $snapshot['unit_kind'] ?? null,
                     'quantity_basis' => $byQty ? 'quantity' : ($total ? 'total_length' : 'dimensions_pieces'),
@@ -497,7 +513,7 @@ final class CuttingService
                     'length_mm' => $dimension['length_mm'] ?? null, 'width_mm' => $dimension['width_mm'] ?? null,
                     'thickness_mm' => $dimension['thickness_mm'] ?? null, 'allow_rotation' => (bool) ($dimension['allow_rotation'] ?? false),
                     'per_piece_measure' => $total || $byQty ? '1.00000000' : $measure,
-                    'per_unit_measure' => bcmul($measure, $ratio, 8), 'per_unit_piece_qty' => $total || $byQty ? null : (int) $ratio,
+                    'per_unit_measure' => CuttingDecimal::measureProduct($ratio, $measure), 'per_unit_piece_qty' => $total || $byQty ? null : (int) $ratio,
                     'remaining_unit_qty' => $remainingQty];
             }
         }
@@ -517,8 +533,9 @@ final class CuttingService
     /** 无尺寸用量的单位是实际库存单位。按根／张填 1 应占所选来源的整根／整张，不能直接当成 1 米或 1 平方米。 */
     private function outputFactor(array $part, array $source): string
     {
-        if ($part['quantity_basis'] === 'quantity' && in_array($source['inventory_unit_kind'] ?? null, ['root', 'sheet'], true)) {
-            return (string) $source['measure_qty'];
+        if ($part['quantity_basis'] === 'quantity') {
+            return in_array($source['inventory_unit_kind'] ?? null, ['root', 'sheet'], true)
+                ? (string) $source['measure_qty'] : CuttingQuantityCalculator::metricFactor($source);
         }
         return $part['per_piece_measure'];
     }
@@ -547,10 +564,10 @@ final class CuttingService
             $fallback = null;
             foreach ($sources as $source) {
                 if ((int) $source['item_id'] !== (int) $part['item_id'] || bccomp($left, '0', 8) <= 0) continue;
-                if ($fallback === null || bccomp($used[$source['source_key']], $used[$fallback['source_key']], 8) < 0) $fallback = $source;
-                $room = bcsub($source['input_measure'], $used[$source['source_key']], 8);
+                if ($fallback === null || bccomp($used[$source['source_key']], $used[$fallback['source_key']], 12) < 0) $fallback = $source;
+                $room = bcsub($source['input_measure'], $used[$source['source_key']], 12);
                 $factor = $this->outputFactor($part, $source);
-                if (bccomp($room, '0', 8) <= 0 || bccomp($factor, '0', 8) <= 0) continue;
+                if (bccomp($room, '0', 12) <= 0 || bccomp($factor, '0', 12) <= 0) continue;
                 $take = $this->minimum($left, bcdiv($room, $factor, $part['quantity_basis'] === 'dimensions_pieces' ? 0 : 8));
                 if ($part['mode'] === 'sheet' && $part['quantity_basis'] === 'dimensions_pieces') {
                     if ($this->thicknessMismatch($part, $source)) continue;
@@ -567,14 +584,14 @@ final class CuttingService
                 if (bccomp($take, '0', 8) <= 0) continue;
                 if ($part['mode'] === 'sheet' && $part['quantity_basis'] === 'dimensions_pieces') $placed[$source['source_key']] = array_merge($placed[$source['source_key']] ?? [], array_fill(0, (int) $take, $part));
                 $rows[] = ['source_key' => $source['source_key'], 'part_key' => $part['part_key'], 'qty' => $take];
-                $used[$source['source_key']] = bcadd($used[$source['source_key']], bcmul($take, $factor, 8), 8);
+                $used[$source['source_key']] = bcadd($used[$source['source_key']], bcmul($take, $factor, 12), 12);
                 $left = bcsub($left, $take, 8);
             }
             if ($pending === null && bccomp($left, '0', 8) > 0) {
                 if ($fallback === null) $this->fail('source_required', '请为 '.$part['part_name'].' 选择可用的同物料库存来源。');
                 $key = $fallback['source_key'];
                 $this->appendOutput($rows, $key, $part['part_key'], $left);
-                $used[$key] = bcadd($used[$key], bcmul($left, $this->outputFactor($part, $fallback), 8), 8);
+                $used[$key] = bcadd($used[$key], bcmul($left, $this->outputFactor($part, $fallback), 12), 12);
             }
         }
         return $rows;
@@ -584,7 +601,7 @@ final class CuttingService
     {
         $thickness = $source['dimensions']['nominal_thickness_mm'] ?? $source['dimensions']['thickness_mm'] ?? null;
         return $part['mode'] === 'sheet' && $thickness !== null && $part['thickness_mm'] !== null
-            && bccomp((string) $part['thickness_mm'], (string) $thickness, 2) !== 0;
+            && bccomp((string) $part['thickness_mm'], (string) $thickness, 3) !== 0;
     }
 
     private function outputs(array $requirements, array $sources, array $rows, int $units, bool $allowUnused = false): array
@@ -602,14 +619,14 @@ final class CuttingService
             $warnings[$input['source_key']] = array_merge($warnings[$input['source_key']] ?? [], $part['warnings'] ?? []);
             if ($this->thicknessMismatch($part, $input)) $warnings[$input['source_key']][] = $part['part_name'].' 的厚度要求与所选板材不一致。';
             $factor = $this->outputFactor($part, $input);
-            $measure = bcmul($qty, $factor, 8);
+            $measure = CuttingDecimal::measureProduct($qty, $factor);
             if ($part['quantity_basis'] === 'quantity') {
                 // 直接填写库存数量时没有理论面积或长度可供放宽，实际件数／可用量仍须足够。
                 $manual[$input['source_key']] = bcadd($manual[$input['source_key']] ?? '0', $qty, 8);
                 if (bccomp($manual[$input['source_key']], (string) ($input['inventory_qty'] ?? $input['qty']), 8) > 0)
                     $this->fail('stock_short', $part['item_name'].' 按库存单位填写的用量超过本次实际领入量。');
             }
-            $used[$input['source_key']] = bcadd($used[$input['source_key']] ?? '0', $measure, 8);
+            $used[$input['source_key']] = bcadd($used[$input['source_key']] ?? '0', $measure, 12);
             $totals[$part['part_key']] = bcadd($totals[$part['part_key']] ?? '0', $qty, 8);
             $outputs[] = ['source_key' => $input['source_key'], 'part_key' => $part['part_key'], 'qty' => $qty,
                 'material_id' => $part['material_id'], 'piece_index' => $part['piece_index'], 'part_name' => $part['part_name'],
@@ -627,16 +644,16 @@ final class CuttingService
         $summaries = [];
         $over = [];
         foreach ($sources as $input) {
-            if (bccomp($used[$input['source_key']] ?? '0', $input['input_measure'], 8) > 0) $over[$input['item_id']] = true;
+            if (bccomp($used[$input['source_key']] ?? '0', $input['input_measure'], 12) > 0) $over[$input['item_id']] = true;
         }
         foreach ($sources as $input) {
             $measure = $used[$input['source_key']] ?? '0.00000000';
             $messages = array_merge($input['source_warnings'] ?? $input['warnings'] ?? [], $warnings[$input['source_key']] ?? []);
-            if (! $allowUnused && bccomp($measure, '0', 8) <= 0) {
+            if (! $allowUnused && bccomp($measure, '0', 12) <= 0) {
                 if (empty($over[$input['item_id']])) $this->fail('source_unused', '每条领入来源须有实际产出，未使用来源请移除。');
                 $messages[] = '来源 '.$input['source_key'].' 未单独分配产出，请按实际领用核对余料。';
             }
-            if (bccomp($measure, $input['input_measure'], 8) > 0) $messages[] = '来源 '.$input['source_key'].' 的理论用量超过领入量，建议余料按零计。';
+            if (bccomp($measure, $input['input_measure'], 12) > 0) $messages[] = '来源 '.$input['source_key'].' 的理论用量超过领入量，建议余料按零计。';
             if ($input['shape'] === 'RECTANGLE' && ! $this->fitsRectangleLayout($input, $rectangles[$input['source_key']] ?? []))
                 $messages[] = '来源 '.$input['source_key'].' 按逐行排布无法容纳所选板件，请核对实际排布。';
             if ($input['mode'] === 'length') {
@@ -645,9 +662,16 @@ final class CuttingService
                         $messages[] = $part['part_name'].' 的单段长度超过来源 '.$input['source_key'].' 的长度。';
                 }
             }
+            $remaining = bcsub($input['input_measure'], $measure, 12);
+            $suggested = CuttingRemnantReceiptService::suggestedMeasure($remaining, $input);
+            $step = CuttingRemnantReceiptService::remnantStep($input);
+            if ($step !== null && bccomp($remaining, $suggested, 12) > 0) {
+                $difference = rtrim(rtrim(bcsub($remaining, $suggested, 12), '0'), '.');
+                $messages[] = '来源 '.$input['source_key'].' 的建议余料已按库存及实物精度向下取整，尾差 '.$difference.' '.($input['mode'] === 'length' ? '米' : '平方米').'，请核对实际余料。';
+            }
             $summaries[$input['source_key']] = ['source_key' => $input['source_key'], 'input_measure' => $input['input_measure'],
-                'warnings' => array_values(array_unique($messages)),
-                'output_measure' => $measure, 'suggested_remnant' => CuttingRemnantReceiptService::suggestedMeasure(bcsub($input['input_measure'], $measure, 8), $input), 'measure_unit' => $input['measure_unit']];
+                'warnings' => array_values(array_unique($messages)), 'remnant_step' => $step,
+                'output_measure' => $measure, 'suggested_remnant' => $suggested, 'measure_unit' => $input['measure_unit']];
         }
         return [$outputs, $summaries];
     }
@@ -680,10 +704,13 @@ final class CuttingService
             $this->fail('material_policy_changed', '原料当前下料模式与工单冻结需求不一致，请先核实资料。');
         if ($item->materialManagementMode() !== 'physical' && $item->serialTrackingMode() !== 'none') $this->fail('serial_source_required', '按序列号管理的原料暂不能从普通开料来源领入，请先核实实物身份。');
         $unit = $this->units->canonicalUnit($item->unit);
+        $spec = $unit?->cuttingSpec();
         foreach (collect(data_get($wo->bom_snapshot, 'items', []))->where('component_item_id', $itemId) as $line) {
             $snapshot = $line['cutting_quantity_snapshot'] ?? null;
             $unitId = data_get($snapshot, 'unit.id') ?? $line['unit_id'] ?? null;
-            if ((isset($snapshot['mode']) && $snapshot['mode'] !== $item->cuttingMode()) || ! $unit || ($unitId && (int) $unitId !== (int) $unit->id))
+            if ((isset($snapshot['mode']) && $snapshot['mode'] !== $item->cuttingMode()) || ! $unit || ($unitId && (int) $unitId !== (int) $unit->id)
+                || (isset($snapshot['cutting_measure_role']) && $snapshot['cutting_measure_role'] !== $spec['cutting_measure_role'])
+                || (isset($snapshot['unit_metric_factor']) && bccomp((string) $snapshot['unit_metric_factor'], CuttingQuantityCalculator::metricFactor($spec), 8) !== 0))
                 $this->fail('material_policy_changed', '原料当前下料模式或库存单位与工单冻结资料不一致，请先核实，不能重新解释原来的数量。');
         }
         return $item;
@@ -722,12 +749,15 @@ final class CuttingService
         $unit = $this->units->canonicalUnit($item->unit);
         if (! $unit) $this->fail('unit_missing', '原料必须维护真实的库存基本单位。');
         $kind = $this->quantities->unitKind($unit);
+        $spec = $item->cuttingSpec();
+        $metric = in_array($kind, ['m', 'm2'], true) ? CuttingQuantityCalculator::metricFactor($spec) : null;
         $mode = $item->cuttingMode();
         $warnings = [];
         $whole = ! empty($balance->cutting_physical_id) || $balance->cutting_material_form !== 'REMNANT';
         $issueKind = $whole ? ($mode === 'sheet' ? 'sheet' : 'root') : $kind;
-        $receiptMeasure = ! $balance->cutting_physical_id && $whole && in_array($kind, ['m2', 'm'], true)
-            ? $this->receiptStockMeasure($balance, $item, $issueKind, $warnings) : null;
+        $pieceUnit = null;
+        $receiptMeasure = ! $balance->cutting_physical_id && $whole && $metric !== null
+            ? $this->receiptStockMeasure($balance, $item, $issueKind, $warnings, $pieceUnit) : null;
         $dimensions = $balance->cutting_dimensions ? (array) json_decode($balance->cutting_dimensions, true, 512, JSON_THROW_ON_ERROR) : [];
         $shape = strtoupper((string) ($balance->cutting_shape ?: ($mode === 'length' ? 'LENGTH' : '')));
         $physicalQty = $balance->cutting_physical_id ? $this->physicals->cuttingInventoryQuantity($item,
@@ -742,18 +772,25 @@ final class CuttingService
                 $shape = $remnant['shape'] ?? 'AREA_ONLY';
             } else {
                 $dimensions = $inventoryOnly ? [] : $stockDimensions;
+                // 旧 BOM 没有原板尺寸时允许回读档案，绝不对余板或有身份的实物套用整板尺寸。
+                if (! $inventoryOnly && ! isset($dimensions['length_mm']) && ! isset($dimensions['width_mm'])
+                    && isset($spec['standard_sheet_length_mm'], $spec['standard_sheet_width_mm'])) {
+                    $dimensions['length_mm'] = $spec['standard_sheet_length_mm'];
+                    $dimensions['width_mm'] = $spec['standard_sheet_width_mm'];
+                }
+                if (! $inventoryOnly && isset($spec['standard_thickness_mm'])) $dimensions['thickness_mm'] ??= $spec['standard_thickness_mm'];
                 $shape = (float) ($dimensions['length_mm'] ?? 0) > 0 && (float) ($dimensions['width_mm'] ?? 0) > 0 ? 'RECTANGLE' : 'AREA_ONLY';
-                if ($receiptMeasure !== null && ($shape !== 'RECTANGLE' || bccomp($receiptMeasure, $this->rectangleArea($dimensions), 8) !== 0)) {
+                if ($receiptMeasure !== null && ($shape !== 'RECTANGLE' || bccomp($receiptMeasure, $this->rectangleArea($dimensions), 12) !== 0)) {
                     $dimensions = array_intersect_key($dimensions, array_flip(['thickness_mm', 'nominal_thickness_mm'])) + ['area_m2' => $receiptMeasure];
                     $shape = 'AREA_ONLY';
                 }
                 if ($shape === 'AREA_ONLY' && ! $inventoryOnly) {
-                    $dimensions['area_m2'] = $receiptMeasure ?? $this->purchaseStockMeasure($item, 'sheet');
+                    $dimensions['area_m2'] = $receiptMeasure ?? $this->purchaseStockMeasure($item, 'sheet', $pieceUnit);
                 }
             }
         }
         if ($mode === 'sheet') {
-            if (! in_array($kind, ['sheet', 'm2'], true)) $this->fail('unit_invalid', '板材库存基本单位必须为张或平方米。');
+            if (! in_array($kind, ['sheet', 'm2'], true)) $this->fail('unit_invalid', '板材库存基本单位必须为定尺板片或面积计量。');
             if (! isset($dimensions['thickness_mm'])) $warnings[] = $item->item_name.' 来源缺少厚度，未核对厚度要求。';
             if ($shape === 'RECTANGLE' && (float) ($dimensions['length_mm'] ?? 0) > 0 && (float) ($dimensions['width_mm'] ?? 0) > 0) {
                 $measure = $this->rectangleArea($dimensions);
@@ -762,47 +799,58 @@ final class CuttingService
                 $measure = (string) ($dimensions['area_m2'] ?? '0');
             }
         } else {
-            if (! in_array($kind, ['root', 'm'], true)) $this->fail('unit_invalid', '管材库存单位必须明确为根或米。');
+            if (! in_array($kind, ['root', 'm'], true)) $this->fail('unit_invalid', '管材库存单位必须为定长件数或长度计量。');
             $length = $dimensions['length_mm'] ?? ($balance->cutting_physical_id || $inventoryOnly ? null : $balance->cutting_lot_length_mm);
-            if ($receiptMeasure !== null) $length = bcmul($receiptMeasure, '1000', 2);
+            if ($receiptMeasure !== null) $length = bcmul($receiptMeasure, '1000', 9);
             if ((float) $length <= 0 && $whole && ! $balance->cutting_physical_id && ! $inventoryOnly)
                 $length = $stockDimensions['length_mm'] ?? $item->standard_stock_length_mm;
             if ((float) $length <= 0 && $whole && ! $balance->cutting_physical_id && ! $inventoryOnly) {
-                $standardMeasure = $this->purchaseStockMeasure($item, 'root');
-                if ($standardMeasure !== null) $length = bcmul($standardMeasure, '1000', 2);
+                $standardMeasure = $this->purchaseStockMeasure($item, 'root', $pieceUnit);
+                if ($standardMeasure !== null) $length = bcmul($standardMeasure, '1000', 9);
             }
-            $dimensions = (float) $length > 0 ? ['length_mm' => bcadd((string) $length, '0', 2)] : [];
-            $measure = bcdiv((string) ($length ?? '0'), '1000', 8);
+            $dimensions = (float) $length > 0 ? ['length_mm' => bcadd((string) $length, '0', $metric === null ? 2 : 9)] : [];
+            $measure = CuttingDecimal::measureProduct((string) ($length ?? '0'), '0.001');
         }
-        if (bccomp($measure, '0', 8) <= 0) {
-            $warnings[] = $item->item_name.($balance->cutting_material_form === 'REMNANT' ? ' 余料' : ' 原料').'缺少尺寸，按库存数量折算，张／根暂按每件 1 估算。';
-            $measure = $physicalQty ?? '1.00000000';
-            if (! $balance->cutting_physical_id && in_array($kind, ['m', 'm2'], true)) {
+        if (bccomp($measure, '0', 12) <= 0) {
+            $warnings[] = $item->item_name.($balance->cutting_material_form === 'REMNANT' ? ' 余料' : ' 原料').'缺少尺寸，按库存数量折算，件数单位暂按每件 1 估算。';
+            $measure = $metric !== null ? $this->metricMeasure($physicalQty ?? '1', $spec) : '1.00000000';
+            if (! $balance->cutting_physical_id && $metric !== null) {
                 $whole = false;
                 $issueKind = $kind;
             }
         }
-        if (! $whole && in_array($kind, ['m', 'm2'], true)) $measure = '1.00000000';
+        // 主档的标准根长/板幅是选料参考。若不能整除库存最小粒度（如 6 米折英尺），
+        // 数量库存仍按实际库存单位领用；不得舍入出一个虚构的整根数量，实物身份也不能拆领。
+        if ($whole && $physicalQty === null && $metric !== null && CuttingQuantityCalculator::exactInventoryQuantity($measure, $metric) === null) {
+            $warnings[] = $item->item_name.' 的整件尺寸无法无损换算为四位库存数量，按实际库存单位领用。';
+            $whole = false;
+            $issueKind = $kind;
+            $dimensions = array_intersect_key($dimensions, array_flip(['thickness_mm', 'nominal_thickness_mm']));
+            if ($mode === 'sheet') $shape = 'AREA_ONLY';
+        }
+        if (! $whole && $metric !== null) $measure = $metric;
         $available = bcsub(bcsub(bcsub((string) $balance->quantity_on_hand, (string) $balance->quantity_locked, 8), (string) $balance->quantity_defective, 8), (string) $balance->quantity_pending, 8);
         $available = $this->minimum($available, (string) $balance->quantity_available);
         $held = ($heldBalances ?? MaterialDeliveryService::holds()['balances'])[(int) $balance->id] ?? 0;
         $available = bcsub($available, sprintf('%.4F', $held), 8);
         if (bccomp($available, '0', 8) < 0) $available = '0.00000000';
-        // 数量余料允许部分领用，展示的是当前可用长度/面积，历史整块尺寸只留在原入库事实中。
-        if (! $balance->cutting_physical_id && $balance->cutting_material_form === 'REMNANT' && in_array($kind, ['m', 'm2'], true)) {
+        // 按库存单位部分领用时展示当前可用长度或面积，不把一个库存单位的因子展示为整批尺寸。
+        if (! $whole && $metric !== null) {
+            $availableMeasure = CuttingDecimal::measureProduct($available, $metric);
             if ($mode === 'sheet') {
-                $dimensions = array_intersect_key($dimensions, array_flip(['thickness_mm', 'nominal_thickness_mm'])) + ['area_m2' => $available];
+                $dimensions = array_intersect_key($dimensions, array_flip(['thickness_mm', 'nominal_thickness_mm'])) + ['area_m2' => $availableMeasure];
                 $shape = 'AREA_ONLY';
-            } else $dimensions = ['length_mm' => bcmul($available, '1000', 2)];
+            } else $dimensions = ['length_mm' => bcmul($availableMeasure, '1000', 9)];
         }
-        $inventoryQty = $physicalQty ?? ($whole && in_array($kind, ['m2', 'm'], true) ? $measure : '1.00000000');
+        $inventoryQty = $physicalQty ?? ($whole && $metric !== null ? CuttingQuantityCalculator::inventoryFromMeasure($measure, $spec) : '1.00000000');
         if (bccomp($inventoryQty, bcadd($inventoryQty, '0', 4), 8) !== 0)
             $this->fail('stock_precision_invalid', '整张或整根的面积／长度无法按库存四位小数无损保存，请核对来源尺寸。');
         $issueAvailable = $balance->cutting_physical_id ? (bccomp($available, $inventoryQty, 8) >= 0 ? '1.00000000' : '0.00000000')
             : ($whole ? bcdiv($available, $inventoryQty, 0) : $available);
         $version = $this->hash([(int) $balance->id, (string) $balance->quantity_on_hand, (string) $balance->quantity_locked,
             (string) $balance->quantity_defective, (string) $balance->quantity_pending, (string) $balance->inventory_value,
-            (string) $balance->last_transaction_at, $balance->material_lot_id, $balance->cutting_physical_id, $balance->cutting_physical_version, $dimensions, $held, (int) $unit->id, $inventoryQty]);
+            (string) $balance->last_transaction_at, $balance->material_lot_id, $balance->cutting_physical_id, $balance->cutting_physical_version,
+            $dimensions, $held, (int) $unit->id, $inventoryQty, $kind, $metric]);
         return ['source_key' => $balance->cutting_physical_id ? 'physical:'.$balance->cutting_physical_id : 'balance:'.$balance->id,
             'item_id' => (int) $item->id, 'item_code' => $item->item_code, 'item_name' => $item->item_name, 'specification' => $item->spec ?: $item->model,
             'material_grade' => $item->material_grade,
@@ -812,20 +860,23 @@ final class CuttingService
             'location_id' => (int) $balance->location_id, 'location_name' => $balance->cutting_location_name,
             'batch_no' => $balance->batch_no, 'material_lot_id' => $balance->material_lot_id ? (int) $balance->material_lot_id : null,
             'mode' => $mode, 'unit_kind' => $issueKind, 'unit_id' => (int) $unit->id,
+            'unit_name' => $issueKind === $kind ? $unit->unit_name : ($pieceUnit['unit_name'] ?? '件'),
+            'unit_code' => $issueKind === $kind ? $unit->unit_code : ($pieceUnit['unit_code'] ?? null),
+            'inventory_unit_name' => $unit->unit_name, 'inventory_unit_code' => $unit->unit_code, 'unit_metric_factor' => $metric,
             'available_qty' => $issueAvailable, 'inventory_available_qty' => $available, 'inventory_unit_kind' => $kind, 'inventory_qty' => $inventoryQty, 'measure_qty' => $measure,
             'measure_unit' => $mode === 'sheet' ? 'm2' : 'm', 'dimensions' => $dimensions, 'shape' => $shape,
             'warnings' => $warnings, 'source_warnings' => $warnings,
             'material_form' => $balance->cutting_material_form ?: 'FULL_STOCK',
-            'cost_amount' => $balance->cutting_physical_id ? (string) $balance->cutting_physical_cost : null];
+            'cost_amount' => $balance->cutting_physical_id ? (string) $balance->cutting_physical_cost : null] + $spec;
     }
 
     private function rectangleArea(array $dimensions): string
     {
-        return bcdiv(bcmul((string) $dimensions['length_mm'], (string) $dimensions['width_mm'], 4), '1000000', 8);
+        return bcdiv(bcmul((string) $dimensions['length_mm'], (string) $dimensions['width_mm'], 4), '1000000', 10);
     }
 
     /** 采购批次优先用到货时冻结的实际换算；缺少按件换算时回到库存单位。 */
-    private function receiptStockMeasure(InventoryBalance $balance, Item $item, string $kind, array &$warnings): ?string
+    private function receiptStockMeasure(InventoryBalance $balance, Item $item, string $kind, array &$warnings, ?array &$pieceUnit): ?string
     {
         $batch = DB::table('erp_inventory_batches')->where('item_id', $item->id)->where('batch_no', $balance->batch_no)->first(['source_type']);
         $facts = DB::table('erp_inventory_transaction_items as fact')->join('erp_inventory_transactions as tx', 'tx.id', '=', 'fact.transaction_id')
@@ -840,7 +891,7 @@ final class CuttingService
         }
         $ids = $facts->pluck('source_item_id')->filter()->unique()->sort()->values();
         if ($ids->isEmpty() || $facts->contains(fn ($fact) => ! $fact->source_item_id)) {
-            $warnings[] = '采购批次无法按到货明细折算张／根，按实际库存单位领用。';
+            $warnings[] = '采购批次无法按到货明细折算件数，按实际库存单位领用。';
             return null;
         }
         $lines = \App\Models\Erp\PurchaseReceiptItem::query()->with(['purchaseUnit.standardUnit', 'baseUnit.standardUnit'])
@@ -853,26 +904,26 @@ final class CuttingService
             if ((int) $this->units->canonicalUnit($line->baseUnit)?->id !== (int) $balance->unit_id
                 || $facts->contains(fn ($fact) => (int) $fact->source_item_id === (int) $line->id && (int) $fact->source_id !== (int) $line->receipt_id))
                 $this->fail('source_conversion_missing', '采购来源与实际到货明细或库存单位不一致，请先核对原入库事实。');
-            if (! $purchase || (strtoupper(trim((string) $purchase->unit_code)) !== ($kind === 'sheet' ? 'SHEET' : 'ROOT')
-                && trim((string) ($purchase->symbol ?: $purchase->unit_symbol)) !== ($kind === 'sheet' ? '张' : '根'))) {
-                $warnings[] = '采购来源没有逐张／逐根换算，按实际库存单位领用。';
+            if (! $purchase || CuttingQuantityCalculator::geometryKind($purchase->cuttingSpec()['cutting_measure_role']) !== $kind) {
+                $warnings[] = '采购来源没有逐件换算，按实际库存单位领用。';
                 return null;
             }
             $factor = bccomp((string) ($line->actual_base_qty ?? '0'), '0', 8) > 0 && bccomp((string) $line->receipt_qty, '0', 4) > 0
                 ? bcdiv((string) $line->actual_base_qty, (string) $line->receipt_qty, 8) : (string) $line->conversion_factor_snapshot;
             if (bccomp($factor, '0', 8) <= 0 || (bccomp((string) ($line->actual_base_qty ?? '0'), '0', 8) > 0
                 && bccomp(bcmul($factor, (string) $line->receipt_qty, 12), (string) $line->actual_base_qty, 12) !== 0))
-                $this->fail('source_conversion_invalid', '原到货实际面积／长度不能无损换算为每张／每根数量，请先核对采购记录。');
+                $this->fail('source_conversion_invalid', '原到货实际面积／长度不能无损换算为每件数量，请先核对采购记录。');
             if (bccomp($factor, bcadd($factor, '0', 4), 8) !== 0)
-                $this->fail('stock_precision_invalid', '原到货每张／每根的面积／长度超出库存四位小数精度，不能舍入领用。');
+                $this->fail('stock_precision_invalid', '原到货每件数量超出库存四位小数精度，不能舍入领用。');
             if ($measure !== null && bccomp($measure, $factor, 8) !== 0)
-                $this->fail('source_conversion_conflict', '同一库存批次混有不同到货换算，不能合并成统一张／根数，请先核对来源。');
+                $this->fail('source_conversion_conflict', '同一库存批次混有不同到货换算，不能合并成统一件数，请先核对来源。');
+            $pieceUnit = $measure === null || ($pieceUnit['unit_code'] ?? null) === $purchase->unit_code ? $purchase->cuttingSpec() : null;
             $measure = $factor;
         }
-        return $measure;
+        return $measure !== null ? $this->metricMeasure($measure, $item->cuttingSpec()) : null;
     }
 
-    private function purchaseStockMeasure(Item $item, string $kind): ?string
+    private function purchaseStockMeasure(Item $item, string $kind, ?array &$pieceUnit): ?string
     {
         $base = $this->units->canonicalUnit($item->unit);
         if (! $base || $this->quantities->unitKind($base) !== ($kind === 'sheet' ? 'm2' : 'm')) return null;
@@ -880,11 +931,12 @@ final class CuttingService
             ->orderByDesc('is_default')->orderBy('id')->get() as $conversion) {
             $unit = $this->units->canonicalUnit($conversion->purchaseUnit);
             if (! $unit || $unit->status !== 'enabled' || (int) $this->units->canonicalUnit($conversion->baseUnit)?->id !== (int) $base?->id) continue;
-            if (strtoupper(trim((string) $unit->unit_code)) !== ($kind === 'sheet' ? 'SHEET' : 'ROOT') && trim((string) ($unit->symbol ?: $unit->unit_symbol)) !== ($kind === 'sheet' ? '张' : '根')) continue;
+            if (CuttingQuantityCalculator::geometryKind($unit->cuttingSpec()['cutting_measure_role']) !== $kind) continue;
             $measure = CuttingDecimal::value((string) $conversion->factor);
             if (bccomp($measure, bcadd($measure, '0', 4), 8) !== 0)
-                $this->fail('stock_precision_invalid', '按张／根采购换算超出库存四位小数精度，不能舍入领用。');
-            return $measure;
+                $this->fail('stock_precision_invalid', '按件采购换算超出库存四位小数精度，不能舍入领用。');
+            $pieceUnit = $unit->cuttingSpec();
+            return $this->metricMeasure($measure, $base->cuttingSpec());
         }
         return null;
     }

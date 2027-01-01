@@ -3,6 +3,7 @@
 namespace App\Services\Erp\Manufacturing;
 
 use App\Models\Erp\Bom;
+use App\Models\Erp\CancellationProductionDisposition;
 use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\InventorySerial;
 use App\Models\Erp\Item;
@@ -13,6 +14,7 @@ use App\Models\Erp\MfgMaterialReturn;
 use App\Models\Erp\MfgDrawing;
 use App\Models\Erp\MfgLaborSession;
 use App\Models\Erp\MfgTaskParticipant;
+use App\Models\Erp\MfgUnitComponent;
 use App\Models\Erp\MfgUnitReport;
 use App\Models\Erp\MfgWorkOrderLink;
 use App\Models\Erp\MfgWorkOrderLog;
@@ -26,6 +28,7 @@ use App\Models\Erp\SalesOrderLine;
 use App\Models\Erp\Warehouse;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\BomMatcher;
+use App\Services\Erp\OperationStageDisplay;
 use App\Services\Erp\ProductionMasterDataService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -36,7 +39,12 @@ final class WorkOrderQueryService
 {
     public const STATUS_LABELS = ['planned' => '计划', 'released' => '已下达', 'in_progress' => '生产中', 'paused' => '暂停',
         'completed' => '已完工', 'closed' => '已关闭', 'cancelled' => '已取消'];
-    public const STOCK_REASONS = ['alert' => '库存预警', 'regular' => '常规备货', 'other' => '其他', 'order_released' => '订单取消/短交转备货'];
+    public const STOCK_REASONS = [
+        'alert' => '库存预警', 'regular' => '常规备货', 'sample' => '样品打样',
+        'other' => '其他', 'order_released' => '订单取消/短交转备货',
+    ];
+    // 样品仍按备货入库。取消/短交转备货只能由订单处置产生，不能由人工开单指定。
+    public const CREATABLE_STOCK_REASONS = ['alert', 'regular', 'sample', 'other'];
     public const UNIT_LABELS = ['waiting' => '未开工', 'in_progress' => '在制', 'rework' => '返工', 'completed' => '等入库',
         'pending_receipt' => '待仓库确认', 'stored' => '已入库', 'scrapped' => '报废', 'cancelled' => '已取消'];
 
@@ -47,6 +55,46 @@ final class WorkOrderQueryService
         private readonly SalesOrderFundingGateService $fundingGates,
         private readonly BomMatcher $bomMatcher,
     ) {}
+
+    public static function stockReasonOptions(bool $creatableOnly = false): array
+    {
+        $codes = $creatableOnly ? self::CREATABLE_STOCK_REASONS : array_keys(self::STOCK_REASONS);
+        return array_map(fn ($code) => ['value' => $code, 'label' => self::STOCK_REASONS[$code]], $codes);
+    }
+
+    public static function stockReasonMeta(): array
+    {
+        return [
+            'stock_reason_options' => self::stockReasonOptions(),
+            'creatable_stock_reason_options' => self::stockReasonOptions(true),
+        ];
+    }
+
+    public static function stockReasonLabel(?string $code): ?string
+    {
+        return self::STOCK_REASONS[$code] ?? null;
+    }
+
+    public static function stockReasonText(?string $code, ?string $remark): string
+    {
+        $label = self::stockReasonLabel($code) ?? self::STOCK_REASONS['regular'];
+        $remark = trim((string) $remark);
+        if ($remark === '') return $label;
+        return str_contains($remark, $label) ? $remark : $label.' · '.$remark;
+    }
+
+    public static function stockReasonFields(MfgWorkOrder $wo, bool $reasonAsText = false): array
+    {
+        $code = $wo->stock_reason;
+        $text = $wo->source_type === 'stock' ? self::stockReasonText($code, $wo->remark) : null;
+        return [
+            // 旧版订单进度用 stock_reason 展示文字，工单接口保留原始编码。
+            'stock_reason' => $reasonAsText ? $text : $code,
+            'stock_reason_code' => $code,
+            'stock_reason_label' => self::stockReasonLabel($code),
+            'stock_reason_text' => $text,
+        ];
+    }
 
     public function paginate(array $filters, bool $amounts): array
     {
@@ -70,7 +118,7 @@ final class WorkOrderQueryService
             ->paginate(min(100, max(1, (int) ($filters['per_page'] ?? 10))));
         $rows = $page->getCollection()->map(fn (MfgWorkOrder $wo) => $this->row($wo, $amounts))->all();
         $page->setCollection(collect($this->attachLinks($rows, $amounts, $tree)));
-        return $page->toArray() + ['summary' => $this->summary()];
+        return $page->toArray() + ['summary' => $this->summary()] + self::stockReasonMeta();
     }
 
     /**
@@ -118,7 +166,8 @@ final class WorkOrderQueryService
     {
         $wo = MfgWorkOrder::query()->with(['operations', 'units.components', 'materials', 'item:id,item_type,spec,model,material_grade,image_url'])->findOrFail($id);
         $row = $this->row($wo, $amounts);
-        $operations = $wo->operations->map(fn ($op) => $this->operationArray($op))->values()->all();
+        $frozen = collect($wo->routing_snapshot['operations'] ?? [])->keyBy('routing_operation_id');
+        $operations = $wo->operations->map(fn ($op) => $this->operationArray($op, $frozen->get($op->routing_operation_id)))->values()->all();
         $activeUnitIds = CancellationProductionService::productionUnitIds((int) $wo->id);
         $materials = $wo->materials->map(function ($m) use ($wo, $activeUnitIds) {
             $row = $this->materialArray($m);
@@ -297,6 +346,11 @@ final class WorkOrderQueryService
         }, $operations);
     }
 
+    public function progressDrawings(MfgWorkOrder $wo): array
+    {
+        return $this->withConfirmedDrawings($wo, app(WorkOrderDrawingService::class)->activeForWorkOrder((int) $wo->id));
+    }
+
     private function withConfirmedDrawings(MfgWorkOrder $wo, array $rows): array
     {
         $drawingSources = app(\App\Services\Erp\TechnicalDrawingSourceService::class);
@@ -344,7 +398,7 @@ final class WorkOrderQueryService
             'item' => ['id' => $item->id, 'item_code' => $item->item_code, 'item_name' => $item->item_name, 'unit_name' => $item->unit?->unit_name,
                 'is_purchase_item' => $item->isPurchaseFulfilledItem(), 'default_warehouse_id' => $item->default_warehouse_id,
                 'stock_qty' => round((float) $stock, 4)] + self::itemSpecInfo($item),
-            'bom' => $plan['bom'] ? collect($plan['bom'])->except('items')->all() : null,
+            'bom' => $plan['bom'] ? collect($plan['bom'])->except(['items', 'routing_plan'])->all() : null,
             'has_bom' => $plan['bom'] !== null,
             'bom_selection_error' => $plan['bom_selection_error'],
             'routing' => $plan['routing'] ? ['id' => $plan['routing']['routing_id'], 'routing_no' => $plan['routing']['routing_no'],
@@ -354,6 +408,7 @@ final class WorkOrderQueryService
             'estimated_material_cost_per_unit' => app(\App\Services\Erp\InventoryAmountVisibilityService::class)->canView()
                 ? $this->plans->estimateMaterialCost($plan['materials'], max($qty, 0.0001)) : null,
             'bom_options' => $this->bomOptions($item->id), 'routing_options' => $this->routingOptions($item->id, $allowAnyActiveRouting),
+            ...self::stockReasonMeta(),
         ];
     }
 
@@ -363,23 +418,52 @@ final class WorkOrderQueryService
         $matched = null;
         if (! $unit) {
             // 输入的是部件号（外购件或半成品）：查到它当前装在哪台设备，返回那台整机的追溯。
-            $matched = \App\Models\Erp\MfgUnitComponent::query()->installed()->where('component_serial_no', $serialNo)->orderByDesc('id')->first();
+            $matched = MfgUnitComponent::query()->installed()->where('component_serial_no', $serialNo)->orderByDesc('id')->first();
             $unit = $matched ? MfgWorkOrderUnit::query()->with('components')->find($matched->unit_id) : null;
         }
-        if (! $unit) return null;
-        $installedIn = \App\Models\Erp\MfgUnitComponent::query()->installed()->where('component_serial_no', $unit->serial_no)->orderByDesc('id')->first();
+        // 已装配的外购件可能同时有库存档案，仍优先沿用整机追溯。
+        if (! $unit) return app(InventorySerialTraceQuery::class)->find($serialNo);
+        $installedIn = MfgUnitComponent::query()->installed()->where('component_serial_no', $unit->serial_no)->orderByDesc('id')->first();
         $parentSerial = $installedIn ? MfgWorkOrderUnit::query()->whereKey($installedIn->unit_id)->value('serial_no') : null;
-        $history = \App\Models\Erp\MfgUnitComponent::query()->with('removal')->where('unit_id', $unit->id)->whereHas('removal')->orderBy('id')->get();
+        $history = MfgUnitComponent::query()->with('removal')->where('unit_id', $unit->id)->whereHas('removal')->orderBy('id')->get();
         $wo = MfgWorkOrder::query()->with(['operations', 'item:id,spec,model,material_grade'])->findOrFail($unit->work_order_id);
+        // 成品入库后仍沿用制造序列追溯。只合并本台库存身份对应的发货履历，避免同单其它设备的进度串入。
+        $stock = $unit->inventory_serial_id
+            ? app(InventorySerialTraceQuery::class)->find((string) $unit->serial_no, (int) $unit->inventory_serial_id) : null;
+        $shipmentOps = collect($stock['operations'] ?? [])->keyBy('operation_id');
+        $stockEvents = collect($stock['events'] ?? []);
+        $repairs = $stockEvents->where('record_type', 'shipment_repair')->keyBy(fn ($event) => $event['action'].':'.$event['created_at']);
+        $manufacturingOps = $wo->operations->keyBy('id');
+        $frozen = collect($wo->routing_snapshot['operations'] ?? [])->keyBy('routing_operation_id');
         $logs = MfgWorkOrderLog::query()->where('work_order_id', $wo->id)
             ->where(fn ($q) => $q->where('unit_id', $unit->id)->orWhere(fn ($w) => $w->whereNull('unit_id')->whereIn('action', ['released', 'paused', 'resumed', 'cancelled'])))
-            ->orderBy('id')->get()->map(fn ($log) => ['action' => $log->action, 'content' => $log->content, 'operator_name' => $log->operator_name, 'created_at' => $log->created_at?->toDateTimeString()]);
-        $current = $unit->current_operation_id ? $wo->operations->firstWhere('id', $unit->current_operation_id) : null;
+            ->orderBy('id')->get()->map(function ($log) use ($manufacturingOps, $shipmentOps, $repairs) {
+                $payload = $log->payload ?? [];
+                $repair = in_array($log->action, ['shipment_repair', 'shipment_repair_return'], true);
+                $at = $log->created_at?->toDateTimeString();
+                $operation = $manufacturingOps->get($payload['operation_id'] ?? null);
+                // 原设备返修返回日志没有作业 ID，只在本台同一动作、时间一致时补回对应库位事件的工序。
+                $shipment = $shipmentOps->get($payload['shipment_operation_id'] ?? null) ?? $repairs->get($log->action.':'.$at);
+                $target = $manufacturingOps->get($payload['return_operation_id'] ?? null);
+                return [
+                    'action' => $log->action, 'content' => $log->content, 'operator_name' => $log->operator_name,
+                    'created_at' => $at, 'record_type' => $repair ? 'shipment_repair' : 'operation_log',
+                    'operation_name' => $repair ? ($payload['shipment_operation_name'] ?? $shipment['operation_name'] ?? null) : $operation?->operation_name,
+                    'stage_name' => $repair ? ($shipment['stage_name'] ?? null) : $operation?->stage_name,
+                    'is_rework' => $repair || $log->before_status === 'rework' || ($payload['lane'] ?? null) === 'rework' || ! empty($payload['is_rework']),
+                    'rework_round' => $payload['rework_round'] ?? $shipment['rework_round'] ?? null,
+                    'return_to_operation_name' => $payload['return_to_operation_name'] ?? ($repair ? ($shipment['return_to_operation_name'] ?? $operation?->operation_name) : $target?->operation_name),
+                ];
+            });
+        $shipmentEvents = $stockEvents->filter(fn ($event) => isset($event['shipment_id'])
+            || (($event['document_type'] ?? null) === 'sales_shipment' && ! in_array($event['action'], ['shipment_repair', 'shipment_repair_return'], true)));
+        $current = $manufacturingOps->get($unit->current_operation_id);
         $specInfo = self::itemSpecInfo($wo->item, $wo);
         return [
             'serial_no' => $unit->serial_no, 'status' => $unit->status, 'status_label' => self::UNIT_LABELS[$unit->status] ?? $unit->status,
             // 发货后制造单台仍是 stored。按这台设备关联的库存序列查询，不能用同一订单其他设备的出库进度推断。
-            'is_shipped' => $unit->inventory_serial_id && InventorySerial::query()->whereKey($unit->inventory_serial_id)->where('serial_status', 'shipped')->exists(),
+            'is_shipped' => $stock['is_shipped'] ?? false,
+            'shipment' => $stock['shipment'] ?? null, 'shipment_steps' => $stock['shipment_steps'] ?? [],
             'current_operation_id' => $current?->id, 'current_operation_name' => $current?->operation_name, 'rework_count' => $unit->rework_count,
             'work_order' => ['id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'status' => $wo->status, 'status_label' => self::STATUS_LABELS[$wo->status] ?? $wo->status,
                 'item_name' => $wo->item_name, 'item_code' => $wo->item_code, 'product_name' => $wo->product_name, 'sku_code' => $wo->sku_code, 'sku_name' => $wo->sku_name,
@@ -388,8 +472,9 @@ final class WorkOrderQueryService
                 'routing_name' => $wo->routing_name, 'routing_version' => $wo->routing_version,
                 'special_requirement' => $wo->special_requirement],
             'sales_order' => $wo->sales_order_id ? ['id' => $wo->sales_order_id, 'sales_order_no' => $wo->sales_order_no, 'customer_name' => $wo->customer_name] : null,
-            'operations' => $wo->operations->map(fn ($op) => ['id' => $op->id, 'operation_name' => $op->operation_name, 'execution_context' => $op->execution_context])->values(),
-            'events' => $logs->values(),
+            'operations' => $wo->operations->map(fn ($op) => ['id' => $op->id, 'operation_name' => $op->operation_name,
+                ...OperationStageDisplay::describe($op, $frozen->get($op->routing_operation_id))])->values(),
+            'events' => $logs->concat($shipmentEvents)->sortBy('created_at')->values(),
             'components' => $unit->components->map(fn ($c) => ['component_item_name' => $c->component_item_name, 'component_spec' => $c->component_spec,
                 'component_serial_no' => $c->component_serial_no, 'batch_no' => $c->batch_no, 'installed_by_name' => $c->installed_by_name,
                 'installed_at' => $c->installed_at?->toDateTimeString()])->values(),
@@ -403,7 +488,19 @@ final class WorkOrderQueryService
 
     public function serialSuggestions(string $keyword): array
     {
-        return MfgWorkOrderUnit::query()->where('serial_no', 'like', '%'.$keyword.'%')->orderByDesc('id')->limit(10)->pluck('serial_no')->all();
+        $like = '%'.addcslashes(trim($keyword), '\\%_').'%';
+        $matches = MfgWorkOrderUnit::query()->where('serial_no', 'like', $like)->orderByDesc('id')->limit(10)->pluck('serial_no');
+        if ($matches->count() < 10) {
+            $components = MfgUnitComponent::query()->installed()->where('component_serial_no', 'like', $like)
+                ->whereNotIn('component_serial_no', $matches)->orderByDesc('id')->limit(10 - $matches->count())->pluck('component_serial_no');
+            $matches = $matches->concat($components)->uniqueStrict();
+        }
+        if ($matches->count() < 10) {
+            $stock = InventorySerial::query()->where('serial_no', 'like', $like)->whereNotIn('serial_no', $matches)
+                ->orderByDesc('id')->limit(10 - $matches->count())->pluck('serial_no');
+            $matches = $matches->concat($stock);
+        }
+        return $matches->values()->all();
     }
 
     public function bomOptions(int $itemId): array
@@ -475,14 +572,65 @@ final class WorkOrderQueryService
         ];
     }
 
-    /** 订单详情里的“生产进度”页签。 */
-    public function forSalesOrder(int $orderId, bool $amounts): array
+    /**
+     * 订单产品树与工单列表共用同一归属口径。半成品只继承显示单号，必须从可见订单的根工单沿关联下钻。
+     * 取消、短交转备货或关联量归零均保留履历，但不能沿异常关联读到另一张订单的工单。
+     * 路径使用定宽 ID 和分隔符，同时用于防环和深度优先排序，避免 10 排在 2 前面。
+     */
+    public static function salesOrderHierarchy(int $orderId): array
     {
-        return MfgWorkOrder::query()->with(['operations:id,work_order_id,operation_name,execution_context,sequence,completed_qty', 'item:id,item_type,spec,model,material_grade'])
+        return DB::select("WITH RECURSIVE wo_tree AS (
+            SELECT wo.id, wo.id AS root_id, line.id AS line_id, line.line_no,
+                CAST(NULL AS UNSIGNED) AS parent_id, 0 AS depth,
+                CASE WHEN wo.sales_order_id IS NULL OR wo.status = 'cancelled' THEN 1 ELSE 0 END AS historical,
+                CAST(CONCAT(',', LPAD(wo.id, 20, '0'), ',') AS CHAR(22000) CHARACTER SET ascii) AS path
+            FROM erp_sales_orders so
+            JOIN erp_sales_order_lines line ON line.sales_order_id = so.id
+            JOIN erp_mfg_work_orders wo ON (wo.sales_order_id = so.id AND wo.sales_order_line_id = line.id)
+                OR (wo.sales_order_id IS NULL AND wo.source_type = 'stock' AND wo.stock_reason = 'order_released'
+                    AND wo.sales_order_no = so.sales_order_no AND wo.sales_order_line_no = line.line_no
+                    AND (wo.sales_order_line_id IS NULL OR wo.sales_order_line_id = line.id))
+            WHERE so.id = ? AND NOT EXISTS (SELECT 1 FROM erp_mfg_work_order_links p WHERE p.child_work_order_id = wo.id)
+            UNION ALL
+            SELECT child.id, tree.root_id, tree.line_id, tree.line_no, tree.id, tree.depth + 1,
+                CASE WHEN link.qty <= 0 OR child.source_type = 'stock' OR child.status = 'cancelled' THEN 1 ELSE tree.historical END,
+                CONCAT(tree.path, LPAD(child.id, 20, '0'), ',')
+            FROM wo_tree tree
+            JOIN erp_mfg_work_order_links link ON link.parent_work_order_id = tree.id
+            JOIN erp_mfg_work_orders child ON child.id = link.child_work_order_id
+            WHERE (child.sales_order_id IS NULL OR child.sales_order_id = ?)
+                AND LOCATE(CONCAT(',', LPAD(child.id, 20, '0'), ','), tree.path) = 0)
+            SELECT id, root_id, line_id, line_no, parent_id, depth, historical
+            FROM wo_tree ORDER BY line_no, path", [$orderId, $orderId]);
+    }
+
+    public function forSalesOrder(int $orderId, bool $amounts, bool $includeHierarchy = true): array
+    {
+        $query = MfgWorkOrder::query()->with(['operations:id,work_order_id,operation_name,execution_context,sequence,completed_qty', 'item:id,item_type,spec,model,material_grade'])
             ->withCount(['units', 'units as stored_units_count' => fn ($q) => $q->where('status', 'stored'),
-                'units as pending_receipt_units_count' => fn ($q) => $q->where('status', 'pending_receipt')])
-            ->where('sales_order_id', $orderId)->orderBy('sales_order_line_no')->orderBy('id')->get()
-            ->map(fn ($wo) => $this->row($wo, $amounts))->values()->all();
+                'units as pending_receipt_units_count' => fn ($q) => $q->where('status', 'pending_receipt')]);
+        // 生产确认预览统计订单直接生成的工单，不能把下挂补做的半成品计作排产数量。
+        $hierarchy = $includeHierarchy ? collect(self::salesOrderHierarchy($orderId))->keyBy('id') : null;
+        $orders = ($hierarchy ? $query->whereIn('id', $hierarchy->keys()) : $query->where('sales_order_id', $orderId)
+            ->orderBy('sales_order_line_no')->orderBy('id'))->get()->keyBy('id');
+        // 这里只读本单的待处置记录。批量取数，避免逐个子工单执行处置服务的事务写锁查询。
+        $pending = CancellationProductionDisposition::query()->where('sales_order_id', $orderId)
+            ->whereIn('work_order_id', $orders->keys())->whereNull('resolved_at')->orderBy('id')->get()
+            ->unique('work_order_id')->keyBy('work_order_id');
+        if (! $hierarchy) return $orders->map(fn ($wo) => $this->row($wo, $amounts, $pending))->values()->all();
+        $rows = [];
+        foreach ($hierarchy as $entry) {
+            $wo = $orders->get($entry->id);
+            if (! $wo) continue;
+            $row = $this->row($wo, $amounts, $pending);
+            $row['sales_order_line_no'] = (int) $entry->line_no;
+            $row['is_sub_work_order'] = $entry->depth > 0;
+            $row['hierarchy_depth'] = (int) $entry->depth;
+            $row['parent_work_order_id'] = $entry->parent_id ? (int) $entry->parent_id : null;
+            $row['parent_work_order_no'] = $orders->get($entry->parent_id)?->work_order_no;
+            $rows[] = $row;
+        }
+        return $rows;
     }
 
     private function filtered(array $filters)
@@ -491,6 +639,7 @@ final class WorkOrderQueryService
         if ($status = $filters['status'] ?? null) $query->where('status', $status);
         else $query->where('status', '!=', 'cancelled');
         if ($source = $filters['source_type'] ?? null) $query->where('source_type', $source);
+        if ($reason = $filters['stock_reason'] ?? null) $query->where('source_type', 'stock')->where('stock_reason', $reason);
         if ($owner = $filters['owner_legacy_id'] ?? null) $query->where('owner_legacy_id', $owner);
         if ($from = $filters['due_from'] ?? null) $query->where('planned_finish_date', '>=', $from);
         if ($to = $filters['due_to'] ?? null) $query->where('planned_finish_date', '<=', $to);
@@ -522,7 +671,7 @@ final class WorkOrderQueryService
         ];
     }
 
-    private function row(MfgWorkOrder $wo, bool $amounts): array
+    private function row(MfgWorkOrder $wo, bool $amounts, ?Collection $pending = null): array
     {
         $qty = (float) $wo->planned_qty;
         $funding = $wo->source_type === 'sales_order' && $wo->sales_order_id && ! $wo->started_at && in_array($wo->status, ['planned', 'released', 'paused'], true)
@@ -530,14 +679,14 @@ final class WorkOrderQueryService
         $stuck = $wo->status === 'paused' ? '暂停：'.($wo->pause_reason ?: '未写原因') : ($wo->block_reason ?: null);
         $production = $wo->operations->where('execution_context', 'production')->values();
         $specInfo = self::itemSpecInfo($wo->relationLoaded('item') ? $wo->item : null, $wo);
-        $disposition = CancellationProductionService::pending((int) $wo->id);
+        $disposition = $pending === null ? CancellationProductionService::pending((int) $wo->id) : $pending->get($wo->id);
         return [
             'id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'source_type' => $wo->source_type,
             'cancellation_disposition' => $disposition ? \Illuminate\Support\Arr::except($disposition->toArray(), ['history']) : null,
             'source_label' => $wo->rework_of_work_order_id ? '返工工单' : match ($wo->source_type) { 'stock' => '备货', 'work_order' => '半成品补做', default => '销售订单' },
             'rework_of_work_order_id' => $wo->rework_of_work_order_id,
             'rework_of_work_order_no' => $wo->rework_of_work_order_id ? MfgWorkOrder::query()->whereKey($wo->rework_of_work_order_id)->value('work_order_no') : null,
-            'stock_reason' => $wo->stock_reason, 'stock_reason_label' => self::STOCK_REASONS[$wo->stock_reason] ?? null,
+            ...self::stockReasonFields($wo),
             'sales_order_id' => $wo->sales_order_id, 'sales_order_no' => $wo->sales_order_no, 'sales_order_line_no' => $wo->sales_order_line_no,
             'customer_name' => $wo->customer_name, 'product_name' => $wo->product_name, 'sku_code' => $wo->sku_code, 'sku_name' => $wo->sku_name,
             'item_id' => $wo->item_id, 'item_code' => $wo->item_code, 'item_name' => $wo->item_name, 'unit_name' => $wo->unit_name,
@@ -568,8 +717,13 @@ final class WorkOrderQueryService
         $order = SalesOrder::query()->find($orderId);
         if (! $order) return $this->funding[$key] = null;
         try { $status = $this->fundingGates->status($order); } catch (\Throwable) { return $this->funding[$key] = null; }
-        $keep = ['policy_name', 'production_funds_satisfied', 'shipment_funds_satisfied', 'production_block_message', 'shipment_block_message'];
-        if ($amounts) $keep = array_merge($keep, ['contract_amount', 'net_received_amount', 'production_required_amount', 'outstanding_amount']);
+        $keep = ['policy_name', 'policy_type', 'production_funds_satisfied', 'shipment_funds_satisfied', 'production_block_message',
+            'shipment_block_message', 'credit_shipment_enabled', 'shipment_requires_full_payment', 'full_payment_settled'];
+        if ($amounts) {
+            $keep = array_merge($keep, ['contract_amount', 'net_received_amount', 'production_required_amount', 'shipment_required_amount', 'outstanding_amount']);
+        } elseif (($status['shipment_block_reason'] ?? null) === 'shipment_threshold_unmet') {
+            $status['shipment_block_message'] = SalesOrderFundingGateService::CREDIT_SHIPMENT_BLOCKED;
+        }
         return $this->funding[$key] = array_intersect_key($status, array_flip($keep));
     }
 
@@ -694,14 +848,13 @@ final class WorkOrderQueryService
         return $kitting;
     }
 
-    /** 半成品工单显示是给哪张总装工单做的；总装工单列出给下料组开的半成品工单。 */
     /**
-     * 发货试水不合格转回车间返修的记录：返修中（在哪道）、返修合格等仓库「返修合格返回」、已返回重新试水。
+     * 发货检验不合格转回车间返修的记录，判退工序按每台当轮作业快照读取。
      * 工单已完工时靠这里看到这台还在返修，不会“单子没了”。
      */
     public static function shipmentRepairs(MfgWorkOrder $wo): array
     {
-        $rows = \App\Models\Erp\ShipmentRework::query()->where('work_order_id', $wo->id)->orderByDesc('id')->limit(20)->get();
+        $rows = InventorySerialTraceQuery::repairQuery()->where('repair.work_order_id', $wo->id)->orderByDesc('repair.id')->limit(20)->get();
         if ($rows->isEmpty()) return [];
         $units = MfgWorkOrderUnit::query()->whereIn('id', $rows->pluck('unit_id')->filter())->get()->keyBy('id');
         $ops = MfgWorkOrderOperation::query()->where('work_order_id', $wo->id)->pluck('operation_name', 'id');
@@ -712,10 +865,13 @@ final class WorkOrderQueryService
             $at = $unit && $unit->status === 'rework' && $unit->current_operation_id ? ($ops[$unit->current_operation_id] ?? null) : null;
             return ['id' => (int) $r->id, 'rework_no' => $r->rework_no, 'shipment_id' => (int) $r->shipment_id, 'shipment_no' => $shipments[$r->shipment_id] ?? null,
                 'serial_no' => $unit?->serial_no, 'reason' => $r->reason, 'state' => $state,
+                'stage_name' => $r->stage_name, 'operation_name' => $r->operation_name,
+                'record_type' => 'shipment_repair', 'is_rework' => true, 'rework_round' => $r->round,
+                'return_to_operation_name' => $r->return_to_operation_name,
                 'state_label' => match ($state) {
                     'repairing' => '返修中'.($at ? '（在'.$at.'）' : ''),
-                    'wait_return' => '返修已合格，末道返修接单人可在小程序确认返回试水，或由仓库办理返回',
-                    default => '已返回发货，重新试水',
+                    'wait_return' => '返修已合格，末道返修接单人可在小程序确认返回，或由仓库办理返回',
+                    default => '已办理返修返回',
                 },
                 'return_operation_name' => $r->return_operation_id ? ($ops[$r->return_operation_id] ?? null) : null,
                 'current_operation_id' => $state === 'repairing' && $unit ? $unit->current_operation_id : null,
@@ -749,12 +905,12 @@ final class WorkOrderQueryService
         return [$parent, $children];
     }
 
-    private function operationArray(object $op): array
+    private function operationArray(object $op, ?array $snapshot = null): array
     {
         return [
             'id' => $op->id ?? null, 'key' => isset($op->id) && ! isset($op->key) ? 'o'.$op->id : ($op->key ?? null),
             'operation_name' => $op->operation_name, 'operation_no' => $op->operation_no ?? null, 'sequence' => (int) $op->sequence,
-            'execution_context' => $op->execution_context ?: 'production', 'stage_name' => $op->stage_name ?? null,
+            ...OperationStageDisplay::describe($op, $snapshot),
             'quality_mode' => $op->quality_mode ?? 'none', 'output_mode' => $op->output_mode ?? 'flow_only',
             'unit_standard_minutes' => $op->unit_standard_minutes === null ? null : (float) $op->unit_standard_minutes, 'setup_standard_minutes' => $op->setup_standard_minutes === null ? null : (float) $op->setup_standard_minutes,
             'packaging_scheme_name' => $op->packaging_scheme_name ?? null, 'completed_qty' => (float) ($op->completed_qty ?? 0),
@@ -834,6 +990,7 @@ final class WorkOrderQueryService
         $parts = array_values(array_filter([$spec ?: null, $grade ?: null, $cutSpec]));
         return [
             'component_item_spec' => $spec !== '' ? $spec : null,
+            ...(isset($bomLine['operation_assignment_source']) ? ['operation_assignment_source' => $bomLine['operation_assignment_source']] : []),
             'material_grade' => $grade !== '' ? $grade : null,
             'cut_spec' => $cutSpec,
             'specification' => $parts ? implode(' · ', $parts) : null,

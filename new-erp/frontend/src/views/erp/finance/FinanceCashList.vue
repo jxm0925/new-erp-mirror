@@ -110,10 +110,10 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="交易对手 / 采购订单" min-width="165">
+          <el-table-column :label="direction === 'receipt' ? '交易对手 / 销售订单' : '交易对手 / 采购订单'" min-width="165">
             <template slot-scope="{ row }">
               <div class="party-name-text">{{ row.party_name_snapshot || '—' }}</div>
-              <div class="po-summary-text">{{ purchaseOrderSummary(row) }}</div>
+              <div class="po-summary-text">{{ orderSummary(row) }}</div>
             </template>
           </el-table-column>
 
@@ -483,12 +483,13 @@ import { listCashDocuments, confirmCashDocument, voidCashDocument, listFinanceAc
 import FinanceAllocation from './FinanceAllocation.vue'
 import CancelledOrderFunds from '@/components/finance/CancelledOrderFunds.vue'
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import financeRules from '@/mixins/financeRules'
 
 const blankQuery = () => ({ keyword: '', party_keyword: '', finance_account_id: '', status: '', allocation_status: '', date_range: [] })
 const positiveId = value => /^\d+$/.test(String(value || '')) && Number(value) > 0 ? Number(value) : null
 
 export default {
-  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+  mixins: [cachedPageRoute, financeRules, createTabRefreshMixin(function () {
     if (this.loading || this.sourceLoading) return
     // 核销弹窗会监听来源并重置分配草稿，打开期间只刷新单据行。
     if (this.hasSourceReference && !this.allocationVisible) this.loadSourceAndRows({ preserveView: true })
@@ -688,7 +689,7 @@ export default {
       if (row) this.voidDoc(row)
     },
     feeTypeLabel(type) {
-      return { platform: '平台手续费', bank: '银行手续费', other: '其他费用' }[type] || '无'
+      return this.financeRules.finance_fee_types.find(row => row.code === type)?.label || type || '无'
     },
     formatDateTime(value) {
       if (!value) return '—'
@@ -724,8 +725,11 @@ export default {
         void: '作废',
       }[value] || value || '—'
     },
-    purchaseOrderSummary(row) {
-      return [...new Set((row.purchase_order_allocations || []).map(link => link.purchase_order_no || `#${link.purchase_order_id}`))].join('、') || '—'
+    orderSummary(row) {
+      if (this.direction === 'receipt' && row.party_type !== 'supplier') return (row.sales_order_numbers || []).join('、') || '—'
+      // 供应商退款也走收款入口，保留原采购关联并明确标注来源。
+      const orders = [...new Set((row.purchase_order_allocations || []).map(link => link.purchase_order_no || `#${link.purchase_order_id}`))].join('、')
+      return orders && this.direction === 'receipt' ? '采购退款 · ' + orders : orders || '—'
     },
     openPurchaseLinks(row) {
       if (row.party_type !== 'supplier' || row.status === 'draft') return

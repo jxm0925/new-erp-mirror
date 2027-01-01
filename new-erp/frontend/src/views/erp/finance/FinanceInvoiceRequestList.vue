@@ -34,14 +34,14 @@
         <div class="metric-icon icon-amber"><i class="el-icon-wallet" /></div>
         <div class="metric-body">
           <span class="metric-label">待开票金额</span>
-          <div class="metric-val"><b class="orange">¥{{ money(summary.pending_amount) }}</b><em>CNY</em></div>
+          <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b class="orange">{{ money(group.pending_amount) }}</b><em>{{ group.currency }}</em></div>
         </div>
       </div>
       <div class="metric-card">
         <div class="metric-icon icon-green"><i class="el-icon-circle-check" /></div>
         <div class="metric-body">
           <span class="metric-label">本月已开票金额</span>
-          <div class="metric-val"><b class="green">¥{{ money(summary.issued_month_amount) }}</b><em>CNY</em></div>
+          <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b class="green">{{ money(group.issued_month_amount) }}</b><em>{{ group.currency }}</em></div>
         </div>
       </div>
     </div>
@@ -101,16 +101,11 @@
       class="request-table"
       empty-text="暂无开票申请记录"
     >
-      <el-table-column label="申请单号 / 申请人" min-width="155" show-overflow-tooltip>
+      <el-table-column label="申请信息 / 销售订单" min-width="145">
         <template slot-scope="{ row }">
           <span class="font-mono code-text">{{ row.request_no }}</span>
           <div class="muted">{{ row.requested_by_name || '-' }} · {{ dateTime(row.created_at) }}</div>
-        </template>
-      </el-table-column>
-
-      <el-table-column label="销售订单 / 客户" min-width="175" show-overflow-tooltip>
-        <template slot-scope="{ row }">
-          <el-button
+          <el-button v-if="$can('sales_order.view')"
             type="text"
             size="mini"
             class="action-link-green font-mono"
@@ -118,11 +113,13 @@
           >
             {{ row.sales_order_no }}
           </el-button>
+          <div v-else class="font-mono">{{ row.sales_order_no }}</div>
           <div class="party-name">{{ row.customer_name || '-' }}</div>
+          <div v-if="row.remark" class="remark-text">备注 {{ row.remark }}</div>
         </template>
       </el-table-column>
 
-      <el-table-column label="客户开票资料" min-width="260">
+      <el-table-column label="客户开票资料" min-width="168">
         <template slot-scope="{ row }">
           <div class="billing-head">
             <el-tag size="mini" :type="row.invoice_type === 'vat_special' ? 'danger' : 'success'" effect="plain">
@@ -140,27 +137,11 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="申请金额（含税）" width="130" align="right">
+      <el-table-column label="含税金额 / 处理结果" min-width="140" align="right">
         <template slot-scope="{ row }">
-          <b class="amount">¥{{ money(row.amount) }}</b>
+          <b class="amount">{{ row.currency }} {{ money(row.amount) }}</b>
           <div class="muted">税率 {{ Number(row.tax_rate) }}%</div>
-        </template>
-      </el-table-column>
-
-      <el-table-column label="申请备注" min-width="125" show-overflow-tooltip>
-        <template slot-scope="{ row }">
-          <span class="remark-text">{{ row.remark || '—' }}</span>
-        </template>
-      </el-table-column>
-
-      <el-table-column label="状态" width="84" align="center">
-        <template slot-scope="{ row }">
           <el-tag size="mini" :type="statusTone(row.status)">{{ row.status_label }}</el-tag>
-        </template>
-      </el-table-column>
-
-      <el-table-column label="处理结果" min-width="180" show-overflow-tooltip>
-        <template slot-scope="{ row }">
           <template v-if="row.status === 'issued'">
             <div>
               <b class="font-mono code-text">{{ row.invoice_no }}</b>
@@ -173,12 +154,11 @@
             </div>
           </template>
           <span v-else-if="row.status === 'rejected'" class="red">{{ row.handle_remark }}</span>
-          <span v-else class="muted">—</span>
           <div v-if="row.handled_by_name" class="muted">{{ row.handled_by_name }} · {{ dateTime(row.handled_at) }}</div>
         </template>
       </el-table-column>
 
-      <el-table-column v-if="canHandle" label="操作" width="195" fixed="right" align="center">
+      <el-table-column v-if="canHandle" label="操作" width="198" align="center">
         <template slot-scope="{ row }">
           <div class="row-actions">
             <template v-if="row.status === 'pending'">
@@ -250,11 +230,11 @@
           </div>
           <div class="issue-info-item">
             <span>价税合计</span>
-            <b class="amount green">¥{{ money(issue.row.amount) }}</b>
+            <b class="amount green">{{ issue.row.currency }} {{ money(issue.row.amount) }}</b>
           </div>
           <div class="issue-info-item">
             <span>不含税 / 税额</span>
-            <b>¥{{ money(issueAmounts.net) }} / ¥{{ money(issueAmounts.tax) }}</b>
+            <b>{{ issue.row.currency }} {{ money(issueAmounts.net) }} / {{ issue.row.currency }} {{ money(issueAmounts.tax) }}</b>
           </div>
         </div>
 
@@ -277,7 +257,7 @@
             </el-form-item>
             <el-form-item label="适用税率">
               <el-select v-model="issue.form.tax_rate" style="width: 100%">
-                <el-option v-for="rate in taxRates" :key="rate" :label="`${rate}%`" :value="rate" />
+                <el-option v-for="rate in taxRateOptions(issue.row.tax_rate)" :key="rate" :label="`${rate}%`" :value="rate" />
               </el-select>
             </el-form-item>
           </div>
@@ -299,7 +279,7 @@
               </el-table>
               <div class="issue-line-total">
                 <el-button size="mini" :disabled="issue.grossLines.length >= 50" @click="issue.grossLines.push('')">添加一行</el-button>
-                <span>含税合计 ¥{{ money(issueAmounts.gross) }}</span>
+                <span>含税合计 {{ issue.row.currency }} {{ money(issueAmounts.gross) }}</span>
               </div>
             </template>
           </el-form-item>
@@ -338,6 +318,7 @@ import { roundInvoiceAmount, splitGrossInvoiceAmount, sumInvoiceAmounts } from '
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { listSalesInvoiceRequests, issueSalesInvoiceRequest, uploadSalesInvoiceRequestFile, rejectSalesInvoiceRequest } from '@/api/erp/finance'
 import { downloadSalesInvoiceFile } from '@/api/erp/sales'
+import financeRules from '@/mixins/financeRules'
 
 const today = () => {
   const d = new Date()
@@ -346,6 +327,7 @@ const today = () => {
 
 export default {
   name: 'FinanceInvoiceRequestList',
+  mixins: [financeRules],
   props: { embedded: { type: Boolean, default: false } },
   data: () => ({
     loading: false,
@@ -354,9 +336,9 @@ export default {
     page: 1,
     perPage: 10,
     summary: {},
+    currencyTotals: [],
     filters: { status: 'pending', keyword: '' },
     dateRange: [],
-    taxRates: [13, 9, 6, 3, 1, 0],
     uploadRow: null,
     issue: { visible: false, saving: false, row: null, file: null, form: {}, byLine: false, grossLines: [''] },
     issueRules: {
@@ -365,6 +347,9 @@ export default {
     }
   }),
   computed: {
+    summaryByCurrency() {
+      return this.currencyTotals.length ? this.currencyTotals : [this.summary]
+    },
     canHandle() {
       return this.$can('finance.invoice_request.handle')
     },
@@ -421,6 +406,7 @@ export default {
         this.rows = data.data || []
         this.total = data.total || 0
         this.summary = data.summary || {}
+        this.currencyTotals = data.summary_by_currency || []
         this.$emit('summary', this.summary)
       } catch (e) {
         this.$message.error(e.userMessage || '开票申请加载失败')
@@ -436,7 +422,7 @@ export default {
         row.finance_account_name_snapshot && `资金账户：${row.finance_account_name_snapshot}${row.finance_account_no_snapshot ? '（' + row.finance_account_no_snapshot + '）' : ''}`,
         row.invoice_address_phone && `地址电话：${row.invoice_address_phone}`,
         row.invoice_bank_account && `开户行及账号：${row.invoice_bank_account}`,
-        `金额（含税）：${this.money(row.amount)}`,
+        `金额（含税）：${row.currency} ${this.money(row.amount)}`,
         `税率：${Number(row.tax_rate)}%`,
         row.invoice_email && `收票邮箱：${row.invoice_email}`,
         row.remark && `备注：${row.remark}`
@@ -458,7 +444,7 @@ export default {
       try {
         document.execCommand('copy')
         done()
-      } catch (e) {
+      } catch {
         this.$message.warning('复制失败，请手动复制')
       }
       document.body.removeChild(area)
@@ -512,7 +498,7 @@ export default {
           inputValidator: v => !!(v && v.trim()) || '请填写驳回原因'
         })
         reason = res.value.trim()
-      } catch (e) {
+      } catch {
         return
       }
       try {
@@ -685,7 +671,14 @@ export default {
   gap: 6px;
 }
 
+.metric-val + .metric-val {
+  margin-top: 4px;
+}
+
 .metric-val b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
   font-size: 20px;
   font-weight: 700;
   color: #0f172a;
@@ -693,6 +686,7 @@ export default {
 }
 
 .metric-val em {
+  flex-shrink: 0;
   font-style: normal;
   font-size: 12px;
   color: #94a3b8;
@@ -769,6 +763,16 @@ export default {
   width: 100%;
 }
 
+.request-table ::v-deep .cell {
+  padding: 0 6px;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.request-table .action-link-green {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .request-table ::v-deep th {
   background-color: #f8fafc !important;
   color: #475569;
@@ -788,6 +792,7 @@ export default {
 
 .billing-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-bottom: 4px;
@@ -834,8 +839,14 @@ export default {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 10px;
+  white-space: nowrap;
+}
+.row-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.row-actions .el-button {
+  padding: 5px 0;
 }
 
 .muted {
@@ -923,7 +934,14 @@ export default {
   color: #ef4444;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1180px) {
+  .metric-card {
+    padding: 12px;
+    gap: 8px;
+  }
+  .metric-val b {
+    font-size: 16px;
+  }
   .filter-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

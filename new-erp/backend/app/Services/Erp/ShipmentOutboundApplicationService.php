@@ -42,19 +42,30 @@ final class ShipmentOutboundApplicationService
             $physicalIds = array_values(array_map('intval', $row['physical_material_ids'] ?? []));
             $serialNos = InventorySerial::query()->where('inventory_balance_id', $balance->id)->where('serial_status', 'available')
                 ->whereIn('id', $serialIds)->orderBy('id')->pluck('serial_no')->all();
-            $physicalNos = DB::table('erp_material_physicals as physical')->join('erp_material_holdings as holding', 'holding.id', '=', 'physical.current_holding_id')
+            $physicalRows = DB::table('erp_material_physicals as physical')->join('erp_material_holdings as holding', 'holding.id', '=', 'physical.current_holding_id')
                 ->where('holding.inventory_balance_id', $balance->id)->where('holding.position_type', 'WAREHOUSE')
                 ->where('holding.status', 'ACTIVE')->where('physical.status', 'AVAILABLE')->whereIn('physical.id', $physicalIds)
-                ->orderBy('physical.id')->pluck('physical.physical_no')->all();
-            if (count($serialNos) !== count($serialIds) || count($physicalNos) !== count($physicalIds)) {
+                ->where('physical.item_id', $balance->item_id)->orderBy('physical.id')
+                ->get(['physical.physical_no', 'physical.shape', 'physical.dimensions']);
+            if (count($serialNos) !== count($serialIds) || $physicalRows->count() !== count($physicalIds)) {
                 $this->fail('所选序列号或板料实物已不在该库存来源的可用库存中。');
             }
+            if ($balance->item->materialManagementMode() === 'physical') {
+                // 申请时以所选实物折算库存量。审批过账时内核还会锁定实物并重新核对数量和成本。
+                $physicals = app(MaterialPhysicalService::class);
+                $actual = $physicalRows->reduce(fn ($total, $physical) =>
+                    bcadd($total, $physicals->inventoryQuantity($balance->item, $physical), 8), '0');
+                if (bccomp($quantity, $actual, 8) !== 0) $this->fail('实耗数量与所选实物折算的库存数量不一致。');
+            } elseif ($physicalIds) {
+                $this->fail('普通数量物料不能提交实物身份。');
+            }
+            $details = ($details ?? []) + $balance->item->cuttingSpec($unit);
 
             return $this->stockSource($balance) + [
                 'inventory_balance_id' => (int) $balance->id, 'base_qty' => $quantity,
                 'name' => $balance->item->item_name, 'quantity' => $quantity, 'unit_name' => $unit?->unit_name,
                 'warehouse_name' => $balance->warehouse?->warehouse_name, 'location_name' => $balance->location?->location_name,
-                'serial_nos' => $serialNos, 'physical_nos' => $physicalNos, 'usage_snapshot' => $details,
+                'serial_nos' => $serialNos, 'physical_nos' => $physicalRows->pluck('physical_no')->all(), 'usage_snapshot' => $details,
                 'serial_snapshot' => ['inventory_serial_ids' => $serialIds, 'physical_material_ids' => $physicalIds],
             ];
         })->all();

@@ -48,7 +48,7 @@ final class CrmBusinessLineOptions
             $column = $query->qualifyColumn($field);
             // MySQL 8.0.12 的 JSON_TABLE 不安全处理 JSON null；整列去重后解数组也避免截断历史长名称。
             $arrays = (clone $query)->reorder()->select(DB::raw("CAST($column AS BINARY) AS line_values"))
-                ->whereNotNull($column)->distinct()->toBase()->pluck('line_values');
+                ->whereNotNull($column)->whereRaw("JSON_LENGTH($column) > 0")->distinct()->toBase()->pluck('line_values');
             foreach ($arrays as $raw) {
                 $names = json_decode($raw);
                 if (is_array($names)) self::append($history, $names);
@@ -59,6 +59,13 @@ final class CrmBusinessLineOptions
             self::append($history, (clone $opportunities)->reorder()->select(DB::raw("CAST($column AS BINARY) AS line_name"))
                 ->whereNotNull($column)->distinct()->toBase()->pluck('line_name')->all());
         }
+        return self::withHistory($history, $departmentIds);
+    }
+
+    /** 已由可见范围查询批量取得的业务线候选，沿用同一排序和去重规则。 */
+    public static function withHistory(array $history, ?array $departmentIds = null): array
+    {
+        $history = self::normalize($history);
         sort($history, SORT_STRING);
         $options = [];
         self::append($options, self::enabledForDepartments($departmentIds)->orderBy('sort_order')->orderBy('id')->pluck('name')->all());

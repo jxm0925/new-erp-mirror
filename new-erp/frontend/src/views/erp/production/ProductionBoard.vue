@@ -39,14 +39,14 @@
       <div class="metric-card">
         <div class="metric-icon icon-primary"><i class="el-icon-cpu" /></div>
         <div class="metric-info">
-          <span class="metric-label">在制设备总量</span>
+          <span class="metric-label" title="当前生产泳道内待开工、生产中和返修中的设备">在制设备总量</span>
           <b class="metric-val text-primary">{{ board.stats.in_progress_units }} <small>台</small></b>
         </div>
       </div>
       <div class="metric-card">
         <div class="metric-icon icon-success"><i class="el-icon-circle-check" /></div>
         <div class="metric-info">
-          <span class="metric-label">今日工序完成</span>
+          <span class="metric-label" title="今日车间报工合格和发货作业完成次数">今日工序完成</span>
           <b class="metric-val text-success">{{ board.stats.today_passed }} <small>次</small></b>
         </div>
       </div>
@@ -75,7 +75,8 @@
         <div class="metric-icon icon-purple"><i class="el-icon-time" /></div>
         <div class="metric-info">
           <span class="metric-label">今日累计工时</span>
-          <b class="metric-val text-purple">{{ board.stats.today_hours }} <small>小时</small></b>
+          <b v-if="board.stats.today_minutes > 0 && board.stats.today_minutes < 60" class="metric-val text-purple">{{ board.stats.today_minutes }} <small>分钟</small></b>
+          <b v-else class="metric-val text-purple">{{ board.stats.today_hours }} <small>小时</small></b>
         </div>
       </div>
     </div>
@@ -89,9 +90,10 @@
             v-model="filters.keyword"
             size="small"
             clearable
-            placeholder="工单号 / 发货单号 / 序列号 / 产品名称"
+            placeholder="工单号/发货单号/序列号/产品名称"
             prefix-icon="el-icon-search"
             class="search-input"
+            @input="onKeywordInput"
             @keyup.enter.native="load(false)"
             @clear="load(false)"
           />
@@ -106,7 +108,7 @@
             <el-option v-for="u in (board ? board.owner_options : [])" :key="u.id" :label="u.name" :value="u.id" />
           </el-select>
           <el-checkbox v-model="filters.urgent_only" border size="small" class="theme-checkbox" @change="load(false)">
-            只看特急/加急
+            只看{{ priorityRule(1).label }}/{{ priorityRule(2).label }}
           </el-checkbox>
           <el-checkbox v-model="filters.custom_only" border size="small" class="theme-checkbox" @change="load(false)">
             只看定制
@@ -124,13 +126,13 @@
 
       <!-- 看板网格 -->
       <div class="board-grid" v-if="board">
-        <!-- 泳道主区域 (水平滚动) -->
+        <!-- 动态泳道随可用宽度换行 -->
         <div class="lanes-wrap">
           <!-- 动态工序泳道 -->
           <div v-for="col in board.columns" :key="col.key" class="board-lane">
             <div class="lane-header">
               <span class="lane-title">{{ col.title }}</span>
-              <span class="lane-count-tag">{{ col.unit_count }} 台 · {{ col.people_count }} 人</span>
+              <span class="lane-count-tag" title="已派工、协同和正在计时的人员，按账号去重">{{ col.unit_count }} 台 · {{ col.people_count }} 人</span>
             </div>
             <div class="lane-content">
               <div
@@ -142,7 +144,7 @@
                   <span class="mono-code">{{ c.work_order_no }}</span>
                   <div class="card-badges">
                     <span v-if="c.paused" class="chip chip-paused">暂停</span>
-                    <span v-if="c.priority === 1" class="chip chip-urgent">特急</span><span v-else-if="c.is_urgent" class="chip chip-urgent">加急</span><span v-else-if="c.priority === 4" class="chip">可延后</span>
+                    <el-tag v-if="c.is_urgent || [1, 2, 4].includes(c.priority)" size="mini" :type="priorityTagType(c.priority || 2)" :title="priorityRule(c.priority || 2).description">{{ priorityText(c) }}</el-tag>
                     <span v-if="c.is_custom" class="chip chip-custom">定制{{ c.has_drawing ? ' (附图纸)' : '' }}</span>
                   </div>
                 </div>
@@ -153,6 +155,11 @@
                 <div class="card-op-sub" v-if="c.operation_name !== col.title">
                   {{ c.operation_name }}
                 </div>
+                <div v-if="c.custom_description" class="card-requirement">{{ c.custom_description }}</div>
+                <button v-for="file in c.sales_files" :key="file.id" type="button" class="card-file"
+                  @click="$refs.filePreview.open({ file, src: file.url, downloadUrl: file.url })">
+                  <i class="el-icon-paperclip" /> {{ file.name }}
+                </button>
                 <div class="sn-list">
                   <span
                     v-for="u in c.units"
@@ -186,7 +193,7 @@
                       class="action-link-theme"
                       @click="stopTiming(c, t)"
                     >停止{{ t.name }}计时</a>
-                    <a class="action-link-theme" @click="openWo(c.work_order_id)">详情</a>
+                    <a v-if="$can('production.work_order.view')" class="action-link-theme" @click="openWo(c.work_order_id)">{{ c.has_drawing ? '工单与图纸' : '详情' }}</a>
                   </div>
                 </div>
                 <div v-if="c.collaborator_names && c.collaborator_names.length" class="text-secondary">协同：{{ c.collaborator_names.join('、') }}</div>
@@ -198,7 +205,7 @@
             </div>
           </div>
 
-          <div v-if="!board.columns.length" class="board-lane">
+          <div v-if="!board.columns.length && !hasShipmentCards" class="board-lane">
             <div class="lane-header"><span class="lane-title">生产工序</span></div>
             <div class="empty-lane">当前暂无在制作业工单</div>
           </div>
@@ -256,8 +263,8 @@
 
           <div v-for="col in board.shipment_columns" :key="col.key" class="board-lane">
             <div class="lane-header">
-              <span class="lane-title">发货 · {{ col.title }}</span>
-              <span class="lane-count-tag">{{ col.cards.length }} 项 · {{ col.people_count }} 人</span>
+              <span class="lane-title"><i class="el-icon-truck" aria-label="发货" /> {{ col.title }}</span>
+              <span class="lane-count-tag" title="已派工、协同和正在计时的人员，按账号去重">{{ col.cards.length }} 项 · {{ col.people_count }} 人</span>
             </div>
             <div class="lane-content">
               <div v-for="c in col.cards" :key="c.id" :class="['board-card shipment-card', { 'is-rework': c.state === 'rework' }]">
@@ -266,11 +273,13 @@
                   <span :class="['chip', shipmentStates[c.state].color]">{{ shipmentStates[c.state].label }}</span>
                 </div>
                 <div class="card-prod-title">{{ c.product_name || c.operation_name }} <b class="card-qty">×{{ qtyText(c.planned_qty) }}</b></div>
-                <div class="card-op-sub">{{ [c.sales_order_no && c.shipment_no, c.package_no, c.operation_name].filter(Boolean).join(' · ') }}</div>
+                <div class="card-op-sub">{{ [c.sales_order_no && c.shipment_no, c.package_no].filter(Boolean).join(' · ') }}</div>
+                <div class="card-badges shipment-operation">
+                  <strong>{{ [c.stage_name !== col.title && c.stage_name, c.operation_name].filter(Boolean).join(' · ') }}</strong>
+                  <span v-for="label in c.capability_labels" :key="label" class="chip">{{ label }}</span>
+                </div>
                 <div v-if="c.priority !== 3 || c.is_custom" class="card-badges">
-                  <span v-if="c.priority === 1" class="chip chip-urgent">特急</span>
-                  <span v-else-if="c.priority === 2" class="chip chip-urgent">加急</span>
-                  <span v-else-if="c.priority === 4" class="chip">可延后</span>
+                  <el-tag v-if="c.is_urgent || [1, 2, 4].includes(c.priority)" size="mini" :type="priorityTagType(c.priority || 2)" :title="priorityRule(c.priority || 2).description">{{ priorityText(c) }}</el-tag>
                   <span v-if="c.is_custom" class="chip chip-custom">定制</span>
                 </div>
                 <div v-if="c.units.length" class="sn-list">
@@ -287,6 +296,7 @@
                   <router-link v-if="$can('sales_order.shipment.view')" class="action-link-theme" :to="{ path: '/sales/shipments', query: { shipment_id: c.shipment_id } }">详情</router-link>
                 </div>
               </div>
+              <div v-if="!col.cards.length" class="empty-lane">暂无发货作业</div>
             </div>
           </div>
           <div v-if="!board.shipment_columns || !board.shipment_columns.length" class="board-lane">
@@ -382,17 +392,7 @@
       </div>
       <el-form label-position="top" size="small" style="margin-top: 12px;">
         <el-form-item label="指定作业人员" required>
-          <el-select
-            v-model="assign.employee"
-            filterable
-            remote
-            :remote-method="searchPeople"
-            placeholder="输入姓名搜索车间员工"
-            style="width: 100%"
-            @focus="searchPeople('')"
-          >
-            <el-option v-for="u in people" :key="u.id" :label="u.name" :value="u.id" />
-          </el-select>
+          <production-person-select v-if="assign.visible" v-model="assign.employee" :operation-id="assign.op" />
         </el-form-item>
       </el-form>
       <span slot="footer">
@@ -461,6 +461,7 @@
 
     <el-dialog title="报废影像" :visible.sync="videoVisible" custom-class="production-board-dialog" width="min(960px, calc(100vw - 48px))" top="6vh" append-to-body destroy-on-close @closed="videoMedia = null"><div v-if="videoMedia" class="scrap-video-preview"><video :src="videoMedia.url" :poster="videoMedia.poster_url || undefined" controls autoplay /></div></el-dialog>
 
+    <file-preview-dialog ref="filePreview" />
     <system-record-picker
       :visible.sync="receiptPicker.visible"
       :type="receiptPicker.type"
@@ -475,8 +476,11 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
-import { getProductionBoard, taskAction, listTaskPeople, reviewScrapReport, receiveWorkOrderUnits } from '../../../api/erp/production'
+import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
+import { getProductionBoard, taskAction, reviewScrapReport, receiveWorkOrderUnits } from '../../../api/erp/production'
+import ProductionPersonSelect from './ProductionPersonSelect.vue'
 import { getEntity } from '../../../api/erp/master'
 import SystemRecordPicker from '../../../components/system/SystemRecordPicker.vue'
 import { pendingWarehouseCommand, pendingWarehouseCommands, submitWarehouseCommand } from '../../../api/erp/warehouse'
@@ -494,11 +498,12 @@ const shipmentStates = {
 }
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
-    this.refreshIfIdle()
+  mixins: [salesRulesMixin, createTabRefreshMixin(function () {
+    // 回切前发出的请求不代表最新结果。由 loadSerial 丢弃迟到的响应，轮询仍保持单次在途。
+    this.load(true)
   })],
   name: 'ProductionBoard',
-  components: { SystemRecordPicker },
+  components: { SystemRecordPicker, FilePreviewDialog, ProductionPersonSelect },
   data: () => ({
     loading: false,
     loadSerial: 0,
@@ -508,7 +513,8 @@ export default {
     board: null,
     shipmentStates,
     timer: null,
-    people: [],
+    keywordTimer: null,
+    keywordPending: false,
     pendingReceipts: [],
     videoVisible: false,
     videoMedia: null,
@@ -530,6 +536,9 @@ export default {
     receiptPicker: { visible: false, type: 'warehouses' }
   }),
   computed: {
+    hasShipmentCards() {
+      return this.board && (this.board.shipment_columns || []).some(column => column.cards.length > 0)
+    },
     todayStored() {
       return this.board ? Number(this.board.stats.today_received_qty || 0) : 0
     },
@@ -543,21 +552,50 @@ export default {
   created() {
     this.load(false)
     this.startPolling()
+    window.addEventListener('erp:production-confirmed', this.onProductionConfirmed)
+    document.addEventListener('visibilitychange', this.onVisibilityChange)
   },
-  activated() { this.startPolling() },
-  deactivated() { this.stopPolling() },
+  activated() {
+    this.startPolling()
+    // 停用时取消了防抖请求，回切后补查，避免保留新关键词和旧结果。
+    if (this.keywordPending) this.load(false)
+  },
+  deactivated() {
+    this.clearKeywordTimer()
+    this.stopPolling()
+  },
   beforeDestroy() {
+    window.removeEventListener('erp:production-confirmed', this.onProductionConfirmed)
+    document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    this.clearKeywordTimer()
     this.stopPolling()
     this.loadSerial++
   },
   methods: {
+    clearKeywordTimer() {
+      clearTimeout(this.keywordTimer)
+      this.keywordTimer = null
+    },
+    onKeywordInput() {
+      this.clearKeywordTimer()
+      this.keywordPending = true
+      // 从输入变化起就忽略旧结果，防止防抖等待期间回显上一次筛选的数据。
+      this.loadSerial++
+      this.keywordTimer = setTimeout(() => this.load(false), 300)
+    },
+    onProductionConfirmed() {
+      if (this.timer !== null) this.load(true)
+    },
+    onVisibilityChange() {
+      if (!document.hidden && this.timer !== null) this.load(true)
+    },
     startPolling() {
       if (this.timer !== null) return
       this.timer = setInterval(this.refreshIfIdle, 30000)
     },
     refreshIfIdle() {
-      // 静默请求不显示 loading，同样要挡住轮询和快速回切引起的重复读取。
-      if (!this._boardPending && !this.saving && !this.assign.visible && !this.receipt.visible) this.load(true)
+      // 自动轮询不打断操作或覆盖正在读取的结果。
+      if (!document.hidden && !this._boardPending && !this.saving && !this.assign.visible && !this.receipt.visible) this.load(true)
     },
     stopPolling() {
       if (this.timer === null) return
@@ -579,6 +617,10 @@ export default {
       return t ? t.slice(5, 10) : ''
     },
     async load(silent) {
+      // 自动刷新让位给待执行的检索，回车、清空和其他主动查询统一取消定时器。
+      if (silent && this.keywordTimer !== null) return
+      this.clearKeywordTimer()
+      this.keywordPending = false
       // 筛选、轮询和操作后的刷新共用版本号，旧请求也不能重置新请求的失败提示或加载状态。
       const serial = ++this.loadSerial
       this._boardPending = true
@@ -617,16 +659,6 @@ export default {
     },
     openAssign(c) {
       this.assign = { visible: true, op: c.operation_id, lane: c.lane || 'normal', title: `${c.operation_name} · ${c.product_name}`, employee: null }
-      this.people = []
-    },
-    async searchPeople(keyword) {
-      if (!this.assign.op) return
-      try {
-        const { data } = await listTaskPeople(this.assign.op, { keyword: keyword || undefined })
-        this.people = data.data || []
-      } catch {
-        this.people = []
-      }
     },
     async saveAssign() {
       this.saving = true
@@ -876,6 +908,8 @@ export default {
   margin-bottom: 14px;
 }
 .metric-card {
+  min-width: 0;
+  box-sizing: border-box;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -916,6 +950,7 @@ export default {
   white-space: nowrap;
 }
 .metric-val {
+  overflow-wrap: anywhere;
   font-size: 18px;
   font-weight: 700;
   line-height: 1.3;
@@ -1017,13 +1052,10 @@ export default {
 /* 泳道区域 */
 .lanes-wrap {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(200px, calc((100% - 30px) / 4));
+  grid-template-columns: repeat(auto-fit, minmax(min(218px, 100%), 1fr));
   gap: 10px;
   min-width: 0;
   max-width: 100%;
-  scroll-behavior: smooth;
-  overflow-x: auto;
   padding-bottom: 10px;
   align-items: flex-start;
 }
@@ -1100,6 +1132,16 @@ export default {
 }
 .shipment-card { overflow-wrap: anywhere; }
 .shipment-card .card-head-row .chip { flex-shrink: 0; }
+.shipment-operation {
+  min-width: 0;
+  align-items: center;
+  margin: 5px 0;
+  font-size: 12px;
+}
+.shipment-operation .chip {
+  background: #f0fdf4;
+  color: #006334;
+}
 
 .card-head-row {
   display: flex;
@@ -1117,6 +1159,22 @@ export default {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.card-requirement {
+  font-size: 12px;
+  color: #92400e;
+  white-space: pre-wrap;
+}
+.card-file {
+  display: block;
+  max-width: 100%;
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: #008b4b;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 .chip {
   font-size: 10px;
@@ -1191,7 +1249,9 @@ export default {
 .card-actions {
   display: flex;
   gap: 8px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .action-link-theme {
   color: #008b4b;
@@ -1439,9 +1499,28 @@ export default {
   align-items: center;
 }
 
+@media (max-width: 1440px) {
+  .metric-card {
+    gap: 6px;
+    padding: 10px;
+  }
+  .metric-icon {
+    width: 32px;
+    height: 32px;
+  }
+}
 @media (max-width: 1200px) {
   .metric-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .board-grid { grid-template-columns: minmax(0, 1fr); }
+  .toolbar-left {
+    gap: 8px;
+  }
+  .search-input {
+    width: 254px;
+  }
+  .owner-select {
+    width: 130px;
+  }
 }
 @media (max-width: 767px) {
   .metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }

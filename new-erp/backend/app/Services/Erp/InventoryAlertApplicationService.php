@@ -10,6 +10,7 @@ use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\Item;
 use App\Models\Erp\PurchaseRequest;
 use App\Models\Erp\PurchaseRequestItem;
+use App\Services\Erp\Notification\ErpNotificationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -17,7 +18,10 @@ use Illuminate\Validation\ValidationException;
 /** The sole inventory warning authority. It consumes the existing availability service, never a parallel quantity formula. */
 class InventoryAlertApplicationService
 {
-    public function __construct(private readonly InventoryAvailabilityService $availability) {}
+    public function __construct(
+        private readonly InventoryAvailabilityService $availability,
+        private readonly ErpNotificationService $notifications,
+    ) {}
 
     public function policyConfiguration(int $itemId): array
     {
@@ -346,7 +350,7 @@ class InventoryAlertApplicationService
             $qty = max(0.000001, (float) ($alert->suggested_replenishment_qty_snapshot ?: 0));
             $request = PurchaseRequest::query()->create([
                 'management_scope' => $scope,
-                'request_no' => 'PRQ'.now()->format('YmdHis').random_int(100, 999), 'request_date' => now()->toDateString(),
+                'request_no' => app(DocumentNumberService::class)->next('purchase_request', 'PRQ'), 'request_date' => now()->toDateString(),
                 'source_type' => 'inventory_alert', 'source_id' => (string) $alert->id, 'source_no' => 'ALERT-'.$alert->id,
                 'request_status' => 'draft', 'status' => 'draft', 'data_source' => 'manual', 'item_id' => $item->id,
                 'request_qty' => $qty, 'planned_qty' => 0, 'required_date' => now()->toDateString(),
@@ -399,7 +403,7 @@ class InventoryAlertApplicationService
                 'quantity_snapshot' => compact('onHand', 'locked', 'defective', 'pending', 'available'),
                 'threshold_snapshot' => $this->thresholdSnapshot($policy), 'occurred_at' => now(),
             ]);
-            InventoryAlertChanged::dispatch($alert->fresh(['item', 'warehouse']));
+            $this->notifications->broadcastAfterCommit(new InventoryAlertChanged($alert->fresh(['item', 'warehouse'])));
         }
         return $alert;
     }
@@ -421,7 +425,7 @@ class InventoryAlertApplicationService
         $oldSeverity = $alert->severity;
         $alert->update(['alert_status' => 'normal', 'severity' => 'normal', 'is_active' => false, 'last_changed_at' => now(), 'resolved_at' => now(), 'is_read' => false, 'read_at' => null]);
         InventoryAlertHistory::query()->create(['alert_id' => $alert->id, 'old_status' => $oldStatus, 'new_status' => 'normal', 'old_severity' => $oldSeverity, 'new_severity' => 'normal', 'change_reason' => $reason, 'quantity_snapshot' => ['available' => (float) $alert->available_qty], 'threshold_snapshot' => ['min_stock' => $alert->min_stock_snapshot, 'safety_stock' => $alert->safety_stock_snapshot, 'max_stock' => $alert->max_stock_snapshot], 'occurred_at' => now()]);
-        InventoryAlertChanged::dispatch($alert->fresh(['item', 'warehouse']));
+        $this->notifications->broadcastAfterCommit(new InventoryAlertChanged($alert->fresh(['item', 'warehouse'])));
     }
 
     private function thresholdSnapshot(InventoryAlertPolicy $policy): array

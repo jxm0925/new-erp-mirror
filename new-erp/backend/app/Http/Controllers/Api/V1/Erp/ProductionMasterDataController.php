@@ -96,19 +96,21 @@ class ProductionMasterDataController extends Controller
                 'actual_material_reports.*.required_before_complete' => 'sometimes|boolean',
             ]);
         }
-        // parameters 保留旧版 text 及扩展键，按实登记配置由保存与复制共用的服务统一校验。
+        // 保留完整 parameters，避免 Laravel 校验子键时丢失旧版 text、现场实耗及其他扩展参数。
+        // 默认接料、默认启用与分类供料由保存、复制、生效共用的服务按工序场景校验并规范化。
         return $request->validate([
         'client_command_id' => 'required|string|max:120', 'creation_session_id' => $editing ? 'prohibited' : 'required|uuid', 'reservation_token' => $editing ? 'prohibited' : 'required|uuid',
         'routing_name' => ($editing ? 'sometimes' : 'required').'|string|max:160', 'output_item_id' => 'prohibited', 'activate_after_save' => 'sometimes|boolean',
         'product_id' => 'nullable|integer|exists:erp_products,id', 'sku_id' => 'nullable|integer|exists:erp_skus,id', 'version' => 'prohibited', 'remark' => 'nullable|string|max:2000',
         'applicable_item_ids' => 'sometimes|array|max:500', 'applicable_item_ids.*' => 'integer|distinct|exists:erp_items,id',
         'applicable_category_ids' => 'sometimes|array|max:100', 'applicable_category_ids.*' => 'integer|distinct|exists:erp_item_categories,id',
-        'operations' => ($editing ? 'sometimes' : 'required').'|array|min:1', 'operations.*.operation_id' => 'required|integer|exists:erp_production_operations,id',
+        'operations' => ($editing ? 'sometimes' : 'required').'|array|min:1', 'operations.*' => 'array',
+        'operations.*.operation_id' => 'required|integer|exists:erp_production_operations,id',
         'operations.*.sequence' => 'required|integer|min:1|max:999999', 'operations.*.parameters' => 'nullable|array', 'operations.*.is_key_operation' => 'nullable|boolean', 'operations.*.remark' => 'nullable|string|max:500',
         'operations.*.id' => 'nullable|integer|min:1',
         'operations.*.production_stage_id' => 'nullable|integer|exists:erp_production_stages,id',
         'operations.*.execution_context' => 'nullable|in:production,shipment',
-        'operations.*.shipment_operation_type' => 'nullable|in:water_test,packing,loading',
+        'operations.*.shipment_operation_type' => 'nullable|in:water_test,packing,loading,custom',
         'operations.*.packaging_scheme_id' => 'nullable|integer|exists:erp_production_packaging_schemes,id',
         'operations.*.packaging_materials' => 'nullable|array',
         'operations.*.packaging_materials.*.component_item_id' => 'required|integer|exists:erp_items,id',

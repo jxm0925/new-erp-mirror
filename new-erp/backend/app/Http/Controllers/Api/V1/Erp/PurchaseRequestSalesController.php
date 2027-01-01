@@ -20,6 +20,7 @@ class PurchaseRequestSalesController extends Controller
         $actor = $this->erpAuthorize($request, PurchaseSalesDemandQueryService::VIEW_PERMISSIONS);
         $data = $request->validate(['keyword' => 'nullable|string|max:160', 'special_custom_only' => 'nullable|boolean',
             'sales_order_id' => 'nullable|integer|min:1', 'include_covered' => 'nullable|boolean',
+            'fulfillment_ids' => 'sometimes|array|min:1|max:100', 'fulfillment_ids.*' => 'required|integer|min:1|distinct',
             'fulfillment_id' => 'nullable|integer|min:1', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
         $page = $service->demands($actor, $data);
         if (empty($data['sales_order_id'])) return response()->json($page);

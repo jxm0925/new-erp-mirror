@@ -258,6 +258,34 @@
           </div>
           <p v-if="quantitySummary && quantitySummary.quantity_notice" class="progress-notice">{{ quantitySummary.quantity_notice }}</p>
 
+          <div v-if="subject.remark || subject.custom_description || subject.drawings?.length" class="work-instructions">
+            <div v-if="subject.remark">
+              <b>制令备注</b><span>{{ subject.remark }}</span>
+            </div>
+            <div v-if="subject.custom_description && subject.custom_description !== subject.remark">
+              <b>定制说明</b><span>{{ subject.custom_description }}</span>
+            </div>
+            <div v-if="subject.drawings?.length">
+              <b>加工图纸</b>
+              <div class="work-drawings">
+                <template v-for="(file, index) in subject.drawings">
+                  <button
+                    v-if="canOpenDrawing(file)"
+                    :key="index"
+                    type="button"
+                    class="work-drawing"
+                    @click="$emit('open-drawing', file)"
+                  >
+                    <i class="el-icon-document" aria-hidden="true" />
+                    {{ file.file_name || file.original_name || file.drawing_name }}
+                    <span v-if="file.attachment_id && !file.can_preview">下载</span>
+                  </button>
+                  <span v-else :key="index">{{ file.file_name || file.original_name || file.drawing_name }}</span>
+                </template>
+              </div>
+            </div>
+          </div>
+
           <!-- 工单备料与领料情况（原树形物料转移至此处，集中展示） -->
           <div v-if="materials.length" class="materials-overview-bar">
             <div class="materials-bar-header" @click="materialsExpanded = !materialsExpanded">
@@ -276,23 +304,23 @@
             <el-collapse-transition>
               <div v-show="materialsExpanded" class="materials-table-wrapper">
                 <el-table :data="materials" size="mini" border class="materials-compact-table">
-                  <el-table-column prop="component_item_name" label="物料名称" min-width="140" show-overflow-tooltip>
+                  <el-table-column prop="component_item_name" label="物料名称" min-width="126">
                     <template slot-scope="{row}">
                       <b class="mat-name">{{ row.component_item_name }}</b>
                       <small v-if="row.component_item_code" class="text-muted font-mono"> ({{ row.component_item_code }})</small>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="specification" label="规格 / 下料尺寸" min-width="160" show-overflow-tooltip>
+                  <el-table-column prop="specification" label="规格 / 下料尺寸" min-width="144">
                     <template slot-scope="{row}">
                       <span>{{ row.specification || '-' }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="计划需求" width="110" align="right">
+                  <el-table-column label="计划需求" width="92" align="right">
                     <template slot-scope="{row}">
                       <span class="font-mono">{{ number(row.required_qty) }} {{ row.unit_name }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="实际已领" width="110" align="right">
+                  <el-table-column label="实际已领" width="92" align="right">
                     <template slot-scope="{row}">
                       <b class="font-mono" :style="{ color: row.status === 'completed' ? '#008b4b' : (row.issued_qty > 0 ? '#d97706' : '#94a3b8') }">
                         {{ number(row.issued_qty) }} {{ row.unit_name }}
@@ -339,9 +367,9 @@
                   :key="group.key"
                   class="tl-grp"
                   :class="{ 'is-blocked-only': group.isBlockedOnly }"
-                  :style="detail.preview_mode ? { flexGrow: group.steps.length } : null"
+                  :style="!productionBlocks.length ? { flexGrow: group.steps.length } : null"
                 >
-                  <span v-if="group.label" class="tl-grp-label" :class="['is-' + group.key, group.tone]">{{
+                  <span v-if="group.label" class="tl-grp-label" :class="['is-' + group.context, group.tone]">{{
                     group.label
                   }}</span>
                   <div v-if="group.blocks" class="production-block-list">
@@ -380,6 +408,7 @@
                     >
                       <span class="tl-dot">
                         <i v-if="step.state === 'is-done'" class="el-icon-check" />
+                        <i v-else-if="step.state === 'is-reference'" class="el-icon-minus" />
                         <i v-else-if="step.state === 'is-blocked'" class="el-icon-warning" />
                         <i v-else-if="step.state === 'is-paused'" class="el-icon-video-pause" />
                       </span>
@@ -441,8 +470,8 @@
                 </div>
                 <div class="tl-body" :class="{ 'is-sub': item.kind === 'sub_group' }">
                   <template v-if="item.kind === 'sub_group'">
-                    <div class="tl-head is-clickable" @click="toggleGroup(item.key)">
-                      <span class="tl-stage is-sub">子工单</span>
+                    <div class="tl-head" :class="{ 'is-clickable': item.events?.length }" @click="toggleGroup(item)">
+                      <span class="tl-stage" :class="'is-' + item.stage_context">{{ item.stage_label }}</span>
                       <b>{{ item.name }}</b>
                       <span class="tl-res" :class="'is-' + item.status">{{
                         item.summary
@@ -461,16 +490,28 @@
                       <span v-else-if="item.work_order_no" class="tl-sn">{{
                         item.work_order_no
                       }}</span>
-                      <span class="tl-caret">{{
+                      <button
+                        v-if="subOrderNodes.has(item.work_order_id)"
+                        type="button"
+                        class="tl-link"
+                        @click.stop="selectNode(subOrderNodes.get(item.work_order_id))"
+                      >查看子工单</button>
+                      <button
+                        v-if="item.events?.length"
+                        type="button"
+                        class="tl-caret"
+                        :aria-expanded="groupOpen(item.key)"
+                      >{{
                         groupOpen(item.key)
                           ? '收起 ▴'
                           : '展开 ' + item.events.length + ' 条 ▾'
-                      }}</span>
+                      }}</button>
+                      <span v-else class="tl-person">暂未开始报工</span>
                     </div>
-                    <div class="tl-sub">
-                      <span v-if="item.time_from">{{ date(item.time_from) }} ~ {{ date(item.time) }}</span>
+                    <div v-if="item.time_from && item.time_from !== item.time" class="tl-sub">
+                      <span>{{ date(item.time_from) }} ~ {{ date(item.time) }}</span>
                     </div>
-                    <div v-show="groupOpen(item.key)" class="tl-inner">
+                    <div v-if="item.events?.length && groupOpen(item.key)" class="tl-inner">
                       <div
                         v-for="inner in item.events"
                         :key="inner.key"
@@ -480,6 +521,7 @@
                         <time>{{ date(inner.time) }}</time>
                         <div class="tl-row-main">
                           <div class="tl-row-line">
+                            <span class="tl-stage" :class="'is-' + inner.stage_context">{{ inner.stage_label }}</span>
                             <b>{{ inner.label }}</b>
                             <span class="tl-res" :class="'is-' + inner.status">{{
                               inner.result_label
@@ -494,7 +536,8 @@
                               inner.person
                             }}</span>
                           </div>
-                          <div v-if="inner.reason" class="tl-callout">{{ inner.reason }}</div>
+                          <div v-if="inner.description" class="tl-sub">{{ inner.description }}</div>
+                          <div v-if="inner.reason" class="tl-callout" :class="'is-' + inner.status">{{ inner.reason }}</div>
                           <div v-if="inner.return_to" class="tl-callout is-back">
                             ↩ 已退回「{{ inner.return_to }}」返修
                           </div>
@@ -531,8 +574,8 @@
                   </template>
                   <template v-else>
                     <div class="tl-head">
-                      <span class="tl-stage" :class="'is-' + item.stage">{{
-                        stageLabel(item.stage)
+                      <span class="tl-stage" :class="'is-' + item.stage_context">{{
+                        item.stage_label
                       }}</span>
                       <b>{{ item.label }}</b>
                       <span class="tl-res" :class="'is-' + item.status">{{
@@ -562,7 +605,7 @@
                       <span v-if="item.scope_label">{{ item.scope_label }}</span>
                       <span v-if="item.description">{{ item.description }}</span>
                     </div>
-                    <div v-if="item.reason" class="tl-callout">{{ item.reason }}</div>
+                    <div v-if="item.reason" class="tl-callout" :class="'is-' + item.status">{{ item.reason }}</div>
                     <div v-if="item.return_to" class="tl-callout is-back">
                       ↩ 已退回「{{ item.return_to }}」返修，返修完成后继续
                     </div>
@@ -618,7 +661,7 @@
                       >
                     </div>
                     <span
-                      v-else-if="item.stage === 'production' && item.key.indexOf('report:') === 0 && item.status === 'completed'"
+                      v-else-if="item.stage_context === 'production' && item.key.indexOf('report:') === 0 && item.status === 'completed'"
                       class="missing-media"
                       >未上传完工影像</span
                     >
@@ -667,6 +710,20 @@
 import { getSalesOrderProgressTree, listSalesOrderProgressUnits, getSalesOrderLineProgress, getSalesOrderWorkOrderProgress } from '@/api/erp/sales'
 import { erpDateTime } from '@/utils/dateTime'
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
+
+// 名称和排序都可能调整，同名阶段仍须按各自的档案 ID 独立计数。
+function byStage(rows) {
+  const groups = new Map()
+  rows.forEach(row => {
+    const key = row.stage_key
+    if (!groups.has(key)) groups.set(key, {
+      key, label: row.stage_label, context: row.stage_context,
+      sort: row.stage_sort, id: row.stage_id, items: []
+    })
+    groups.get(key).items.push(row)
+  })
+  return Array.from(groups.values()).sort((a, b) => a.sort - b.sort || (a.id || 0) - (b.id || 0))
+}
 
 export default {
   props: { orderId: { type: [Number, String], required: true } },
@@ -718,6 +775,10 @@ export default {
     hasTreeBlocks() {
       return this.flatNodes.some(({ node }) => ['blocked', 'paused'].includes(node.status))
     },
+    subOrderNodes() {
+      return new Map(this.flatNodes.filter(({ node }) => node.type === 'work_order' && !node.is_historical)
+        .map(({ node }) => [node.work_order_id, node]))
+    },
     subject() {
       return this.detail.subject || {}
     },
@@ -743,6 +804,10 @@ export default {
     timelineAll() {
       return (this.detail && this.detail.timeline) || []
     },
+    activeNodeKeys() {
+      return new Set(this.timelineAll.filter(event => !event.is_cancelled && event.status === 'in_progress')
+        .map(event => event.node_key))
+    },
     showUnits() {
       return !this.detail || this.detail.units_mode !== 'unit'
     },
@@ -751,16 +816,14 @@ export default {
       return this.timelineAll.filter((item) => {
         if (filter === 'all') return true
         if (filter === 'abnormal') return this.isAbnormal(item)
-        return item.stage === filter
+        return item.stage_key === filter
       })
     },
     filterOptions() {
       const all = this.timelineAll
       const options = [{ key: 'all', label: '全部', count: all.length }]
-      const labels = { sub: '子工单', production: '生产', shipment: '发货' }
-      Object.keys(labels).forEach((stage) => {
-        const count = all.filter((item) => item.stage === stage).length
-        if (count) options.push({ key: stage, label: labels[stage], count })
+      byStage(all).forEach(({ key, label, items }) => {
+        options.push({ key, label, count: items.length })
       })
       const abnormal = all.filter((item) => this.isAbnormal(item)).length
       if (abnormal) options.push({ key: 'abnormal', label: '只看异常', count: abnormal })
@@ -768,10 +831,9 @@ export default {
     },
     overviewGroups() {
       if (!this.detail) return []
-      // 当前该做的那一步即使还没人接单，也按“进行中”高亮，和置顶的当前进度一致。
       const currentKey = this.progress && this.progress.state === 'doing' ? this.progress.node_key : null
       const stateOf = (status, key) => {
-        if (status === 'blocked' || status === 'paused') return 'is-' + status
+        if (['blocked', 'paused', 'reference'].includes(status)) return 'is-' + status
         if ((key && key === currentKey) || status === 'in_progress') return 'is-doing'
         return { completed: 'is-done', cancelled: 'is-cancelled' }[status] || ''
       }
@@ -779,57 +841,56 @@ export default {
       const subs = this.timelineAll.filter((item) => item.kind === 'sub_group')
       if (subs.length)
         groups.push({
-          key: 'sub',
-          label: '子工单',
+          key: subs[0].stage_key,
+          label: subs[0].stage_label,
+          context: subs[0].stage_context,
           done: subs.every((item) => item.status === 'completed'),
           steps: subs.map((item) => ({
             key: item.key,
             label: item.name,
-            state: stateOf(item.status, item.key),
+            state: stateOf(item.status),
             text: item.status === 'blocked' || item.status === 'paused'
               ? item.summary
-              : item.progress_label + (item.status === 'completed' ? ' 已完成' : ' 进行中'),
+              : [item.progress_label, item.status === 'pending' ? '待开工' : this.statusText(item.status)].filter(Boolean).join(' '),
             badge: item.fail_count ? `不合格 ${item.fail_count} 次` : ''
           }))
         })
-      const purchase =
-        this.quantitySummary && this.quantitySummary.fulfillment_strategy === 'purchase'
-      const make = (key, label, nodes, badgeText) => {
-        if (!nodes || !nodes.length) return
+      // 仅有卡点时仍按受阻工单的首道阶段显示，不补造实际工序。
+      if (this.productionBlocks.length && !this.detail.production_nodes.length) {
+        byStage(this.productionBlocks).forEach(({ key, label, context, items }) => {
+          groups.push({
+            key, label: label || '工单受阻', context,
+            isBlockedOnly: true,
+            tone: items.some(block => block.type === 'blocked') ? 'is-blocked' : 'is-paused',
+            blocks: items, steps: [], done: false
+          })
+        })
+      }
+      // 作废发货单只在历史事件中追溯，不能把上次的取消工序混进本次待发路线。
+      const shipment = this.detail.shipment_nodes
+      const liveShipment = shipment.filter(node => node.status !== 'cancelled')
+      byStage([...this.detail.production_nodes, ...(liveShipment.length ? liveShipment : shipment)]).forEach(({ key, label, context, items }) => {
         groups.push({
-          key,
-          label,
-          done: nodes.every((node) => ['completed', 'cancelled'].includes(node.status)),
-          steps: nodes.map((node) => ({
+          key, label, context,
+          done: items.every((node) => ['completed', 'cancelled'].includes(node.status)),
+          steps: items.map((node) => ({
             key: node.key,
             label: node.label,
             state: stateOf(node.status, node.key),
             text: this.stepText(node),
-            badge: node.rework_count ? `${badgeText} ${node.rework_count} 次` : ''
+            badge: node.rework_count ? `${node.stage_context === 'shipment' ? '不合格' : '返修'} ${node.rework_count} 次` : ''
           }))
         })
-      }
-      // 停在计划的工单还没有工序，须在发货之前保留真实的生产阶段，不能凭空补造待办工序。
-      if (this.productionBlocks.length && !this.detail.production_nodes?.length) {
-        groups.push({
-          key: 'production',
-          label: '生产',
-          isBlockedOnly: true,
-          tone: this.productionBlocks.some(block => block.type === 'blocked') ? 'is-blocked' : 'is-paused',
-          blocks: this.productionBlocks,
-          steps: [],
-          done: false
-        })
-      } else {
-        make('production', purchase ? '备货' : '生产', this.detail.production_nodes, '返修')
-      }
-      make('shipment', '发货', this.detail.shipment_nodes, '不合格')
+      })
       return groups
     },
     overviewRows() {
       const groups = this.overviewGroups
       if (!groups.length) return []
-      const rows = [{ key: 'overview', groups, stacked: groups.length > 2 || groups.some(group => group.steps.length > 4) }]
+      const stacked = groups.length > 3 || groups.reduce((total, group) => total + group.steps.length, 0) > 9 ||
+        groups.some(group => group.label?.length > 6) ||
+        (this.productionBlocks.length > 0 && (groups.length > 2 || groups.some(group => group.steps.length > 4)))
+      const rows = [{ key: 'overview', groups, stacked }]
       if (this.productionBlocks.length && this.detail.production_nodes?.length) {
         rows.unshift({ key: 'banner', groups: [{ key: 'alerts', blocks: this.productionBlocks, steps: [] }] })
       }
@@ -891,7 +952,13 @@ export default {
       )
     },
     stepText(node) {
-      if (node.is_preview) return node.status_label
+      if (node.is_preview || node.is_reference) return node.status_label
+      if (this.isWorkOrder && node.stage_context === 'production' && !node.completion_kind &&
+          node.status === 'pending' && !this.detail.has_reports) {
+        return [node.progress_label, this.activeNodeKeys.has(node.key) ? '进行中' : '待开工'].filter(Boolean).join(' ')
+      }
+      if (node.status === 'pending' && node.status_label && (this.isWorkOrder || this.detail.units_mode === 'quantity'))
+        return [node.progress_label, node.status_label].filter(Boolean).join(' ')
       if (this.isWorkOrder || this.detail.units_mode === 'quantity')
         return `${node.progress_label || this.quantityLabel(node)}${
           node.rework_count ? ` · 返工 ${node.rework_count}` : ''
@@ -923,8 +990,8 @@ export default {
         .toString()
         .padStart(2, '0')}`
     },
-    stageLabel(stage) {
-      return { sub: '子工单', production: '生产', shipment: '发货' }[stage] || ''
+    canOpenDrawing(file) {
+      return Boolean((file.technical_drawing || file.attachment_id || file.url) && (file.can_preview || file.can_download))
     },
     isAbnormal(item) {
       return ['failed', 'blocked', 'paused'].includes(item.status) || (item.kind === 'sub_group' && item.fail_count > 0)
@@ -971,8 +1038,9 @@ export default {
     groupOpen(key) {
       return this.expandedGroups[key] === true
     },
-    toggleGroup(key) {
-      this.$set(this.expandedGroups, key, !this.groupOpen(key))
+    toggleGroup(item) {
+      if (!item.events?.length) return
+      this.$set(this.expandedGroups, item.key, !this.groupOpen(item.key))
     },
     openWorkOrder(id) {
       this.$router.push(`/production/work-orders/${id}`)
@@ -1026,6 +1094,7 @@ export default {
       this.detailError = ''
       if (!preserveView) {
         this.detail = null
+        this.materialsExpanded = false
         this.selectedUnitKey = ''
         this.timelineFilter = 'all'
         this.expandedGroups = {}
@@ -1135,6 +1204,7 @@ export default {
               )
         if (sequence !== this.detailSequence) return
         const data = response.data.data
+        const initialView = !this.detail
         this.detail = {
           production_nodes: [],
           shipment_nodes: [],
@@ -1146,6 +1216,9 @@ export default {
           unit_total: 0,
           ...data
         }
+        // 只在切入工单时默认展开，换设备或后台刷新不能把用户已折叠的明细重新打开。
+        if (initialView && this.isWorkOrder && this.materials.length && !this.detail.has_reports) this.materialsExpanded = true
+        if (!this.filterOptions.some(option => option.key === this.timelineFilter)) this.timelineFilter = 'all'
         if (this.detail.permissions) this.permissions = this.detail.permissions
         this.selectedUnitKey = this.detail.selected_unit
           ? this.detail.selected_unit.key
@@ -1212,7 +1285,7 @@ export default {
   padding: 10px;
 }
 .product-node {
-  --indent: var(--node-indent);
+  --indent: min(var(--node-indent), 20%);
   display: flex;
   position: relative;
   width: calc(100% - var(--indent));
@@ -1240,22 +1313,14 @@ export default {
 .product-node--root:not(:first-child) {
   margin-top: 8px;
 }
-.product-node.has-alerts {
-  --indent: min(var(--node-indent), 20%);
-}
-.product-node--root,
-.product-node.has-alerts {
+.product-node {
   flex-wrap: wrap;
   row-gap: 4px;
 }
-.product-node--root .node-copy {
-  flex: 1 1 120px;
-}
-.product-node.has-alerts .node-copy {
+.product-node .node-copy {
   flex: 1 1 min(120px, 55%);
 }
-.product-node--root .progress-tag,
-.product-node.has-alerts .progress-tag {
+.product-node .progress-tag {
   margin-left: auto;
   max-width: 100%;
   white-space: normal;
@@ -1335,8 +1400,6 @@ export default {
 .progress-detail {
   min-height: 560px;
   padding: 16px 18px;
-}
-.has-production-blocks {
   overflow-wrap: anywhere;
 }
 .has-production-blocks .material-quantities {
@@ -1348,12 +1411,12 @@ export default {
   border-radius: 8px;
   color: #475569;
 }
-.has-production-blocks .materials-title,
-.has-production-blocks .materials-bar-header {
+.materials-title,
+.materials-bar-header {
   flex-wrap: wrap;
   row-gap: 6px;
 }
-.has-production-blocks .materials-toggle-btn {
+.materials-toggle-btn {
   flex: none;
   margin-left: auto;
 }
@@ -1416,6 +1479,8 @@ export default {
   color: #008b4b;
   font-size: 11px;
   text-align: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .unit-selector {
   display: flex;
@@ -1466,6 +1531,46 @@ export default {
 .unit-page-option {
   height: auto;
   border-top: 1px solid #edf0f4;
+}
+.work-instructions {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  line-height: 1.6;
+}
+.work-instructions > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+}
+.work-instructions b {
+  color: #64748b;
+}
+.work-instructions > div > span {
+  white-space: pre-wrap;
+}
+.work-drawings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.work-drawing {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #008b4b;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.work-drawing:hover {
+  color: #00763f;
+  text-decoration: underline;
 }
 /* 工单备料与领料概览卡片 */
 .materials-overview-bar {
@@ -1540,6 +1645,10 @@ export default {
   border-radius: 4px;
   overflow: hidden;
 }
+.materials-compact-table ::v-deep .cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .materials-compact-table ::v-deep th {
   background: #f8fafc !important;
   color: #475569;
@@ -1551,22 +1660,24 @@ export default {
 
 .tl-overview {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 14px;
   align-items: flex-start;
   margin-top: 12px;
   padding: 12px 14px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
-  overflow-x: auto;
 }
 .tl-grp {
   display: flex;
   align-items: flex-start;
-  flex: none;
+  flex-basis: 30px;
 }
 .tl-grp-label {
+  flex: none;
   align-self: stretch;
-  margin-right: 10px;
+  margin-right: 6px;
   padding: 6px 3px;
   border-radius: 4px;
   color: #00763f;
@@ -1577,17 +1688,24 @@ export default {
   text-align: center;
   writing-mode: vertical-rl;
 }
-.tl-grp-label.is-sub {
-  color: #7c3aed;
-  background: #f3e8ff;
+.tl-grp-label.is-sub,
+.tl-stage.is-sub {
+  color: #32636b;
+  background: #e2f0f1;
 }
-.tl-grp-label.is-shipment {
-  color: #334155;
+.tl-grp-label.is-shipment,
+.tl-stage.is-shipment {
+  color: #a34e08;
+  background: #fef3d9;
+}
+.tl-grp-label.is-stock,
+.tl-stage.is-stock {
+  color: #475569;
   background: #e2e8f0;
 }
 .tl-sep {
   flex: none;
-  width: 26px;
+  width: 16px;
   height: 2px;
   margin-top: 11px;
   background: #10a65e;
@@ -1596,12 +1714,13 @@ export default {
   background: #cbd5e1;
 }
 .tl-steps {
-  display: contents;
+  display: flex;
+  flex: 1;
+  padding: 3px 0;
 }
 .tl-step {
   position: relative;
-  flex: none;
-  width: 92px;
+  flex: 1 1 0;
   text-align: center;
   line-height: 1.5;
 }
@@ -1640,6 +1759,14 @@ export default {
   border-color: #f59e0b;
   background: #fef3c7;
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+.tl-step.is-reference .tl-dot {
+  background: #f1f5f9;
+  border-style: dashed;
+  color: #64748b;
+}
+.tl-step.is-reference b {
+  color: #64748b;
 }
 .tl-step b {
   display: block;
@@ -1728,24 +1855,9 @@ export default {
   padding-bottom: 10px;
   border-bottom: 1px solid #e2e8f0;
 }
-.tl-overview.is-preview {
-  flex-wrap: wrap;
-  row-gap: 14px;
-  overflow: visible;
-}
-/* 两组按实际工序数分配剩余空间，给竖排阶段名预留等宽位置。 */
-.is-preview .tl-grp {
-  flex-basis: 26px;
-}
 .is-preview .tl-grp-label {
-  flex: none;
-  margin-right: 4px;
   background: #e2e8f0;
   color: #475569;
-}
-.is-preview .tl-step {
-  flex: 1 1 0;
-  width: auto;
 }
 .is-preview .tl-step b {
   color: #475569;
@@ -1782,6 +1894,8 @@ export default {
 }
 .tl-overview.has-blocks {
   --connector-angle: 0deg;
+  flex-wrap: nowrap;
+  row-gap: 0;
   align-items: stretch;
   padding: 0;
   border: 0;
@@ -1805,16 +1919,24 @@ export default {
   padding: 8px 4px;
   border-radius: 14px;
 }
-.has-blocks .tl-steps {
+.has-blocks .tl-steps,
+.is-stacked .tl-steps {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(62px, 100%), 1fr));
   row-gap: 10px;
-  flex: 1;
   overflow: hidden;
-  padding: 3px 0;
 }
-.has-blocks .tl-step {
-  width: auto;
+.is-stacked .tl-grp-label {
+  align-self: center;
+  writing-mode: horizontal-tb;
+  width: min(104px, 22%);
+  letter-spacing: normal;
+}
+.tl-overview.is-stacked:not(.has-blocks) .tl-grp {
+  flex-basis: 100%;
+}
+.tl-overview.is-stacked:not(.has-blocks) .tl-sep {
+  display: none;
 }
 .has-blocks .tl-sep {
   position: relative;
@@ -1956,6 +2078,7 @@ export default {
   font-weight: 600;
 }
 .tl-chip {
+  overflow-wrap: anywhere;
   padding: 3px 10px;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -2053,8 +2176,8 @@ export default {
   background: #fffafa;
 }
 .tl-body.is-sub {
-  border-color: #e9d5ff;
-  background: #faf5ff;
+  border-color: #d7e5e8;
+  background: #f6fafb;
 }
 .tl-head {
   display: flex;
@@ -2069,20 +2192,13 @@ export default {
   font-size: 13px;
 }
 .tl-stage {
-  padding: 0 6px;
+  padding: 1px 6px;
   border-radius: 4px;
   color: #00763f;
   background: #eaf7ef;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-}
-.tl-stage.is-sub {
-  color: #7c3aed;
-  background: #f3e8ff;
-}
-.tl-stage.is-shipment {
-  color: #334155;
-  background: #e2e8f0;
+  line-height: 1.6;
 }
 .tl-res {
   padding: 1px 8px;
@@ -2114,9 +2230,15 @@ export default {
   font-family: Consolas, monospace;
   font-size: 11px;
 }
-.tl-link {
+.tl-link,
+.tl-caret {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
   color: #008b4b;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .tl-pkg {
   color: #304158;
@@ -2124,8 +2246,6 @@ export default {
 }
 .tl-caret {
   margin-left: auto;
-  color: #7c3aed;
-  font-size: 12px;
 }
 .tl-sub {
   margin-top: 4px;
@@ -2140,10 +2260,19 @@ export default {
   margin-top: 6px;
   padding: 6px 10px;
   border-radius: 4px;
-  color: #b91c1c;
-  background: #fef2f2;
+  color: #475569;
+  background: #f1f5f9;
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+.tl-callout.is-completed,
+.tl-callout.is-passed {
+  color: #00763f;
+  background: #f0fdf4;
+}
+.tl-callout.is-failed {
+  color: #b91c1c;
+  background: #fef2f2;
 }
 .tl-callout.is-back {
   color: #b45309;
@@ -2163,7 +2292,7 @@ export default {
 .tl-inner {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px dashed #e9d5ff;
+  border-top: 1px dashed #d7e5e8;
 }
 .tl-row {
   display: grid;
@@ -2307,6 +2436,20 @@ button:focus-visible {
     flex-wrap: wrap;
   }
 }
+@media (max-width: 1024px) {
+  .tl-overview:not(.has-blocks) .tl-grp {
+    flex-basis: 100%;
+  }
+  .tl-overview:not(.has-blocks) .tl-sep {
+    display: none;
+  }
+  .tl-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(62px, 100%), 1fr));
+    row-gap: 10px;
+    overflow: hidden;
+  }
+}
 @media (max-width: 780px) {
   .tl-overview.has-blocks {
     --connector-angle: 90deg;
@@ -2320,16 +2463,6 @@ button:focus-visible {
   }
   .tl-overview.has-blocks .tl-grp {
     padding: 8px;
-  }
-  .has-production-blocks .subject-meta .el-button {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .is-preview .tl-grp {
-    flex-basis: 100%;
-  }
-  .is-preview .tl-sep {
-    display: none;
   }
   .progress-detail {
     padding: 12px;

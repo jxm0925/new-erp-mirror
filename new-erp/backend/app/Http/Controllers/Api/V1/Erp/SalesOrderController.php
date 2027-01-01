@@ -25,6 +25,7 @@ use App\Services\Erp\AftersalesCaseApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemCategoryApplicationService;
+use App\Services\Erp\Manufacturing\WorkshopReferenceService;
 use App\Services\Erp\SalesCustomerOrderDetailsService;
 use App\Services\Erp\SalesOrderConfirmedDrawingService;
 use App\Services\Erp\SalesOrderDraftService;
@@ -44,6 +45,7 @@ use App\Services\Erp\Sales\SalesOrderProgressQueryService;
 use App\Services\Erp\ErpUserProjectionService;
 use App\Services\Erp\SalesCostVisibilityService;
 use App\Services\Erp\Crm\CrmOpportunityOrderService;
+use App\Services\Erp\Crm\CrmSalesDelegationService;
 use App\Services\Erp\UnitConversionDomainService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -54,8 +56,12 @@ use Illuminate\Validation\Rule;
 
 class SalesOrderController extends Controller
 {
-    private const PRODUCTION_CONFIRM_PERMISSIONS = ['production.order_confirm', 'sales_order.production_confirm'];
-    private const ORDER_CONFIRMED_MESSAGE = '订单已确认，已流转至生产端进行生产确认与排产。';
+    private const PRODUCTION_CONFIRM_MENU = 'production.order_confirm';
+    private const PRODUCTION_CONFIRM_ACTION = 'sales_order.production_confirm';
+    private const PLATFORM_PAYMENT_PERMISSIONS = [
+        'sales_order.create', 'sales_order.edit_draft', 'sales_order.change', 'sales_order.change.submit',
+    ];
+    private const ORDER_CONFIRMED_MESSAGE = '订单已确认，可直接进行生产确认，或等待生产端核对排产。';
     private const ORDER_STATUSES = ['draft', 'confirmed', 'closed', 'cancelled'];
     private const FULFILLMENT_TYPES = ['pending', 'inventory', 'production', 'purchase', 'mixed', 'service', 'no_delivery'];
     private const ATTACHMENT_LABELS = [
@@ -72,10 +78,7 @@ class SalesOrderController extends Controller
     /** One HTTP output boundary also covers write acknowledgements and future auxiliary actions. */
     public function callAction($method, $parameters)
     {
-        $invoke = fn () => $this->{$method}(...array_values($parameters));
-        // 附件写入也须在同一事务内持有代开授权锁，撤销不能穿过上传或删除检查。
-        $response = in_array($method, ['uploadDraftAttachment', 'deleteDraftAttachment'], true)
-            ? DB::transaction($invoke) : $invoke();
+        $response = $this->{$method}(...array_values($parameters));
         if ($response instanceof JsonResponse) {
             $response->setData(app(\App\Services\Erp\InventoryAmountVisibilityService::class)->forResponse($response->getData()));
         }
@@ -147,9 +150,9 @@ class SalesOrderController extends Controller
 
     public function updatePlatformPayment(Request $request, int $id, SalesOrderPlatformPaymentService $payments): JsonResponse
     {
-        $this->abortUnlessPermission($request, 'sales_order.view');
+        $this->abortUnlessAnyPermission($request, self::PLATFORM_PAYMENT_PERMISSIONS);
+        $actor = $request->user();
         $data = $request->validate(['confirmed' => 'required|boolean', 'confirmation_token' => 'required|string|size:64']);
-        $actor = app(AuthContextService::class)->currentUser($request);
         $funding = DB::transaction(function () use ($request, $id, $data, $actor, $payments): array {
             $order = SalesOrder::query()->lockForUpdate()->findOrFail($id);
             $this->abortUnlessOrderVisible($request, $order, true);
@@ -344,6 +347,33 @@ class SalesOrderController extends Controller
         return response()->json($page);
     }
 
+    public function previewBomOptions(Request $request, SalesOrderOptionService $options): JsonResponse
+    {
+        app(\App\Services\Erp\MasterDataAccessService::class)->authorizeRead($request, 'skus');
+        $input = $request->validate([
+            'order_id' => 'nullable|integer|min:1|required_with:line_id',
+            'line_id' => 'nullable|integer|min:1',
+            'sku_id' => 'required|integer|min:1',
+            'selected_options' => 'present|array',
+            'selected_options.*' => 'required|string|max:100',
+        ]);
+        $line = null;
+        if (!empty($input['order_id'])) {
+            // 与编辑页共用权限、数据范围和代开判断。只读试算不持写锁，不接受外部指定的物料或 BOM。
+            $query = SalesOrder::query()->whereKey($input['order_id']);
+            $this->applySalesOrderVisibility($query, $request);
+            $order = $query->firstOrFail();
+            abort_unless($this->orderAllowedActions($request, $order)['edit'], 403, '当前订单不可编辑。');
+            if (!empty($input['line_id'])) {
+                $line = $order->lines->firstWhere('id', $input['line_id']);
+                abort_unless($line && (int) $line->sku_id === (int) $input['sku_id'], 422, '商品行已变化，请刷新后重试。');
+            }
+        } else {
+            $this->abortUnlessPermission($request, 'sales_order.create');
+        }
+        return response()->json(['diffs' => $options->previewMaterialChanges((int) $input['sku_id'], $input['selected_options'], $line)]);
+    }
+
     private function availableSalesQuantity(array $availability, ?int $itemId, ?float $factor): ?float
     {
         if (!$itemId || $factor === null || $factor <= 0) return null;
@@ -427,9 +457,10 @@ class SalesOrderController extends Controller
 
     public function uploadDraftAttachment(Request $request)
     {
-        $this->abortUnlessPermission($request, 'sales_order.upload_attachment');
+        $actor = $this->abortUnlessPermission($request, 'sales_order.upload_attachment');
+        $maxMB = SalesOrderAttachmentService::policy()['max_size_mb'];
         $payload = $request->validate([
-            'file' => 'required|file|max:51200',
+            'file' => 'required|file|max:'.($maxMB * 1024),
             'attachment_scope' => ['required', Rule::in(['order', 'line'])],
             'attachment_type' => ['required', Rule::in(array_keys(self::ATTACHMENT_LABELS))],
             'sales_order_id' => 'nullable|integer|exists:erp_sales_orders,id',
@@ -437,7 +468,7 @@ class SalesOrderController extends Controller
             'draft_token' => 'nullable|string|max:120',
             'line_uuid' => 'nullable|string|max:80',
             'replaced_attachment_id' => 'nullable|integer|exists:erp_sales_order_attachments,id',
-        ], ['file.max' => '单个附件不能超过 50 MB']);
+        ], ['file.max' => "单个附件不能超过 {$maxMB} MB"]);
         abort_if(
             $payload['attachment_scope'] === 'line'
             && empty($payload['sales_order_line_id'])
@@ -446,39 +477,17 @@ class SalesOrderController extends Controller
             '订单行附件必须关联订单行或草稿行'
         );
 
-        if (!empty($payload['sales_order_line_id'])) {
-            $lineOrderId = (int) SalesOrderLine::findOrFail($payload['sales_order_line_id'])->sales_order_id;
-            abort_if(!empty($payload['sales_order_id']) && (int) $payload['sales_order_id'] !== $lineOrderId, 422, '订单行不属于当前订单');
-            $payload['sales_order_id'] = $lineOrderId;
-        }
-        if (!empty($payload['sales_order_id'])) {
-            $order = SalesOrder::with('lines')->lockForUpdate()->findOrFail($payload['sales_order_id']);
-            $this->abortUnlessOrderVisible($request, $order);
-            // 已确认订单允许补传附件（只新增、不替换不删除）；关闭或取消的订单不再接收附件。
-            abort_if(!in_array($order->order_status, ['draft', 'confirmed'], true), 422, '订单已关闭或取消，不能再上传附件');
-            abort_if($order->order_status !== 'draft' && !empty($payload['replaced_attachment_id']), 422, '已确认订单只能补传附件，不能替换原附件');
-            if (!empty($payload['sales_order_line_id'])) {
-                abort_unless($order->lines->contains('id', (int) $payload['sales_order_line_id']), 422, '订单行不属于当前订单');
-            }
-        }
-        if (!empty($payload['replaced_attachment_id'])) {
-            $replaced = SalesOrderAttachment::query()->findOrFail($payload['replaced_attachment_id']);
-            abort_if((int) $replaced->sales_order_id !== (int) ($payload['sales_order_id'] ?? 0)
-                || ($replaced->sales_order_id === null && $replaced->draft_token !== ($payload['draft_token'] ?? null)), 422, '被替换的附件不属于当前订单');
-        }
+        abort_if($payload['attachment_scope'] === 'order' && (!empty($payload['sales_order_line_id']) || !empty($payload['line_uuid'])),
+            422, '订单级附件不能关联订单行。');
+        abort_if($payload['attachment_scope'] === 'line' && !empty($payload['sales_order_id']) && empty($payload['sales_order_line_id']),
+            422, '请指定当前订单的明细行。');
 
         $file = $payload['file'];
+        abort_if(!$file->getSize(), 422, '不能上传空文件。');
         $this->assertAttachmentFileAllowed($file->getRealPath(), $file->getClientOriginalName(), $payload['attachment_type']);
         unset($payload['file']);
-        $attachment = app(SalesOrderAttachmentService::class)->upload(
-            $file,
-            $payload,
-            app(AuthContextService::class)->currentUser($request)
-        );
-        if (isset($order) && $order->order_status !== 'draft') {
-            $this->log($order->id, $attachment->sales_order_line_id, 'attachment_added', $order->order_status, $order->order_status,
-                '已确认订单补传附件：'.$attachment->original_name.($attachment->uploaded_by ? '（上传人：'.$attachment->uploaded_by.'）' : ''), ['attachment_id' => $attachment->id, 'attachment_type' => $attachment->attachment_type]);
-        }
+        // 上传服务先写私有文件，随后在短事务中复核并登记，避免网络传输占用业务锁。
+        $attachment = app(SalesOrderAttachmentService::class)->upload($file, $payload, $actor);
 
         return response()->json([
             'message' => '附件已上传',
@@ -488,45 +497,37 @@ class SalesOrderController extends Controller
 
     public function deleteDraftAttachment(Request $request, int $id)
     {
-        $this->abortUnlessPermission($request, 'sales_order.delete_attachment');
-        $attachment = SalesOrderAttachment::where('status', 'active')->findOrFail($id);
-        $orderId = $attachment->sales_order_id ?: optional($attachment->line)->sales_order_id;
-        if ($orderId) {
-            $order = SalesOrder::query()->lockForUpdate()->findOrFail($orderId);
-            $this->abortUnlessOrderVisible($request, $order);
-            abort_if($order->order_status !== 'draft', 422, '只有草稿订单允许删除附件');
-        } else {
-            $user = app(AuthContextService::class)->currentUser($request);
-            abort_unless(
-                $user && (
-                    (int) $attachment->uploaded_by_legacy_id === (int) $user->legacy_id
-                    || app(AuthContextService::class)->isSuperAdmin($user)
-                ),
-                403,
-                '无权删除该临时附件'
-            );
-        }
-        app(SalesOrderAttachmentService::class)->softDelete($attachment, $this->operatorName($request));
+        $actor = $this->abortUnlessPermission($request, 'sales_order.delete_attachment');
+        app(SalesOrderAttachmentService::class)->deleteDraft($id, $actor);
 
-        return response()->json(['message' => '附件已移除', 'data' => ['id' => $attachment->id]]);
+        return response()->json(['message' => '附件已移除', 'data' => ['id' => $id]]);
     }
 
     public function previewAttachment(Request $request, int $id)
     {
         $this->abortUnlessPermission($request, 'sales_order.view_attachment');
         $attachment = $this->visibleAttachment($request, $id);
-        abort_unless(in_array(strtolower((string) $attachment->mime_type), ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'], true), 422, '该文件类型不支持在线预览');
-        return Storage::disk($attachment->storage_disk)->response($attachment->storage_path, $attachment->original_name, [
-            'Content-Type' => $attachment->mime_type,
-            'Content-Disposition' => 'inline; filename="'.$attachment->original_name.'"',
-        ]);
+        return SalesOrderAttachmentService::response($attachment, true, requirePreview: true);
     }
 
     public function downloadAttachment(Request $request, int $id)
     {
         $this->abortUnlessPermission($request, 'sales_order.view_attachment');
-        $attachment = $this->visibleAttachment($request, $id);
-        return Storage::disk($attachment->storage_disk)->download($attachment->storage_path, $attachment->original_name);
+        return SalesOrderAttachmentService::response($this->visibleAttachment($request, $id), false);
+    }
+
+    public function downloadWorkshopAttachment(Request $request, int $id, WorkshopReferenceService $references)
+    {
+        abort_unless($request->integer('actor') > 0 && $request->integer('actor') === $request->attributes->get('erp_legacy_id'), 403);
+        // 签名只证明签发时的单据范围。下载时仍须有能读取生产资料的权限，撤权不能等签名过期。
+        $this->abortUnlessAnyPermission($request, [
+            'production.work_order.view', 'production.work_order.edit', 'production.task.view', 'production.task.execute',
+            'production.tech.manage', 'sales_order.shipment.packing.view', 'sales_order.shipment.packing.execute',
+            'sales_order.shipment.packing.quality', 'sales_order.shipment.view', 'sales_order.shipment.post',
+            'sales_order.shipment.dispatch', 'inventory.outbound.execute', self::PRODUCTION_CONFIRM_ACTION, 'sales_order.view_attachment',
+        ]);
+        $attachment = $references->salesAttachment($id, $request->integer('order'), $request->integer('line'));
+        return SalesOrderAttachmentService::response($attachment, false);
     }
 
     public function previewConfirmedDrawing(Request $request, int $id, int $lineId, int $requestRevisionId)
@@ -585,16 +586,18 @@ class SalesOrderController extends Controller
 
     public function orders(Request $request)
     {
-        $this->abortUnlessPermission($request, 'sales_order.view');
-        $query = SalesOrder::with([
+        $user = $this->abortUnlessPermission($request, 'sales_order.view');
+        $query = SalesOrder::query();
+        $visibility = app(SalesOrderVisibilityService::class);
+        $visibility->apply($query, $user, true);
+        $counts = $this->orderStageCounts(clone $query);
+        $query->with([
             'lines.product', 'lines.sku', 'lines.item',
             'fulfillments' => fn ($fulfillments) => $fulfillments
                 ->where('demand_status', 'confirmed')
                 ->whereIn('fulfillment_type', SalesOrderFulfillmentPolicy::TYPES),
         ])
             ->latest('created_at')->orderByDesc('id');
-        $this->applySalesOrderVisibility($query, $request, true);
-
         $keyword = trim((string) $request->input('keyword'));
         if ($keyword !== '') {
             $query->where(function (Builder $q) use ($keyword) {
@@ -620,24 +623,37 @@ class SalesOrderController extends Controller
         // 已交付：含交付完成后自动完结（closed）的订单，与页签计数口径一致。
         if ($stage === 'fulfilled') $query->whereIn('order_status', ['confirmed', 'closed'])->where('fulfillment_status', 'fulfilled');
 
-        $page = $query->paginate($this->perPage($request));
+        // 页签数不含搜索条件。只有筛选与页签完全相同时才可复用，pending/partial 不是列表阶段。
+        $total = null;
+        if ($keyword === '' && !$request->anyFilled(['order_status', 'fulfillment_status', 'production_confirm_status'])) {
+            $total = in_array($stage, ['draft', 'pending_production', 'fulfilled'], true) ? $counts[$stage] : $counts['all'];
+        }
+        $page = $query->paginate($this->perPage($request), total: $total);
         app(\App\Services\Erp\SalesTradePlatformService::class)->decorate($page->getCollection());
         $this->decorateOrderPeople($page->getCollection());
-        $page->getCollection()->transform(function (SalesOrder $order) use ($request) {
-            $order->setAttribute('allowed_actions', $this->orderAllowedActions($request, $order));
+        // 共享记录只能查看；对当页非历史单一次性按不含共享的范围求交，代开事实仍独立复核。
+        $ids = $page->getCollection()->reject(fn (SalesOrder $order) => $order->isLegacyHistory())->modelKeys();
+        $writableIds = [];
+        if ($ids) {
+            $writable = SalesOrder::query()->whereKey($ids);
+            $visibility->apply($writable, $user);
+            $writableIds = array_flip($writable->pluck('id')->all());
+        }
+        $page->getCollection()->transform(function (SalesOrder $order) use ($request, $user, $writableIds) {
+            $order->setAttribute('allowed_actions', $this->orderAllowedActions($request, $order, listUser: $user, writableIds: $writableIds));
             $order->setAttribute('priority_label', SalesOrderPriorityService::label((int) $order->priority));
             $this->decorateFulfillmentComposition($order);
             $this->decorateCancellation($request, $order);
             return $order;
         });
         $payload = $page->toArray();
-        $payload['stage_counts'] = $this->orderStageCounts($request);
+        $payload['stage_counts'] = $counts;
         return response()->json($payload);
     }
 
     public function productionOrderConfirmations(Request $request): JsonResponse
     {
-        $this->abortUnlessAnyPermission($request, self::PRODUCTION_CONFIRM_PERMISSIONS);
+        $this->abortUnlessPermission($request, self::PRODUCTION_CONFIRM_MENU);
         $filters = $request->validate([
             'tab' => 'nullable|in:pending,blocked,confirmed,all',
             'keyword' => 'nullable|string|max:200',
@@ -720,30 +736,28 @@ class SalesOrderController extends Controller
     }
 
     /** 页签数量按当前用户可见订单全量统计，不受当前分页影响。 */
-    private function orderStageCounts(Request $request): array
+    private function orderStageCounts(Builder $visible): array
     {
-        $base = function () use ($request): Builder {
-            $query = SalesOrder::query();
-            $this->applySalesOrderVisibility($query, $request, true);
-            return $query;
-        };
+        $counts = $visible->toBase()->selectRaw("COUNT(*) AS total,
+            SUM(CASE WHEN order_status = 'draft' THEN 1 ELSE 0 END) AS draft,
+            SUM(CASE WHEN order_status = 'confirmed' AND production_confirm_status IN ('pending', 'blocked') THEN 1 ELSE 0 END) AS pending_production,
+            SUM(CASE WHEN order_status = 'confirmed' AND fulfillment_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN order_status = 'confirmed' AND fulfillment_status = 'partial' THEN 1 ELSE 0 END) AS partial,
+            SUM(CASE WHEN order_status IN ('confirmed', 'closed') AND fulfillment_status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled")->first();
         return [
-            'all' => $base()->count(),
-            'draft' => $base()->where('order_status', 'draft')->count(),
-            'pending_production' => $base()->where('order_status', 'confirmed')->whereIn('production_confirm_status', ['pending', 'blocked'])->count(),
-            'pending' => $base()->where('order_status', 'confirmed')->where('fulfillment_status', 'pending')->count(),
-            'partial' => $base()->where('order_status', 'confirmed')->where('fulfillment_status', 'partial')->count(),
-            'fulfilled' => $base()->whereIn('order_status', ['confirmed', 'closed'])->where('fulfillment_status', 'fulfilled')->count(),
+            'all' => (int) $counts->total, 'draft' => (int) $counts->draft,
+            'pending_production' => (int) $counts->pending_production,
+            'pending' => (int) $counts->pending, 'partial' => (int) $counts->partial, 'fulfilled' => (int) $counts->fulfilled,
         ];
     }
 
     public function options(Request $request)
     {
         $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.create', 'sales_order.edit_draft']);
+        $delegatedIds = app(CrmSalesDelegationService::class)->activeOwnerIds(app(AuthContextService::class)->currentUser($request));
         return response()->json([
-            'delegated_sales_users' => DB::table('erp_legacy_admin_users')
-                ->whereIn('legacy_id', app(\App\Services\Erp\Crm\CrmSalesDelegationService::class)->activeOwners(app(AuthContextService::class)->currentUser($request)))
-                ->get(['legacy_id as id', 'nickname', 'username'])->map(fn ($user) => ['id' => (int) $user->id, 'nickname' => $user->nickname ?: $user->username]),
+            'delegated_sales_users' => $delegatedIds ? DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $delegatedIds)
+                ->get(['legacy_id as id', 'nickname', 'username'])->map(fn ($user) => ['id' => (int) $user->id, 'nickname' => $user->nickname ?: $user->username]) : [],
             'pay_types' => PaymentMethod::query()
                 ->where('status', 'enabled')
                 ->where('available_for_sales', true)
@@ -762,8 +776,8 @@ class SalesOrderController extends Controller
                 ->get(['id', 'channel_code', 'channel_name', 'channel_type', 'requires_external_order_no', 'default_funding_policy_code', 'is_default']),
             'funding_policies' => SalesFundingPolicy::query()
                 ->where('status', 'enabled')
-                ->orderBy('id')
-                ->get(['id', 'policy_code', 'policy_name', 'policy_type', 'production_threshold_type', 'production_threshold_value', 'shipment_requires_full_payment']),
+                ->orderByDesc('is_default')->orderBy('id')
+                ->get(['id', 'policy_code', 'policy_name', 'policy_type', 'production_threshold_type', 'production_threshold_value', 'shipment_requires_full_payment', 'is_default']),
         ]);
     }
 
@@ -783,15 +797,15 @@ class SalesOrderController extends Controller
 
     public function progressUnit(Request $request, int $id, int $lineId, string $unitId, SalesOrderProgressQueryService $progress)
     {
-        [$order, $links] = $this->progressOrder($request, $id);
-        return response()->json(['data' => $progress->unit($order, $lineId, $unitId, $links)]);
+        [$order, $links, $attachments] = $this->progressOrder($request, $id);
+        return response()->json(['data' => $progress->unit($order, $lineId, $unitId, $links, $attachments)]);
     }
 
     public function progressWorkOrder(Request $request, int $id, int $woId, SalesOrderProgressQueryService $progress)
     {
-        [$order, $links] = $this->progressOrder($request, $id);
+        [$order, $links, $attachments] = $this->progressOrder($request, $id);
         $data = $request->validate(['unit_id' => ['nullable', 'string', 'regex:/^(?:unit:)?[1-9][0-9]*$/'], 'history' => 'nullable|boolean']);
-        return response()->json(['data' => $progress->workOrderView($order, $woId, $data['unit_id'] ?? null, $links, !empty($data['history']))]);
+        return response()->json(['data' => $progress->workOrderView($order, $woId, $data['unit_id'] ?? null, $links, !empty($data['history']), $attachments)]);
     }
 
     private function progressOrder(Request $request, int $id): array
@@ -802,7 +816,10 @@ class SalesOrderController extends Controller
         $order = $query->findOrFail($id);
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
-        return [$order, $auth->isSuperAdmin($user) || in_array('production.work_order.view', $auth->permissionCodes($user), true)];
+        $super = $auth->isSuperAdmin($user);
+        $codes = $super ? [] : $auth->permissionCodes($user);
+        return [$order, $super || in_array('production.work_order.view', $codes, true),
+            $super || in_array('sales_order.view_attachment', $codes, true)];
     }
 
     public function show(Request $request, int $id)
@@ -928,7 +945,7 @@ class SalesOrderController extends Controller
         $lines = $order->lines;
         $itemIds = $lines->pluck('item_id')->filter()->unique()->all();
         $availability = app(InventoryAvailabilityService::class)->availableBaseQuantities($itemIds);
-        $options = app(SalesOrderOptionService::class)->forLines($lines);
+        app(SalesOrderOptionService::class)->decorateLines($lines);
 
         // 只有缺少有效快照的行才回查当前主关联。SKU 换绑后不能拿新物料的比例折算原行库存。
         $skuIds = $lines->filter(fn ($line) => (float) $line->fulfillment_factor_snapshot <= 0 && $line->item?->status === 'enabled')
@@ -937,7 +954,7 @@ class SalesOrderController extends Controller
             ->where('status', 'active')->where('is_primary', true)
             ->get(['sku_id', 'item_id', 'qty'])->keyBy('sku_id') : collect();
 
-        foreach ($lines as $key => $line) {
+        foreach ($lines as $line) {
             $factor = (float) $line->fulfillment_factor_snapshot;
             $relation = $relations->get($line->sku_id);
             if ($factor <= 0 && $relation && (int) $relation->item_id === (int) $line->item_id) {
@@ -945,10 +962,6 @@ class SalesOrderController extends Controller
             }
             $line->setAttribute('available_stock_hint', $this->availableSalesQuantity($availability, $line->item_id, $factor));
             $line->setAttribute('reference_price_hint', $line->sku?->sale_price !== null ? (float) $line->sku->sale_price : null);
-            foreach ($options[$key] as $name => $value) {
-                $line->setAttribute($name, $value);
-            }
-            if (filled($line->bom_snapshot['name'] ?? null)) $line->setAttribute('default_bom_name', null);
         }
     }
 
@@ -1002,46 +1015,101 @@ class SalesOrderController extends Controller
         }, 5);
     }
 
+    private function hasGlobalProductionScope(SalesOrder $order, array $permissions): bool
+    {
+        // 超管的 permissionCodes 已包含全部启用权限。只有生产菜单能扩大范围，销售确认按钮不能。
+        return $order->order_status === 'confirmed' && !$order->isLegacyHistory()
+            && in_array(self::PRODUCTION_CONFIRM_MENU, $permissions, true);
+    }
+
+    private function assertProductionDraftVisible(SalesOrder $order, array $permissions, object $user): void
+    {
+        // 生产主管兼任部门负责人时会合并得到销售查看权和 all 范围，不能据此读取他人的草稿或工序备注。
+        abort_if($order->order_status === 'draft' && in_array(self::PRODUCTION_CONFIRM_MENU, $permissions, true)
+            && !app(AuthContextService::class)->isSuperAdmin($user) && (int) $order->sales_user_legacy_id !== (int) $user->legacy_id,
+            403, '无权访问该销售草稿');
+    }
+
+    /** 预览只计算可写性，选料和提交必须强制校验。已成功命令的重试由服务按命令号裁定。 */
+    private function canWriteProductionConfirmation(Request $request, SalesOrder $order, object $user, bool $enforce): bool
+    {
+        $permissions = app(AuthContextService::class)->permissionCodes($user);
+        $order->assertCurrentBusiness();
+        if (!in_array(self::PRODUCTION_CONFIRM_ACTION, $permissions, true)) {
+            abort_if($enforce, 403, '无按钮权限：'.self::PRODUCTION_CONFIRM_ACTION);
+            return false;
+        }
+        if ($order->order_status !== 'confirmed') {
+            abort_if($enforce, 422, '订单确认后才能做生产确认');
+            return false;
+        }
+        if ($this->hasGlobalProductionScope($order, $permissions)) return true;
+
+        $visibility = app(SalesOrderVisibilityService::class);
+        if ($enforce) {
+            // 选料也是写入准备，GET 不能依赖普通订单守卫中仅对非安全方法执行的代班校验。
+            $this->abortUnlessOrderVisible($request, $order, false);
+            $visibility->assertWritable($order, $user);
+            return true;
+        }
+        $writable = SalesOrder::query()->whereKey($order->id);
+        $visibility->apply($writable, $user, false);
+        return $writable->exists() && $visibility->delegationAccess($order, $user)['writable'];
+    }
+
     public function productionConfirmationPreview(Request $request, int $id)
     {
-        $permissions = $this->abortUnlessAnyPermission($request, [...self::PRODUCTION_CONFIRM_PERMISSIONS, 'sales_order.view']);
-        $order = SalesOrder::findOrFail($id);
-        // 生产主管的数据范围可能为 all，不能仅凭该范围获得销售草稿的读取权。
-        if ($order->order_status === 'draft' || !array_intersect(self::PRODUCTION_CONFIRM_PERMISSIONS, $permissions)) {
-            abort_unless(in_array('sales_order.view', $permissions, true), 403, '无权访问该销售订单');
-            $this->abortUnlessOrderVisible($request, $order, true);
-        }
-        $order->assertCurrentBusiness();
-        $preview = app(\App\Services\Erp\SalesOrderFulfillmentApplicationService::class)->preview($order->id);
-        $this->decorateOrderPeople([$preview['order']]);
+        $permissions = $this->abortUnlessAnyPermission($request, [self::PRODUCTION_CONFIRM_MENU, self::PRODUCTION_CONFIRM_ACTION, 'sales_order.view']);
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
+        $order = SalesOrder::findOrFail($id);
+        if (!$this->hasGlobalProductionScope($order, $permissions)) {
+            if ($order->order_status !== 'confirmed') {
+                abort_unless(in_array('sales_order.view', $permissions, true), 403, '无权访问该销售订单');
+            }
+            $this->abortUnlessOrderVisible($request, $order, true);
+            $this->assertProductionDraftVisible($order, $permissions, $user);
+        }
+        $canConfirm = $this->canWriteProductionConfirmation($request, $order, $user, enforce: false);
+        $preview = app(\App\Services\Erp\SalesOrderFulfillmentApplicationService::class)->preview($order);
+        $preview['can_confirm'] = $canConfirm;
+        // 仅对本人、本单、当前可办理范围核对原命令。分批确认后订单仍可能 pending，不能按订单版本猜测写入结果。
+        $commandId = $request->input('client_command_id');
+        if ($canConfirm && is_string($commandId) && $commandId !== '' && strlen($commandId) <= 120) {
+            $preview['confirmed_command_id'] = \App\Models\Erp\SalesOrderCommand::query()
+                ->where('sales_order_id', $order->id)->where('initiated_by_legacy_id', $user->legacy_id)
+                ->where('command_type', 'confirm_production')->where('client_command_id', $commandId)
+                ->where('status', 'succeeded')->value('client_command_id');
+        }
+        if ($canConfirm) {
+            $preview['production_files'] = app(WorkshopReferenceService::class)
+                ->salesFilesByLine($order->lines->filter(fn ($line) => $line->isCustomized()));
+        }
+        $this->decorateOrderPeople([$preview['order']]);
         // 确认页顶部显示“开工够不够 / 发货还差多少”。
         try {
             $preview['funding_status'] = $user ? app(SalesOrderFundingGateService::class)->statusForPermissions($order, $permissions, $auth->isSuperAdmin($user)) : null;
         } catch (\Throwable) {
             $preview['funding_status'] = null;
         }
-        $preview['work_orders'] = app(\App\Services\Erp\Manufacturing\WorkOrderQueryService::class)->forSalesOrder($order->id, false);
-        // 跨销售归属的预览使用上面整理的生产明细，避免随原始订单模型带出客户通讯录和发货地址等销售资料。
-        if (array_intersect(self::PRODUCTION_CONFIRM_PERMISSIONS, $permissions)) {
-            $preview['order']->setVisible([
-                'id', 'sales_order_no', 'customer_name', 'order_status', 'production_confirm_status', 'business_version',
-                'order_date', 'order_time', 'channel_ordered_at', 'created_at', 'required_delivery_date', 'confirmed_at',
-                'sales_user', 'sales_user_legacy_id', 'creator', 'created_by_legacy_id', 'is_urgent', 'priority',
-                'total_amount', 'currency', 'fulfillment_status', 'fulfillment_plan_status', 'fulfillment_plan_status_label',
-                'fulfillment_composition', 'fulfillment_composition_label',
-            ]);
-        }
+        $preview['work_orders'] = app(\App\Services\Erp\Manufacturing\WorkOrderQueryService::class)->forSalesOrder($order->id, false, includeHierarchy: false);
+        // 双端共用同一份排产投影，跨归属或共享预览均不随订单模型带出客户通讯录、地址和原始快照。
+        $preview['order']->setVisible([
+            'id', 'sales_order_no', 'customer_name', 'order_status', 'production_confirm_status', 'business_version',
+            'order_date', 'order_time', 'channel_ordered_at', 'created_at', 'required_delivery_date', 'confirmed_at',
+            'sales_user', 'sales_user_legacy_id', 'creator', 'created_by_legacy_id', 'is_urgent', 'priority',
+            'total_amount', 'currency', 'fulfillment_status', 'fulfillment_plan_status', 'fulfillment_plan_status_label',
+            'fulfillment_composition', 'fulfillment_composition_label',
+        ]);
         return response()->json($preview);
     }
 
     public function productionBomMaterials(Request $request, int $id, \App\Services\Erp\SalesProductionBomService $service)
     {
-        $this->abortUnlessPermission($request, 'sales_order.production_confirm');
+        $user = $this->abortUnlessPermission($request, self::PRODUCTION_CONFIRM_ACTION);
         $order = SalesOrder::findOrFail($id);
-        $order->assertCurrentBusiness();
-        abort_unless($order->order_status === 'confirmed' && in_array($order->production_confirm_status, ['pending', 'blocked'], true),
+        $this->canWriteProductionConfirmation($request, $order, $user, enforce: true);
+        abort_unless(in_array($order->production_confirm_status, ['pending', 'blocked'], true),
             422, '当前订单不可调整本单生产 BOM。');
         $input = $request->validate([
             'sales_order_line_id' => 'required|integer|min:1',
@@ -1079,10 +1147,9 @@ class SalesOrderController extends Controller
 
     public function confirmProduction(Request $request, int $id, \App\Services\Erp\SalesOrderFulfillmentApplicationService $service)
     {
-        $this->abortUnlessPermission($request, 'sales_order.production_confirm');
+        $user = $this->abortUnlessPermission($request, self::PRODUCTION_CONFIRM_ACTION);
         $order = SalesOrder::findOrFail($id);
-        $order->assertCurrentBusiness();
-        abort_if($order->order_status !== 'confirmed', 422, '订单确认后才能做生产确认');
+        $this->canWriteProductionConfirmation($request, $order, $user, enforce: true);
         // State/version are checked only for a new command in the service. An exact
         // successful command replay must remain usable after its response was lost.
 
@@ -1129,9 +1196,10 @@ class SalesOrderController extends Controller
             $this->operatorName($request),
             $payload['adjustment_reason'] ?? null,
             false,
-            app(AuthContextService::class)->currentUser($request),
+            $user,
             $payload['client_command_id'],
             (int) $payload['expected_version'],
+            fn (SalesOrder $locked) => $this->canWriteProductionConfirmation($request, $locked, $user, enforce: true),
         );
         return response()->json([
             'message' => count((array) data_get($confirmed->confirmation_command_result, 'work_order_ids', [])) > 0
@@ -1147,21 +1215,26 @@ class SalesOrderController extends Controller
 
     public function operationNotes(Request $request, int $id, \App\Services\Erp\OperationNoteService $notes)
     {
-        $permissions = $this->abortUnlessAnyPermission($request, ['sales_order.view', 'sales_order.production_confirm', 'sales_order.edit']);
+        $permissions = $this->abortUnlessAnyPermission($request, ['sales_order.view', self::PRODUCTION_CONFIRM_ACTION, 'sales_order.edit']);
         $order = SalesOrder::findOrFail($id);
         if (!array_intersect(['sales_order.view', 'sales_order.edit'], $permissions)) {
             abort_unless($order->order_status === 'confirmed' && !$order->isLegacyHistory(), 403, '无权访问该销售订单');
         }
-        $this->abortUnlessOrderVisible($request, $order);
+        if (!$this->hasGlobalProductionScope($order, $permissions)) {
+            $this->abortUnlessOrderVisible($request, $order);
+            $this->assertProductionDraftVisible($order, $permissions, app(AuthContextService::class)->currentUser($request));
+        }
         return response()->json(['data' => $notes->orderOperationNotes($order)]);
     }
 
     public function updateLineOperationNotes(Request $request, int $id, int $lineId, \App\Services\Erp\OperationNoteService $notes)
     {
-        $permissions = $this->abortUnlessAnyPermission($request, ['sales_order.edit', 'sales_order.production_confirm']);
+        $permissions = $this->abortUnlessAnyPermission($request, ['sales_order.edit', self::PRODUCTION_CONFIRM_ACTION]);
         $order = SalesOrder::findOrFail($id);
         abort_unless($order->order_status === 'confirmed' || in_array('sales_order.edit', $permissions, true), 403, '未生效订单不能通过生产确认权限修改工序备注');
-        $this->abortUnlessOrderVisible($request, $order);
+        if (!$this->hasGlobalProductionScope($order, $permissions) || !in_array(self::PRODUCTION_CONFIRM_ACTION, $permissions, true)) {
+            $this->abortUnlessOrderVisible($request, $order);
+        }
         $data = $request->validate([
             'notes' => 'required|array|min:1|max:100',
             'notes.*' => 'required|array:operation_key,content',
@@ -1459,6 +1532,7 @@ class SalesOrderController extends Controller
             'lines.*.sort_order' => 'nullable|integer|min:0',
             'lines.*.customization_description' => 'nullable|string|max:2000',
             'lines.*.configuration_snapshot' => 'nullable|array',
+            'lines.*.use_current_bom_options' => 'sometimes|boolean:strict',
             'lines.*.configuration_snapshot.bom_options' => 'nullable|array',
             'lines.*.configuration_snapshot.need_pump' => 'nullable|boolean',
             'lines.*.configuration_snapshot.electric' => 'nullable|string|max:80',
@@ -1524,9 +1598,9 @@ class SalesOrderController extends Controller
     }
 
     /** 订单按钮由后端权限与状态共同裁定，前端不得自行猜测。 */
-    private function orderAllowedActions(Request $request, SalesOrder $order, ?array $changeEligibility = null): array
+    private function orderAllowedActions(Request $request, SalesOrder $order, ?array $changeEligibility = null, ?object $listUser = null, ?array $writableIds = null): array
     {
-        $user = app(AuthContextService::class)->currentUser($request);
+        $user = $listUser ?? app(AuthContextService::class)->currentUser($request);
         $codes = $user ? app(AuthContextService::class)->permissionCodes($user) : [];
         $draft = $order->order_status === 'draft';
         // 检查+正式确认合并为一个“确认订单”动作；任一旧权限均视为拥有该权限。
@@ -1538,7 +1612,9 @@ class SalesOrderController extends Controller
         $hasShipped = $order->lines->contains(fn ($line) => (float) $line->shipped_qty > 0);
         $hasPhysical = $order->order_status === 'confirmed'
             && $order->lines->contains(fn ($line) => SalesOrderFulfillmentPolicy::isPhysical((string) $line->line_type));
-        $canEditNotes = $hasPhysical && (bool) array_intersect(['sales_order.edit', 'sales_order.production_confirm'], $codes);
+        $canEditNotes = $hasPhysical && (bool) array_intersect(['sales_order.edit', self::PRODUCTION_CONFIRM_ACTION], $codes);
+        $paymentAllowed = (bool) array_intersect(self::PLATFORM_PAYMENT_PERMISSIONS, $codes)
+            || ($user && app(AuthContextService::class)->isSuperAdmin($user));
         $actions = [
             'edit_draft' => $draft && in_array('sales_order.edit_draft', $codes, true),
             'delete_draft' => $draft && in_array('sales_order.delete_draft', $codes, true),
@@ -1546,7 +1622,7 @@ class SalesOrderController extends Controller
             'formal_confirm' => false,
             'production_confirmation' => $order->order_status === 'confirmed'
                 && in_array($order->production_confirm_status, ['pending', 'blocked'], true)
-                && in_array('sales_order.production_confirm', $codes, true),
+                && in_array(self::PRODUCTION_CONFIRM_ACTION, $codes, true),
             'lock_inventory' => $order->order_status === 'confirmed'
                 && in_array($order->shipment_status, ['not_shipped', 'partially_shipped'], true)
                 && in_array('sales_order.inventory_lock', $codes, true),
@@ -1558,8 +1634,8 @@ class SalesOrderController extends Controller
                 || (($changeEligibility['allowed'] ?? ($order->order_status === 'confirmed' && $order->confirm_status === 'confirmed' && !$order->short_closed_at))
                     && ($released ? $canChange : ($canChange || in_array('sales_order.edit_draft', $codes, true)))),
             'production_released' => $released,
-            'platform_payment_recorder' => SalesOrderPlatformPaymentService::isRecorder($order, (int) ($user->legacy_id ?? 0)),
-            'platform_payment_confirm' => SalesOrderPlatformPaymentService::canConfirm($order, (int) ($user->legacy_id ?? 0)),
+            'platform_payment_recorder' => $paymentAllowed && SalesOrderPlatformPaymentService::isRecorder($order, (int) ($user->legacy_id ?? 0)),
+            'platform_payment_confirm' => $paymentAllowed && SalesOrderPlatformPaymentService::canConfirm($order, (int) ($user->legacy_id ?? 0)),
             // 生产确认前可独立维护定金；确认后统一在订单编辑页提交审核。
             'edit_agreed_deposit' => in_array($order->order_status, ['draft', 'confirmed'], true)
                 && !$released
@@ -1587,17 +1663,26 @@ class SalesOrderController extends Controller
             $order->lines->each(fn ($line) => $line->makeHidden(['commercial_snapshot', 'item_match_snapshot']));
             return array_map(fn () => false, $actions);
         }
-        $writable = SalesOrder::query()->whereKey($order->id);
-        $this->applySalesOrderVisibility($writable, $request);
+        if ($writableIds === null) {
+            $writable = SalesOrder::query()->whereKey($order->id);
+            $this->applySalesOrderVisibility($writable, $request);
+            $canWrite = $writable->exists();
+        } else {
+            $canWrite = isset($writableIds[$order->id]);
+        }
         $draftAccess = app(CrmOpportunityOrderService::class)->draftAccess($order, $user);
         $order->setAttribute('delegated_sales_user', $draftAccess['delegated_sales_user']);
-        $order->setAttribute('read_only', !$writable->exists() || !$draftAccess['writable']);
         if (!$draftAccess['writable']) $actions['platform_payment_confirm'] = false;
-        if ($order->read_only) {
+        if (!$canWrite || !$draftAccess['writable']) {
+            $visible = ['view_attachment', 'production_released', 'platform_payment_recorder', 'platform_payment_confirm'];
             foreach ($actions as $key => $value) {
-                if (!in_array($key, ['view_attachment', 'production_released', 'platform_payment_recorder', 'platform_payment_confirm'], true)) $actions[$key] = false;
+                if (!in_array($key, $visible, true)) $actions[$key] = false;
             }
         }
+        // 只读标记与实际可办动作一致，查看附件、备注及录单身份本身均不授予写权。
+        $order->setAttribute('read_only', !$canWrite || !$draftAccess['writable'] || !array_filter(array_diff_key($actions, array_flip([
+            'view_attachment', 'production_released', 'can_view_operation_notes', 'platform_payment_recorder',
+        ]))));
         return $actions;
     }
 
@@ -1650,9 +1735,7 @@ class SalesOrderController extends Controller
 
     private function attachmentPreviewable(SalesOrderAttachment $attachment): bool
     {
-        return in_array(strtolower((string) $attachment->mime_type), [
-            'application/pdf', 'image/jpeg', 'image/png', 'image/webp',
-        ], true);
+        return SalesOrderAttachmentService::canPreview($attachment);
     }
 
     /** 订单详情只读展示下单时的 Item 快照，不允许借详情页改写历史关联。 */
@@ -1694,59 +1777,40 @@ class SalesOrderController extends Controller
     /** 按业务附件类型、扩展名和服务端识别 MIME 三重校验，禁止仅相信前端类型。 */
     private function assertAttachmentFileAllowed(string $path, string $originalName, string $attachmentType): string
     {
+        abort_if(mb_strlen($originalName) > 255 || preg_match('/[\p{Cc}\p{Cf}\/\\\\]/u', $originalName) !== 0, 422, '附件名称过长或包含非法字符。');
         $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
         $allowed = SalesOrderAttachmentService::allowedExtensions($attachmentType);
+        abort_if(!$allowed, 422, self::ATTACHMENT_LABELS[$attachmentType].'当前未开放上传格式。');
         $formats = self::ATTACHMENT_LABELS[$attachmentType].'仅支持 '.strtoupper(implode('、', $allowed)).' 格式';
         abort_unless(in_array($extension, $allowed, true), 422, $formats);
 
-        $mime = strtolower((string) (new \Illuminate\Http\File($path))->getMimeType());
         $mimeRules = [
-            'pdf' => ['application/pdf'],
             'jpg' => ['image/jpeg'],
             'jpeg' => ['image/jpeg'],
             'png' => ['image/png'],
             'webp' => ['image/webp'],
-            'doc' => ['application/msword'],
-            'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-            'xls' => ['application/vnd.ms-excel'],
-            'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-            'ppt' => ['application/vnd.ms-powerpoint'],
-            'pptx' => ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
-            'txt' => ['text/plain'],
             'zip' => ['application/zip', 'application/x-zip-compressed'],
             'rar' => ['application/vnd.rar', 'application/x-rar', 'application/x-rar-compressed'],
             'dwg' => ['application/acad', 'application/x-acad', 'image/vnd.dwg', 'application/dwg'],
             'dxf' => ['application/dxf', 'image/vnd.dxf', 'application/x-autocad'],
         ];
-        abort_unless(
-            in_array($mime, $mimeRules[$extension], true)
-                || $this->matchesGenericAttachmentMime($path, $extension, $mime),
-            422,
-            '文件内容与扩展名不匹配，'.$formats
-        );
+        try {
+            $mime = strtolower((string) (new \finfo(FILEINFO_MIME_TYPE))->file($path));
+            $valid = match ($extension) {
+                'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'pdf', 'txt' => SalesOrderAttachmentService::matchesDocument($path, $extension, $mime),
+                'step', 'stp', 'igs', 'iges' => SalesOrderAttachmentService::matchesCadText($path, $extension, $mime),
+                default => in_array($mime, $mimeRules[$extension] ?? [], true)
+                    || $this->matchesGenericAttachmentMime($path, $extension, $mime),
+            };
+        } catch (\Throwable) {
+            $valid = false;
+        }
+        abort_unless($valid, 422, '文件内容与扩展名不匹配，'.$formats);
         return $mime;
     }
 
-    /** Windows finfo 对部分 Office 文件只识别到容器，不能把通用 MIME 直接加入白名单。 */
     private function matchesGenericAttachmentMime(string $path, string $extension, string $mime): bool
     {
-        $parts = ['docx' => 'word/document.xml', 'xlsx' => 'xl/workbook.xml', 'pptx' => 'ppt/presentation.xml'];
-        if (isset($parts[$extension]) && in_array($mime, ['application/zip', 'application/x-zip-compressed', 'application/octet-stream', 'application/vnd.ms-office'], true)) {
-            // 只读取目录，按扩展名核对主文档，不解压上传内容。
-            $zip = new \ZipArchive();
-            if ($zip->open($path, \ZipArchive::RDONLY) !== true) {
-                return false;
-            }
-            try {
-                return $zip->locateName('[Content_Types].xml') !== false && $zip->locateName($parts[$extension]) !== false;
-            } finally {
-                $zip->close();
-            }
-        }
-        if (in_array($extension, ['doc', 'xls', 'ppt'], true)
-            && in_array($mime, ['application/vnd.ms-office', 'application/x-ole-storage', 'application/cdfv2', 'application/octet-stream'], true)) {
-            return file_get_contents($path, false, null, 0, 8) === "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
-        }
         // 文本 DXF 常被识别成普通文本，需要有 DXF 的段标记；二进制版本有固定文件头。
         if ($extension === 'dxf' && in_array($mime, ['text/plain', 'application/octet-stream'], true)) {
             $header = file_get_contents($path, false, null, 0, 4096);
@@ -1756,7 +1820,7 @@ class SalesOrderController extends Controller
         return false;
     }
 
-    private function abortUnlessPermission(Request $request, string $permissionCode): void
+    private function abortUnlessPermission(Request $request, string $permissionCode): object
     {
         $auth = app(AuthContextService::class);
         $user = $auth->currentUser($request);
@@ -1765,6 +1829,7 @@ class SalesOrderController extends Controller
         }
 
         abort_unless(in_array($permissionCode, $auth->permissionCodes($user), true), 403, '无按钮权限：'.$permissionCode);
+        return $user;
     }
 
     private function abortUnlessAnyPermission(Request $request, array $permissionCodes): array

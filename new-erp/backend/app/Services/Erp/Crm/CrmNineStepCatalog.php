@@ -2,10 +2,12 @@
 
 namespace App\Services\Erp\Crm;
 
-use Illuminate\Support\Facades\DB;
+use App\Services\Erp\SystemSettingService;
 
 final class CrmNineStepCatalog
 {
+    public const TRADE_TYPES = ['内贸销售', '内贸业务', '外贸'];
+
     public const LEAD = ['第1步｜营销自己', '第2步｜发现需求', '第3步｜确认需求'];
 
     public const OPPORTUNITY = ['step_4_solution' => '第4步｜产品方案', 'step_5_value' => '第5步｜营销产品', 'step_6_consensus' => '第6步｜达成共识', 'step_7_commitment' => '第7步｜要求承诺', 'step_8_closing' => '第8步｜确认成交'];
@@ -64,25 +66,25 @@ final class CrmNineStepCatalog
 
     public static function stages(string $type): array
     {
-        $map = match ($type) {
-            'lead' => array_combine(self::LEAD, self::LEAD), 'opportunity' => self::OPPORTUNITY, 'customer' => [self::CUSTOMER => self::CUSTOMER], default => []
-        };
-        $rows = [];
-        foreach ($map as $value => $label) {
-            $value = self::normalizeStage($type, $value);
-            $rows[$value] = compact('value', 'label') + ['probability' => self::probability($value)];
-        }
-        foreach (app(CrmStageTemplateService::class)->stages($type) as $stage) {
-            $rows[$stage['key']] = ['value' => $stage['key']] + $stage;
-        }
+        return array_map(fn ($stage) => ['value' => $stage['key']] + $stage, app(CrmStageTemplateService::class)->stages($type));
+    }
 
-        return array_values($rows);
+    /** 历史标签仅供筛选、展示和引用检查，不拼入新增/推进菜单。 */
+    private static function legacyLabels(string $type): array
+    {
+        return match ($type) {
+            'lead' => array_combine(['step_1_self', 'step_2_discover', 'step_3_confirm'], self::LEAD),
+            'opportunity' => self::OPPORTUNITY,
+            'customer' => ['step_9_advocacy' => self::CUSTOMER],
+            default => [],
+        };
     }
 
     public static function stageValues(string $type): array
     {
-        $rows = self::stages($type);
-        $values = array_merge(array_column($rows, 'value'), array_column($rows, 'label'));
+        $rows = app(CrmStageTemplateService::class)->stages($type, includeDisabled: true);
+        $legacy = self::legacyLabels($type);
+        $values = array_merge(array_column($rows, 'key'), array_column($rows, 'label'), array_keys($legacy), array_values($legacy));
         return array_values(array_unique(array_merge($values, $type === 'opportunity' ? array_merge(array_keys(self::LEGACY), ['2', '3', '4', '5', '6']) : ($type === 'lead' ? ['step_1', 'step_2', 'step_3', '0', '1'] : []))));
     }
 
@@ -93,7 +95,8 @@ final class CrmNineStepCatalog
         if ($current !== null && $value === self::normalizeStage($type, $current, $departmentLegacyId)) {
             return $current;
         }
-        abort_unless(in_array($value, array_column(self::stages($type), 'value'), true), 422, '销售推进阶段不适用于当前对象。');
+        $stages = app(CrmStageTemplateService::class)->stages($type, $departmentLegacyId);
+        abort_unless(in_array($value, array_column($stages, 'key'), true), 422, '销售推进阶段不适用于当前对象。');
 
         return $value;
     }
@@ -101,8 +104,7 @@ final class CrmNineStepCatalog
     public static function queryValues(string $type, string $stage, ?int $departmentLegacyId = null): array
     {
         $value = self::normalizeStage($type, $stage, $departmentLegacyId);
-        $rows = app(CrmStageTemplateService::class)->stages($type, includeDisabled: true);
-        $aliases = array_merge([$stage, $value], self::stageValues($type), array_column($rows, 'key'), array_column($rows, 'label'));
+        $aliases = array_merge([$stage, $value], self::stageValues($type));
 
         return array_values(array_unique(array_filter($aliases, fn ($alias) => self::normalizeStage($type, $alias, $departmentLegacyId) === $value)));
     }
@@ -115,31 +117,42 @@ final class CrmNineStepCatalog
                 return $row['label'];
             }
         }
-        foreach (self::stages($type) as $row) {
-            if ($row['value'] === $value) {
-                return $row['label'];
-            }
-        }
 
-        return (string) $stage;
+        return self::legacyLabels($type)[$value] ?? (string) $stage;
     }
 
     public static function actions(): array
     {
-        return ['微信', '电话', '视频沟通', '上门/到店', '报价', '出方案', '发案例/证明', '样品/试用', '邀约参观', '售后回访', '内部协同', '其他'];
+        return app(SystemSettingService::class)->crmFollowupActions();
     }
 
     public static function blockers(): array
     {
-        return ['无明显卡点', '客户未回复', '需求不清', '关键人未接触', '预算/价格', '产品/方案匹配', '安装/技术条件', '交期/库存', '竞品对比', '不愿交定金', '其他'];
+        return app(SystemSettingService::class)->crmFollowupBlockers();
     }
 
     public static function metadata(string $scope): array
     {
-        $allPools = app(CrmCustomerPoolService::class)->options();
-        $poolCatalog = [];
+        $actor = request()->attributes->get('erp_user');
+        $department = isset($actor->legacy_id) ? app(CrmSalesStaffService::class)->departmentOf((int) $actor->legacy_id) : null;
+
+        return self::metadataForDepartment($scope, $department);
+    }
+
+    public static function metadataForDepartment(string $scope, ?int $departmentLegacyId): array
+    {
+        $poolService = app(CrmCustomerPoolService::class);
+        $allPools = $poolService->options();
+        $poolCatalog = $stageCatalog = [];
         foreach (['lead', 'opportunity', 'customer'] as $type) {
             $poolCatalog[$type] = array_values(array_filter($allPools, fn ($pool) => in_array($type, $pool['applicable_scopes'], true)));
+            $stageCatalog[$type] = self::stages($type);
+        }
+        $templates = app(CrmStageTemplateService::class)->stageCatalogPayload();
+        $defaults = [];
+        foreach ($templates['stage_template_departments'] as $department) {
+            $id = $department['legacy_id'];
+            $defaults[$id] = $poolService->defaultsForDepartment($allPools, $id);
         }
         $pools = $poolCatalog[$scope] ?? $allPools;
         $registered = app(CrmSourceChannelService::class)->options(includeDisabled: true);
@@ -147,37 +160,35 @@ final class CrmNineStepCatalog
         $lines = CrmBusinessLineOptions::catalog();
 
         // 线索录入与 AI 预填共用原表单画像选项。客户等级、行业仍允许自定义。
-        $profile = $scope === 'lead' ? ['customer_profile_options' => [
-            'customer_grade' => ['A级', 'B级', 'C级', 'D级'],
-            'industry' => ['水质处理', '连锁洗衣', '外贸出口', '企业自用', '政府单位', '农牧养殖', '商贸公司', '建筑施工', '加工配套', '未知'],
-            'purchasing_power' => ['P0 未知', 'P1 0-5万', 'P2 5-20万', 'P3 20-50万', 'P4 50万以上'],
-        ]] : [];
+        $profile = $scope === 'lead' ? ['customer_profile_options' => app(SystemSettingService::class)->crmCustomerProfileOptions()] : [];
 
-        return $profile + ['pools' => array_column($pools, 'pool_name'), 'customer_pools' => $pools, 'nine_step_stages' => self::stages($scope),
-            'stage_catalog' => ['lead' => self::stages('lead'), 'opportunity' => self::stages('opportunity'), 'customer' => self::stages('customer')],
+        return $profile + CrmCurrencyService::options() + [
+            'trade_types' => self::TRADE_TYPES,
+            'pools' => array_column($pools, 'pool_name'), 'customer_pools' => $pools, 'nine_step_stages' => $stageCatalog[$scope] ?? [],
+            'stage_catalog' => $stageCatalog,
             'all_customer_pools' => $allPools, 'pool_catalog' => $poolCatalog,
+            'default_customer_pools' => $defaults[$departmentLegacyId] ?? $poolService->defaultsForDepartment($allPools, $departmentLegacyId),
+            'default_customer_pools_by_department' => $defaults,
             'source_channel_catalog' => $channels, 'source_channels' => array_column($channels, 'name'),
             // 历史草稿仍按原渠道判定是否需要线上身份，停用项不回到新增选项中。
             'registered_source_channels' => array_column($registered, 'name'),
             'platform_identity_channels' => array_column(array_filter($registered, fn ($channel) => $channel['requires_platform_identity']), 'name'),
             'business_line_catalog' => $lines, 'dictionaries' => ['business_lines' => array_column($lines, 'name')],
-            'followup_actions' => self::actions(), 'blockers' => self::blockers(), 'probabilities' => array_values(array_unique(array_merge(self::PROBABILITIES, array_filter(array_column(array_merge(self::stages('lead'), self::stages('opportunity'), self::stages('customer')), 'probability')))))]
-            + app(CrmStageTemplateService::class)->stageCatalogPayload();
+            'followup_actions' => self::actions(), 'blockers' => self::blockers(),
+            'probabilities' => array_values(array_unique(array_merge(self::PROBABILITIES, array_filter(array_column(array_merge(...array_values($stageCatalog)), 'probability'))))),
+        ] + $templates;
     }
 
     public static function tradeType(?int $department): string
     {
-        $names = $visited = [];
-        // 班组通常不重复写贸易部门名，沿真实父级识别；组织数据意外成环时仍须终止查询。
-        while ($department && !isset($visited[$department])) {
-            $visited[$department] = true;
-            $row = DB::table('erp_departments')->where('legacy_id', $department)->first(['name', 'parent_legacy_id']);
-            if (!$row) break;
-            $names[] = $row->name;
-            $department = (int) $row->parent_legacy_id;
+        if (!$department) return '内贸销售';
+        // 与推进阶段共用防环父链，最近的显式归属覆盖上级，部门更名不影响业务。
+        $templates = app(CrmStageTemplateService::class);
+        $byId = array_column($templates->departments(), 'trade_type', 'legacy_id');
+        foreach ($templates->departmentPath($department) as $id) {
+            if (filled($byId[$id] ?? null)) return $byId[$id];
         }
-        $path = str_replace('Ｂ', 'B', implode('/', $names));
 
-        return str_contains($path, '外贸') ? '外贸' : (preg_match('/B\s*端|内贸业务/u', $path) ? '内贸业务' : '内贸销售');
+        return '内贸销售';
     }
 }

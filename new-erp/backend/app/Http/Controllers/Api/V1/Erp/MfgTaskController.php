@@ -175,10 +175,10 @@ class MfgTaskController extends Controller
 
     public function board(Request $request, TaskQueryService $query)
     {
-        [, $codes] = $this->user($request, ['production.board', 'production.task.view']);
+        [$user, $codes] = $this->user($request, ['production.board', 'production.task.view']);
         $filters = $request->validate(['keyword' => 'nullable|string|max:120', 'owner_legacy_id' => 'nullable|integer|min:1',
             'urgent_only' => 'nullable|boolean', 'custom_only' => 'nullable|boolean']);
-        $data = $query->board($filters);
+        $data = $query->refreshBoard($filters, app(WorkOrderReadAccessService::class)->canView($user));
         $data['permissions'] = ['assign' => in_array('production.task.assign', $codes, true), 'scrap' => in_array('production.scrap.approve', $codes, true),
             'receipt' => in_array('production.receipt.execute', $codes, true)];
         return response()->json(['data' => $data]);

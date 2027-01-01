@@ -1,6 +1,11 @@
 <template>
   <section class="master-page import-page">
-    <div v-if="canUpload" class="import-steps"><div v-for="(step,i) in steps" :key="step" :class="{active:stage===i,done:stage>i}"><b>{{stage>i?'✓':i+1}}</b><span>{{step}}<small>{{stage===i?'当前步骤':stage>i?'已完成':'待处理'}}</small></span></div></div>
+    <ol v-if="canUpload" class="import-steps" aria-label="导入进度">
+      <li v-for="(step, i) in steps" :key="step" :class="{ active: stage === i, done: stage > i }" :aria-current="stage === i ? 'step' : null">
+        <b>{{ stage > i ? '✓' : i + 1 }}</b>
+        <span>{{ step }}<small>{{ stage === i ? '当前步骤' : stage > i ? '已完成' : '待处理' }}</small></span>
+      </li>
+    </ol>
     <div v-if="!batch" class="upload-surface">
       <h1>{{ importType === 'Item' && importManagementScope ? `导入${scopeLabel(importManagementScope)}` : '导入工作台' }}</h1>
       <p v-if="!canUpload && canExecute">当前账号有执行权限。工作台只能确认本次上传并预检的批次，还需要上传预检权限才能完成导入。</p>
@@ -57,13 +62,13 @@ import cachedPageRoute from '../../../utils/cachedPageRoute'
 
 const importTypes = ['Product', 'SKU', 'Item', 'Supplier', 'Warehouse', 'Location', 'SKU-Item Relation']
 const typeNames = {
-  Product: 'Product（商品档案）',
-  SKU: 'SKU（销售规格）',
-  Item: 'Item（物料与办公用品）',
-  Supplier: 'Supplier（供应商档案）',
-  Warehouse: 'Warehouse（实体仓库）',
-  Location: 'Location（仓库库位）',
-  'SKU-Item Relation': 'SKU-Item Relation（SKU默认物料映射）'
+  Product: '商品档案',
+  SKU: 'SKU 规格',
+  Item: '物料档案',
+  Supplier: '供应商',
+  Warehouse: '仓库',
+  Location: '库位',
+  'SKU-Item Relation': 'SKU 与默认物料映射'
 }
 export default {
   mixins: [cachedPageRoute],
@@ -149,6 +154,7 @@ export default {
         this.rowPage = { ...createPageState(Number(page.per_page || 10)), rows: page.data || [],
           page: Number(page.current_page || 1), total: Number(page.total || 0), lastPage: Number(page.last_page || 1), params: { status: '' } }
         this.rows = this.rowPage.rows
+        if (this.canExecute && this.batch.status === 'previewed' && (this.batch.valid_rows > 0 || this.batch.warning_rows > 0)) this.stage = 2
         this.$message.success('预检完成')
       } catch (e) {
         if (sequence === this.uploadSequence) this.$message.error(e.userMessage || '预检失败')
@@ -217,6 +223,71 @@ export default {
 </script>
 
 <style scoped>
+.import-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 16px 20px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.import-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 120px;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.import-steps li:not(:last-child)::after {
+  content: '';
+  flex: 1;
+  height: 2px;
+  background: #e2e8f0;
+}
+
+.import-steps b {
+  flex: 0 0 30px;
+  line-height: 30px;
+  text-align: center;
+  border-radius: 50%;
+  background: #f1f5f9;
+}
+
+.import-steps small {
+  display: block;
+  font-size: 12px;
+}
+
+.import-steps .active,
+.import-steps .done {
+  color: #00763f;
+}
+
+.import-steps .active b,
+.import-steps .done b,
+.import-steps .done:not(:last-child)::after {
+  color: #fff;
+  background: #008b4b;
+}
+
+@media (max-width: 780px) {
+  .import-steps li {
+    flex-basis: calc(50% - 6px);
+  }
+
+  .import-steps li:nth-child(even)::after {
+    display: none;
+  }
+}
+
 .import-page,
 .import-table,
 .batch-strip > div,

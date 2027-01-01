@@ -3,25 +3,30 @@
     <header>
       <h3>{{ title }}</h3>
       <strong v-if="viewOnly" class="actual-status">
-        {{ !value.enabled ? '未开启' : value.required_before_complete ? '完工前须登记至少 1 项' : '允许登记，完工前选填' }}
+        {{ statusText }}
       </strong>
       <label v-else class="actual-toggle">
         <el-switch :value="value.enabled" active-color="#008b4b" aria-label="允许本工序现场按实登记用料" @input="change('enabled', $event)" />
         允许本工序现场按实登记用料
       </label>
-      <small v-if="!viewOnly && !value.enabled">如管材、板材、木板、辅材</small>
+      <span v-if="!viewOnly && followsDefault" class="actual-default">{{ defaultText }}</span>
+      <small v-if="!viewOnly && !value.enabled">可按实际用量登记管材、板材、辅材等</small>
     </header>
+    <small v-if="missingDefault" class="actual-hint">未指定默认包装材料分类，请到物料分类配置或手动选择</small>
+    <small v-else-if="!viewOnly && followsDefault && !loadError && !loading" class="actual-hint">可改选分类、设置完工前必录或手动关闭。未修改时跟随默认分类。</small>
     <div v-if="value.enabled" class="actual-options">
       <div class="actual-categories">
         <strong>允许申报的物料分类</strong>
-        <div v-if="loadError">
+        <div v-if="loading">正在加载物料分类…</div>
+        <div v-else-if="loadError">
           物料分类加载失败
           <el-button type="text" size="mini" @click="$emit('retry')">重新加载</el-button>
         </div>
         <div v-else-if="viewOnly" class="actual-selected">
-          <span v-for="id in value.category_ids" :key="id">{{ labels[id] || ('分类 #' + id) }}</span>
+          <span v-for="id in effectiveIds" :key="id">{{ labels[id] || ('分类 #' + id) }}</span>
+          <small v-if="!effectiveIds.length">未指定分类</small>
         </div>
-        <el-select v-else :value="value.category_ids" multiple filterable clearable
+        <el-select v-else :value="effectiveIds" multiple filterable clearable
           size="small" placeholder="选择一个或多个物料分类" aria-label="允许申报的物料分类"
           popper-class="routing-actual-options" @input="change('category_ids', $event)">
           <el-option-group v-for="group in groups" :key="group.id" :label="group.category_name">
@@ -29,7 +34,7 @@
               :label="labels[node.id]" :disabled="node.status !== 'enabled' && !value.category_ids.includes(Number(node.id))" />
           </el-option-group>
         </el-select>
-        <small>选父分类自动含子分类，计量单位按物料主档自动带出</small>
+        <small v-if="!loadError && !loading">选父分类自动含子分类，计量单位按物料主档自动带出</small>
       </div>
       <label v-if="!viewOnly" class="actual-toggle">
         <el-switch :value="value.required_before_complete" active-color="#008b4b"
@@ -47,19 +52,58 @@ export default {
     title: { type: String, default: '现场按实申报材料' },
     value: { type: Object, required: true },
     viewOnly: Boolean,
+    packingDefault: Boolean,
+    defaultCategories: { type: Array, default: () => [] },
     groups: { type: Array, required: true },
     labels: { type: Object, required: true },
-    loadError: Boolean
+    loadError: Boolean,
+    loading: Boolean
+  },
+  computed: {
+    followsDefault() {
+      return this.packingDefault && !this.value.explicit
+    },
+    defaultIds() {
+      return this.packingDefault ? this.defaultCategories.map(node => Number(node.id)) : []
+    },
+    missingDefault() {
+      return this.packingDefault && this.value.enabled && !this.loadError && !this.loading &&
+        !this.defaultIds.length && !this.effectiveIds.length
+    },
+    defaultText() {
+      if (this.loading || this.loadError || !this.defaultIds.length) return '跟随默认设置'
+      return '默认开启（' + this.defaultCategories.map(node => node.category_name).join('、') + '）'
+    },
+    effectiveIds() {
+      return this.followsDefault ? this.defaultIds : this.value.category_ids
+    },
+    statusText() {
+      if (this.followsDefault) return this.defaultText + ' · 完工前选填'
+      if (!this.value.enabled) return '未开启'
+      return this.value.required_before_complete ? '完工前须登记至少 1 项' : '允许登记，完工前选填'
+    }
   },
   methods: {
     change(key, value) {
-      if (!this.viewOnly) this.$emit('input', { ...this.value, [key]: value })
+      if (this.viewOnly) return
+      if (key === 'enabled') {
+        const ids = this.value.category_ids.length ? this.value.category_ids : this.defaultIds
+        this.$emit('input', { explicit: true, enabled: value, category_ids: value ? ids : [], required_before_complete: false })
+        return
+      }
+      // 仅在主动修改时带入预显分类。清空后保留空选项，让提交校验提示用户重新选择。
+      this.$emit('input', { ...this.value, explicit: true, enabled: true, category_ids: this.effectiveIds, [key]: value })
     }
   }
 }
 </script>
 
 <style scoped>
+.actual-material,
+.actual-material * {
+  box-sizing: border-box;
+  min-width: 0;
+}
 .actual-material {
   grid-column: 1 / -1;
   min-width: 0;
@@ -88,6 +132,10 @@ export default {
 }
 .actual-options {
   margin-top: 10px;
+}
+.actual-hint {
+  display: block;
+  margin-top: 6px;
 }
 .actual-toggle {
   flex-wrap: nowrap;
@@ -119,7 +167,8 @@ export default {
 .actual-selected {
   gap: 6px;
 }
-.actual-selected span {
+.actual-selected span,
+.actual-default {
   background: #f0fdf4;
   padding: 2px 8px;
   color: #00763f;
@@ -137,6 +186,13 @@ export default {
   flex-shrink: 0;
 }
 @media (max-width: 780px) {
+  .actual-material {
+    padding: 12px;
+  }
+  .actual-options {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
   .actual-categories {
     grid-template-columns: minmax(0, 1fr);
   }

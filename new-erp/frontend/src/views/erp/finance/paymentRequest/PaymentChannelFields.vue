@@ -9,7 +9,7 @@
           <el-input v-model.trim="draft.platform_name" maxlength="60" placeholder="自动识别或手填" />
         </div>
         <div class="pr-field">
-          <label>付款金额 (CNY) <b>*</b></label>
+          <label>付款金额 ({{ currency }}) <b>*</b></label>
           <el-input v-model.trim="draft.amount" inputmode="decimal" maxlength="19" placeholder="自动识别或手填" />
         </div>
       </payment-share>
@@ -24,7 +24,7 @@
         </div>
         <div class="field-stack">
           <div class="pr-field">
-            <label>付款金额 (CNY) <b>*</b></label>
+            <label>付款金额 ({{ currency }}) <b>*</b></label>
             <el-input v-model.trim="draft.amount" inputmode="decimal" maxlength="19" placeholder="请输入准确金额" />
           </div>
           <div class="pr-field">
@@ -35,14 +35,14 @@
       </div>
     </template>
 
-    <payment-reimburse-fields v-else-if="draft.channel === 'reimburse'" :meta="meta" :items="payload.items" @refresh="$emit('refresh')" />
+    <payment-reimburse-fields v-else-if="draft.channel === 'reimburse'" :currency="currency" :meta="meta" :items="payload.items" @refresh="$emit('refresh')" />
 
     <template v-else-if="draft.channel === 'phone'">
       <div class="channel-head">
         <div class="pr-section">2. 勾选需要充值的工作手机号 / 宽带</div>
         <el-button v-if="meta.permissions.phone_book" size="mini" @click="manage = true">维护号码簿</el-button>
       </div>
-      <payment-create-picker ref="phones" v-model="payload.phones" />
+      <payment-create-picker ref="phones" v-model="payload.phones" :currency="currency" :base-currency="meta.base_currency" />
       <payment-request-phone-book-dialog v-if="manage" :meta="meta" @close="manage = false" @refresh="reloadPhones" />
     </template>
 
@@ -60,7 +60,7 @@
           <el-input v-model.trim="payload.account_name" maxlength="160" />
         </div>
         <div class="pr-field">
-          <label>充值金额 (CNY) <b>*</b></label>
+          <label>充值金额 ({{ currency }}) <b>*</b></label>
           <el-input v-model.trim="draft.amount" inputmode="decimal" maxlength="19" />
         </div>
       </div>
@@ -101,7 +101,7 @@
           <el-input v-model.trim="payload.cnaps" maxlength="60" placeholder="12位联行号" />
         </div>
         <div class="pr-field">
-          <label>打款金额 (CNY) <b>*</b></label>
+          <label>打款金额 ({{ currency }}) <b>*</b></label>
           <el-input v-model.trim="draft.amount" inputmode="decimal" maxlength="19" placeholder="请输入打款金额" />
         </div>
       </div>
@@ -120,7 +120,7 @@
           <el-input v-model.trim="payload.payee_name" maxlength="160" />
         </div>
         <div class="pr-field">
-          <label>预支金额 (CNY) <b>*</b></label>
+          <label>预支金额 ({{ currency }}) <b>*</b></label>
           <el-input v-model.trim="draft.amount" inputmode="decimal" maxlength="19" />
         </div>
       </div>
@@ -139,6 +139,7 @@ export default {
   name: 'PaymentChannelFields',
   components: { PaymentShare, PaymentAttachments, PaymentRequestPhoneBookDialog, PaymentReimburseFields, PaymentCreatePicker },
   props: {
+    currency: { type: String, required: true },
     disabled: Boolean,
     draft: { type: Object, required: true },
     meta: { type: Object, required: true }

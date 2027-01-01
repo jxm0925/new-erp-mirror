@@ -45,7 +45,7 @@ class SalesFinanceSettlementService
 
     public function assertCanShip(int|SalesOrder $order): void
     {
-        if (!$this->status($order)['shipment_funds_satisfied']) throw new \DomainException('销售订单净收款未达到应收金额，不能发货。');
+        app(SalesOrderFundingGateService::class)->assertCanShip($order);
     }
 
     public function receivableAmount(SalesOrder $order): string

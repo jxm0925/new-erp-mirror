@@ -49,13 +49,13 @@ final class SalesOrderVisibilityService
         if ($this->auth->isSuperAdmin($user) || $this->auth->dataScope($user) === 'all') return;
         $actor = (int) ($user->legacy_id ?? $user->id ?? 0);
         $departmentIds = $this->auth->dataScope($user) === 'department' ? $this->auth->departmentUserIds($user) : null;
-        $delegatedOwners = app(CrmSalesDelegationService::class)->activeOwners($user);
+        $delegatedOwners = app(CrmSalesDelegationService::class)->activeOwnerIds($user);
         $orders->where(function (Builder $visible) use ($actor, $departmentIds, $includeShared, $delegatedOwners): void {
             $visible->where(function (Builder $owned) use ($actor, $departmentIds): void {
                 if ($departmentIds !== null) $owned->whereIn('sales_user_legacy_id', $departmentIds);
                 else $owned->where('sales_user_legacy_id', $actor);
             });
-            $visible->orWhereIn('sales_user_legacy_id', $delegatedOwners);
+            if ($delegatedOwners) $visible->orWhereIn('sales_user_legacy_id', $delegatedOwners);
             if ($actor > 0) {
                 $visible->orWhere(fn (Builder $created) => $created->where('created_by_legacy_id', $actor)
                     ->whereNotExists(fn ($fact) => $fact->selectRaw('1')->from('erp_sales_order_logs as delegation_fact')

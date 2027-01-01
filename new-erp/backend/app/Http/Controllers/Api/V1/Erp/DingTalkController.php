@@ -22,9 +22,17 @@ final class DingTalkController extends Controller
 
     public function show(Request $request): array
     {
-        $this->authorizeActor($request);
+        $actor = $this->authorizeActor($request);
 
-        return ['data' => $this->config->getConfig()];
+        return ['data' => $this->config->getConfig($actor)];
+    }
+
+    public function holidays(Request $request): array
+    {
+        $this->authorizeActor($request);
+        $data = $request->validate(['year' => 'sometimes|integer|between:1901,2099']);
+
+        return ['data' => $this->config->holidays((int) ($data['year'] ?? now('Asia/Shanghai')->year))];
     }
 
     public function save(Request $request): array
@@ -39,7 +47,8 @@ final class DingTalkController extends Controller
         $actor = $this->authorizeActor($request);
         $result = $this->config->rotateSecret($request->all(), $actor);
 
-        return ['message' => '钉钉密钥已加密更新。', 'data' => $result['service'], 'check' => $result['check']];
+        return ['message' => '钉钉密钥已加密更新。', 'data' => $result['service'], 'check' => $result['check'],
+            'application_changed' => $result['application_changed']];
     }
 
     public function checkConnection(Request $request): array

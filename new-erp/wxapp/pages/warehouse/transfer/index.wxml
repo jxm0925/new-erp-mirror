@@ -33,7 +33,7 @@
       <view class="{{status === 'in_transit' ? 'active' : ''}}" data-status="in_transit" bindtap="switchStatus">在途待接收</view>
       <view class="{{status === 'posted' ? 'active' : ''}}" data-status="posted" bindtap="switchStatus">已完成</view>
     </view>
-    <button wx:if="{{physicalMode ? canPhysical : canCreate}}" class="warehouse-primary" bindtap="newTransfer">
+    <button wx:if="{{physicalMode ? canPhysical : canCreate}}" class="warehouse-primary" bindtap="newTransfer" loading="{{opening}}" disabled="{{opening || saving}}">
       ＋ 新建{{physicalMode ? '实物调拨' : '调拨单'}}
     </button>
   </view>
@@ -196,7 +196,7 @@
   open="{{locatorOpen}}"
   value="{{locatorValue}}"
   kind="{{locatorSide === 'source' ? (physicalMode ? 'material_physical_transfer' : 'inventory_transfer') : ''}}"
-  location-purposes="{{physicalMode ? [] : ['general', 'finished']}}"
+  location-purposes="{{locatorSide === 'source' ? sourcePurposes : targetPurposes}}"
   bind:confirm="chooseLocator"
   bind:cancel="closeLocator"
 />

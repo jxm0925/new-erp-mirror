@@ -26,44 +26,55 @@ class ApprovalBusinessObjectAccessService
     {
         if (!$this->hasViewPermission($object, $permissionCodes, $isSuperAdmin)) return false;
         if ($this->isCustomForm($object)) return true;
-        if ($isSuperAdmin || $this->auth->dataScope($user) === 'all') return true;
-        return $this->scopeResolver($object) !== null;
+        $scope = $isSuperAdmin ? 'all' : $this->auth->dataScope($user);
+        return $scope === 'all' || $this->scopeResolver($object, $scope) !== null;
     }
 
     public function assertCanBrowse(ApprovalBusinessObject $object, object $user, array $permissionCodes, bool $isSuperAdmin): void
     {
+        $this->authorizedScope($object, $user, $permissionCodes, $isSuperAdmin);
+    }
+
+    /** 查看权限与实际查询使用同一次列检查，避免同一请求两次解析出不同范围。 */
+    private function authorizedScope(ApprovalBusinessObject $object, object $user, array $permissionCodes, bool $isSuperAdmin): array
+    {
         if (!$this->hasViewPermission($object, $permissionCodes, $isSuperAdmin)) {
             throw ValidationException::withMessages(['business_object' => '无权查看该审核来源业务对象。']);
         }
-        if ($this->isCustomForm($object)) return;
-        if (!$isSuperAdmin && $this->auth->dataScope($user) !== 'all' && $this->scopeResolver($object) === null) {
+        if ($isSuperAdmin) return ['all', null];
+        if ($this->isCustomForm($object)) return ['form', null];
+        $scope = $this->auth->dataScope($user);
+        if ($scope === 'all') return ['all', null];
+        $resolver = $this->scopeResolver($object, $scope);
+        if ($resolver === null) {
             throw ValidationException::withMessages(['business_object' => '该通用业务对象没有可靠的数据范围解析器，普通用户默认禁止访问。']);
         }
+        return [$scope, $resolver];
     }
 
     public function applyVisibleScope(Builder $query, ApprovalBusinessObject $object, object $user, array $permissionCodes, bool $isSuperAdmin): Builder
     {
-        $this->assertCanBrowse($object, $user, $permissionCodes, $isSuperAdmin);
-        if ($isSuperAdmin) return $query;
-        if ($this->isCustomForm($object)) return $this->applyFormScope($query, $user, $permissionCodes);
-        if ($this->auth->dataScope($user) === 'all') return $query;
-
-        $resolver = $this->scopeResolver($object);
-        if (!$resolver) return $query->whereRaw('1 = 0');
+        [$scope, $resolver] = $this->authorizedScope($object, $user, $permissionCodes, $isSuperAdmin);
+        if ($scope === 'all') return $query;
+        if ($scope === 'form') return $this->applyFormScope($query, $user, $permissionCodes);
         [$field, $valueType] = $resolver;
-        $scope = $this->auth->dataScope($user);
         if ($valueType === 'user_id') {
             $ids = $scope === 'department' ? $this->auth->departmentUserIds($user) : [(int) $user->legacy_id];
-            return $query->whereIn($field, $ids);
+            // 有些原单将 ID 存入字符列，绑定数字会让 MySQL 将 "1abc" 与 1 视作相同。
+            return $query->whereIn($field, array_map('strval', $ids));
         }
         if ($valueType === 'username') {
-            if ($scope === 'self') return $query->where($field, (string) $user->username);
-            $names = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $this->auth->departmentUserIds($user))->pluck('username')->filter()->all();
-            return $query->whereIn($field, $names ?: ['__DENY__']);
+            $names = $scope === 'self' ? [$user->username ?? null] : DB::table('erp_legacy_admin_users')
+                ->whereIn('legacy_id', $this->auth->departmentUserIds($user))->pluck('username')->all();
+            // 管理员可明确把整数列解释为纯数字账号，不能让 MySQL 将 admin、1abc 匹配到 0、1。
+            if ($field === $object->owner_column && $object->owner_column_type === 'username') {
+                $field = DB::raw('CAST('.$query->getGrammar()->wrap($field).' AS CHAR)');
+            }
+            return $query->whereIn($field, array_filter($names, fn ($name) => trim((string) $name) !== ''));
         }
         if ($valueType === 'department_id') {
             $departmentIds = DB::table('erp_department_users')->where('user_legacy_id', $user->legacy_id)->pluck('department_legacy_id')->all();
-            return $query->whereIn($field, $departmentIds ?: [-1]);
+            return $query->whereIn($field, $departmentIds);
         }
         return $query->whereRaw('1 = 0');
     }
@@ -120,26 +131,45 @@ class ApprovalBusinessObjectAccessService
         });
     }
 
+    public static function inferOwnerColumnType(string $dataType): ?string
+    {
+        return match (strtolower($dataType)) {
+            'tinyint', 'smallint', 'mediumint', 'int', 'integer', 'bigint' => 'user_id',
+            'char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext' => 'username',
+            default => null,
+        };
+    }
+
     /** @return array{0:string,1:string}|null */
-    private function scopeResolver(ApprovalBusinessObject $object): ?array
+    private function scopeResolver(ApprovalBusinessObject $object, ?string $scope = null): ?array
     {
         $columns = DB::table('information_schema.COLUMNS')
             ->where('TABLE_SCHEMA', DB::connection()->getDatabaseName())
             ->where('TABLE_NAME', $object->source_table)
             ->get(['COLUMN_NAME', 'DATA_TYPE'])->keyBy('COLUMN_NAME');
 
+        $owner = (string) $object->owner_column;
+        $department = (string) $object->department_column;
+        $hasDepartment = $department !== '' && $columns->has($department);
+        if ($scope === 'department' && $hasDepartment) return [$department, 'department_id'];
+        if ($owner !== '' && $columns->has($owner)) {
+            $type = $object->owner_column_type ?: self::inferOwnerColumnType($columns->get($owner)->DATA_TYPE);
+            if (in_array($type, ['user_id', 'username'], true)) return [$owner, $type];
+        }
+        // 仅本人必须定位到具体人员，不能因归属列未配置或失效就放宽为同部门可见。
         foreach (['owner_legacy_id', 'sales_user_legacy_id', 'created_by_legacy_id', 'user_legacy_id', 'submitted_by_legacy_id'] as $field) {
             if ($columns->has($field)) return [$field, 'user_id'];
         }
+        foreach (['submitted_by', 'created_by'] as $field) {
+            if (!$columns->has($field)) continue;
+            return [$field, self::inferOwnerColumnType($columns->get($field)->DATA_TYPE) ?? 'username'];
+        }
+        if ($columns->has('owner_username')) return ['owner_username', 'username'];
+        if ($scope !== null && $scope !== 'department') return null;
+        if ($hasDepartment) return [$department, 'department_id'];
         foreach (['owner_department_legacy_id', 'department_legacy_id', 'department_id'] as $field) {
             if ($columns->has($field)) return [$field, 'department_id'];
         }
-        foreach (['submitted_by', 'created_by'] as $field) {
-            if (!$columns->has($field)) continue;
-            $type = strtolower((string) data_get($columns->get($field), 'DATA_TYPE'));
-            return [$field, in_array($type, ['tinyint', 'smallint', 'mediumint', 'int', 'integer', 'bigint'], true) ? 'user_id' : 'username'];
-        }
-        if ($columns->has('owner_username')) return ['owner_username', 'username'];
         return null;
     }
 }

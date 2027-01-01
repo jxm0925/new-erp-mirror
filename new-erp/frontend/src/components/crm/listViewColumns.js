@@ -53,6 +53,29 @@ export const listViewQuery = configuration => ({
   group_by: configuration.group_by || ''
 })
 
+// 侧栏展开、用户自选字段都可能让表格变窄。保留操作、展开和分组列，把其余字段按原顺序排进同一行的网格。
+export const responsiveListColumns = {
+  data: () => ({ tableWidth: 0 }),
+  mounted() {
+    this.tableWidth = this.$refs.tableCard.clientWidth
+    this.tableObserver = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) this.tableWidth = Math.floor(entry.contentRect.width)
+    })
+    this.tableObserver.observe(this.$refs.tableCard)
+  },
+  beforeDestroy() { this.tableObserver?.disconnect() },
+  methods: {
+    fitColumns(label, widths, reserved, numeric) {
+      const columns = this.viewColumns.map(column => ({
+        key: column.key, label: column.label, columns: [column], width: widths[column.key] || 116,
+        align: numeric.includes(column.key) ? 'right' : 'left'
+      }))
+      if (columns.reduce((width, item) => width + item.width, reserved) <= this.tableWidth) return columns
+      return [{ key: 'compact', label, columns: this.viewColumns, width: 120, compact: true }]
+    }
+  }
+}
+
 export function listViewGroupSpan({ rowIndex, column }) {
   if (column.property !== '__view_group') return [1, 1]
   // 展开行额外占一行，存在展开时保留逐行组名，避免合并单元格覆盖关联记录。

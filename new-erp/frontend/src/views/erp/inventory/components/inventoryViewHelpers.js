@@ -78,10 +78,10 @@ export default {
     return value ? erpDateTime(value, 19) : '--'
   },
   transactionTypeText(type) {
-    return ({ purchase_receipt_posting: '采购到货入库', purchase_receipt_quality_release: '不合格品转合格补入库', purchase_receipt_cost_adjustment: '采购成本补差', purchase_return_outbound: '采购退货出库', inventory_quality_outbound: '库存质量换货原品出库', manual_adjustment: '手工库存调整', inventory_transfer: '库存调拨' })[type] || '业务库存事务'
+    return ({ opening_inbound: '期初入库', purchase_receipt_posting: '采购到货入库', purchase_receipt_quality_release: '不合格品转合格补入库', purchase_receipt_cost_adjustment: '采购成本补差', purchase_return_outbound: '采购退货出库', inventory_quality_outbound: '库存质量换货原品出库', manual_adjustment: '手工库存调整', inventory_transfer: '库存调拨' })[type] || '业务库存事务'
   },
   sourceTypeText(type) {
-    return ({ purchase_receipt: '采购到货单', purchase_finance_correction: '采购金额更正记录', purchase_defect_handling: '不合格品处理单', purchase_return: '采购退货单', inventory_quality_event: '库存质量事件', inventory_adjustment: '手工调整单' })[type] || '业务来源'
+    return ({ opening_inventory: '期初库存', purchase_receipt: '采购到货单', purchase_finance_correction: '采购金额更正记录', purchase_defect_handling: '不合格品处理单', purchase_return: '采购退货单', inventory_quality_event: '库存质量事件', inventory_adjustment: '手工调整单' })[type] || '业务来源'
   },
   meters(value) {
     return `${Number(Number(value || 0).toFixed(3)).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} 米`

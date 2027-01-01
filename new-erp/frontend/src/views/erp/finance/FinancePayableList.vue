@@ -85,12 +85,12 @@
     <!-- 按应付单据视图 -->
     <div v-if="activeView === 'documents'" class="view-documents-pane">
       <!-- 财务核心概览指标卡片 -->
-      <section class="metric-overview-grid">
+      <section v-for="summary in summaries" :key="summary.currency" class="metric-overview-grid">
         <div class="metric-card metric-payable">
           <div class="metric-icon-box"><i class="el-icon-wallet" /></div>
           <div class="metric-info">
             <span class="metric-label">当前应付总额</span>
-            <strong class="metric-val font-tabular">{{ money(summary.current_payable_amount) }}</strong>
+            <strong class="metric-val font-tabular">{{ money(summary.current_payable_amount, summary.currency) }}</strong>
             <span class="metric-sub">应结算采购到货净额</span>
           </div>
         </div>
@@ -99,9 +99,9 @@
           <div class="metric-icon-box"><i class="el-icon-warning-outline" /></div>
           <div class="metric-info">
             <span class="metric-label">未付款总额 (待支付)</span>
-            <strong class="metric-val font-tabular text-danger">{{ money(summary.unpaid_amount) }}</strong>
+            <strong class="metric-val font-tabular text-danger">{{ money(summary.unpaid_amount, summary.currency) }}</strong>
             <span v-if="Number(summary.quality_frozen_amount || 0) > 0" class="metric-sub text-warning">
-              含质量冻结 {{ money(summary.quality_frozen_amount) }}
+              另有质量冻结 {{ money(summary.quality_frozen_amount, summary.currency) }}
             </span>
             <span v-else class="metric-sub">未结清货款金额</span>
           </div>
@@ -111,7 +111,7 @@
           <div class="metric-icon-box"><i class="el-icon-circle-check" /></div>
           <div class="metric-info">
             <span class="metric-label">已付款总额 (已核销)</span>
-            <strong class="metric-val font-tabular text-success">{{ money(summary.paid_amount) }}</strong>
+            <strong class="metric-val font-tabular text-success">{{ money(summary.paid_amount, summary.currency) }}</strong>
             <span class="metric-sub">已完成付款并核销</span>
           </div>
         </div>
@@ -120,8 +120,8 @@
           <div class="metric-icon-box"><i class="el-icon-tickets" /></div>
           <div class="metric-info">
             <span class="metric-label">待收发票总额</span>
-            <strong class="metric-val font-tabular text-amber">{{ money(summary.unreceived_invoice_amount) }}</strong>
-            <span class="metric-sub">已收发票 {{ money(summary.received_invoice_amount) }}</span>
+            <strong class="metric-val font-tabular text-amber">{{ money(summary.unreceived_invoice_amount, summary.currency) }}</strong>
+            <span class="metric-sub">已收发票 {{ money(summary.received_invoice_amount, summary.currency) }}</span>
           </div>
         </div>
       </section>
@@ -163,6 +163,11 @@
               />
             </div>
 
+            <div class="filter-item">
+              <span class="filter-label">币种</span>
+              <el-input v-model.trim="filters.currency" size="small" class="filter-select-xs" clearable maxlength="10" placeholder="币种代码"
+                @input="filters.currency = filters.currency.toUpperCase()" @clear="search" @keyup.enter.native="search" />
+            </div>
             <div class="filter-item">
               <span class="filter-label">业务日期</span>
               <el-date-picker
@@ -242,12 +247,12 @@
           </div>
           <div class="section-legend">
             <i class="el-icon-info" />
-            <span>金额单位：人民币元 (CNY) · 账实守恒校验</span>
+            <span>按单据原币列示</span>
           </div>
         </div>
 
         <!-- 主表格 -->
-        <div class="table-wrap">
+        <div ref="tableWrap" class="table-wrap">
           <el-table
             ref="documentsTable"
             v-loading="loading"
@@ -257,16 +262,22 @@
             class="enterprise-table custom-payable-table"
             empty-text="暂无匹配的应付结算单据数据。"
           >
-            <el-table-column label="供应商" min-width="120">
+            <el-table-column :label="compact ? '供应商 / 来源 / 物料' : '供应商'" :min-width="compact ? 154 : 120">
               <template slot-scope="{ row }">
                 <div class="supplier-cell" @click="openDetail(row)">
                   <span class="supplier-name" :title="row.supplier_name">{{ row.supplier_name }}</span>
                   <span v-if="row.supplier_code" class="code-chip font-tabular">{{ row.supplier_code }}</span>
                 </div>
+                <template v-if="compact">
+                  <div class="doc-code-link font-tabular" @click="openDetail(row)">{{ row.source_document_no }}</div>
+                  <div>{{ row.purchase_order_no || '—' }}</div>
+                  <div class="date-text">{{ row.business_date }}</div>
+                  <div>{{ row.item_name }} {{ row.item_code }} {{ row.spec_model }}</div>
+                </template>
               </template>
             </el-table-column>
 
-            <el-table-column label="来源单据 / 采购订单" min-width="146">
+            <el-table-column v-if="!compact" label="来源单据 / 采购订单" min-width="146">
               <template slot-scope="{ row }">
                 <div class="doc-code-link font-tabular" @click="openDetail(row)">{{ row.source_document_no || '—' }}</div>
                 <div class="order-code-text font-tabular">{{ row.purchase_order_no || '—' }}</div>
@@ -274,7 +285,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="物料 / 规格" min-width="116">
+            <el-table-column v-if="!compact" label="物料 / 规格" min-width="116">
               <template slot-scope="{ row }">
                 <div>{{ row.item_name || '—' }}</div>
                 <div class="text-muted">{{ row.item_code }} {{ row.spec_model }}</div>
@@ -283,21 +294,27 @@
 
             <el-table-column label="应付与付款" min-width="126" align="right">
               <template slot-scope="{ row }">
+                <strong class="settlement-currency">{{ row.currency }}</strong>
                 <div class="amount-line"><span>应付</span><strong>{{ amount(row.current_payable_amount) }}</strong></div>
                 <div class="amount-line"><span>已付</span><span class="text-success">{{ amount(row.paid_amount) }}</span></div>
                 <div class="amount-line"><span>未付</span><strong class="text-danger">{{ amount(row.unpaid_amount) }}</strong></div>
               </template>
             </el-table-column>
 
-            <el-table-column label="冻结与冲抵" min-width="138" align="right">
+            <el-table-column :label="compact ? '冲抵 / 发票 / 退款' : '冻结与冲抵'" min-width="126" align="right">
               <template slot-scope="{ row }">
                 <div class="amount-line"><span>质量冻结</span><span class="text-warning">{{ amount(row.quality_frozen_amount) }}</span></div>
                 <div class="amount-line"><span>退货抵扣</span><span>{{ amount(row.ap_offset_amount) }}</span></div>
                 <div class="amount-line"><span>预付核销</span><span>{{ amount(row.prepayment_applied_amount) }}</span></div>
+                <template v-if="compact">
+                  <div class="amount-line"><span>已收票</span><span>{{ amount(row.received_invoice_amount) }}</span></div>
+                  <div class="amount-line"><span>未收票</span><span>{{ amount(row.unreceived_invoice_amount) }}</span></div>
+                  <div class="amount-line"><span>待退款</span><span>{{ amount(row.pending_refund_amount) }}</span></div>
+                </template>
               </template>
             </el-table-column>
 
-            <el-table-column label="发票与退款" min-width="132" align="right">
+            <el-table-column v-if="!compact" label="发票与退款" min-width="132" align="right">
               <template slot-scope="{ row }">
                 <div class="amount-line"><span>已收票</span><span>{{ amount(row.received_invoice_amount) }}</span></div>
                 <div class="amount-line"><span>未收票</span><span>{{ amount(row.unreceived_invoice_amount) }}</span></div>
@@ -319,7 +336,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="224" fixed="right" align="center">
+            <el-table-column label="操作" :width="actionWidth" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button type="text" size="small" icon="el-icon-view" class="action-btn theme-link" @click="openDetail(row)">详情</el-button>
@@ -507,6 +524,7 @@ import PurchaseActualAmountDialog from '@/components/finance/PurchaseActualAmoun
 
 const blankFilters = () => ({
   supplier_id: null,
+  currency: '',
   purchase_order_no: '',
   source_document_no: '',
   payment_status: '',
@@ -521,6 +539,7 @@ export default {
   components: { PagedRecordSelect, FinanceSupplierLedgerList, PurchaseActualAmountDialog },
   data: () => ({
     rows: [],
+    compact: true,
     suppliers: [],
     loading: false,
     page: 1,
@@ -528,7 +547,7 @@ export default {
     total: 0,
     dateRange: [],
     filters: blankFilters(),
-    summary: {},
+    summaries: [],
     documentsLoaded: false,
     supplierVisited: false,
     requestId: 0,
@@ -538,6 +557,9 @@ export default {
     actualAmountSource: null,
   }),
   computed: {
+    actionWidth() {
+      return this.rows.some(row => this.canUsePrepayment(row)) ? 224 : 158
+    },
     sourceFilterText() {
       const id = Number(this.pageRoute.query.source_id)
       const row = this.rows.find(item => Number(item.id) === id)
@@ -561,16 +583,33 @@ export default {
   created() {
     this.syncRoute(this.pageRoute)
   },
+  mounted() { this.observeTable() },
+  beforeDestroy() {
+    this.tableObserver?.disconnect()
+    cancelAnimationFrame(this.layoutFrame)
+  },
   watch: {
+    activeView() { this.$nextTick(this.observeTable) },
     pageRoute(to, from) {
       // 应付单据与供应商往来共用路径，只比较该标签上一次的地址。
       if (to.fullPath !== from.fullPath) this.syncRoute(to, from)
     },
   },
   methods: {
+    observeTable() {
+      this.tableObserver?.disconnect()
+      if (!this.$refs.tableWrap) return
+      this.tableObserver = new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width
+        if (!width) return
+        cancelAnimationFrame(this.layoutFrame)
+        this.layoutFrame = requestAnimationFrame(() => { this.compact = width < 1072 })
+      })
+      this.tableObserver.observe(this.$refs.tableWrap)
+    },
     amount(value) { return displayMoney(value || 0) },
-    money(v) {
-      return '¥ ' + displayMoney(v || 0)
+    money(v, currency = this.detailRow?.currency) {
+      return currency + ' ' + displayMoney(v || 0)
     },
     params() {
       return {
@@ -616,7 +655,7 @@ export default {
         if (requestId !== this.requestId) return
         this.rows = r.data.data || []
         this.total = Number(r.data.total || 0)
-        this.summary = r.data.summary || {}
+        this.summaries = r.data.summary_by_currency || (r.data.summary ? [r.data.summary] : [])
         this.documentsLoaded = true
       } catch (e) {
         if (requestId === this.requestId) this.$message.error(e.userMessage || '应付数据加载失败')
@@ -743,6 +782,7 @@ export default {
         ['来源单据号', r => r.source_document_no],
         ['采购订单号', r => r.purchase_order_no],
         ['业务日期', r => r.business_date],
+        ['币种', r => r.currency],
         ['当前应付', r => settlementAmount(r.current_payable_amount)],
         ['质量冻结', r => settlementAmount(r.quality_frozen_amount)],
         ['退货抵扣', r => settlementAmount(r.ap_offset_amount)],
@@ -957,6 +997,7 @@ export default {
 }
 
 .metric-card {
+  min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1017,7 +1058,7 @@ export default {
 }
 
 .metric-val {
-  font-size: 20px;
+  font-size: clamp(16px, 1.33vw, 20px);
   font-weight: 700;
   color: #0f172a;
   line-height: 28px;
@@ -1143,6 +1184,7 @@ export default {
 
 /* 表格主体 */
 .table-wrap {
+  scroll-margin-top: 96px;
   width: 100%;
   overflow-x: auto;
 }
@@ -1179,6 +1221,11 @@ export default {
   position: sticky;
   left: 0;
   width: 100% !important;
+}
+
+.settlement-currency {
+  color: #008b4b;
+  font-variant-numeric: tabular-nums;
 }
 
 .amount-line {
@@ -1552,6 +1599,17 @@ export default {
 }
 
 /* 响应式断点适配 (锁定 2026-09-08 指令) */
+@media (max-width: 1400px) {
+  .metric-card {
+    padding: 14px 12px;
+    gap: 10px;
+  }
+  .metric-icon-box {
+    width: 36px;
+    height: 36px;
+    font-size: 20px;
+  }
+}
 @media (max-width: 1200px) {
   .metric-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

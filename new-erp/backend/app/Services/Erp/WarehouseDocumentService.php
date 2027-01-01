@@ -189,6 +189,7 @@ final class WarehouseDocumentService
                 'item_name' => $row['component_item_name'] ?? '', 'item_code' => $row['component_item_code'] ?? null], $rows);
             $pageRows = array_slice($rows, ($page - 1) * $size, $size);
             if ($kind === 'material_return' && in_array('material_return.dispose', $this->allowed($actions, $permissions), true)) {
+                $extra['supplier_return_fields'] = app(MaterialReturnService::class)->supplierReturnFields();
                 $pageRows = app(MaterialReturnService::class)->warehouseReworkOptions($return, $pageRows, $user);
             }
             $lines = new LengthAwarePaginator($pageRows, count($rows), $size, $page);
@@ -283,7 +284,7 @@ final class WarehouseDocumentService
             if ($inTransit && $target && in_array('inventory.inbound.confirm', $permissions, true)) $actions[] = $kind.'.confirm';
             if ($inTransit && (($target && in_array('inventory.inbound.confirm', $permissions, true))
                 || ($source && in_array($physical ? 'inventory.physical.manage' : 'inventory.transfer.post', $permissions, true)))) $actions[] = $kind.'.exception';
-            $header['allowed_location_purposes'] = $physical ? [] : ['general', 'finished'];
+            $header['allowed_location_purposes'] = app(SystemSettingService::class)->transferTargetLocationPurposes();
             $receipt = $inTransit ? null : $this->transaction($kind, $id);
         }
         $header['confirmation_remark'] = $this->confirmationRemark($kind, $id);

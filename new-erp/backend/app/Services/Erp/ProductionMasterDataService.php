@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use App\Models\Erp\BomConditionRule;
 use App\Models\Erp\Item;
 use App\Models\Erp\Product;
 use App\Models\Erp\ProductionOperation;
@@ -10,7 +11,11 @@ use App\Models\Erp\ProductionStage;
 use App\Models\Erp\ProductionPackagingScheme;
 use App\Models\Erp\ProductionRouting;
 use App\Models\Erp\ProductionRoutingApplicability;
+use App\Models\Erp\ProductionRoutingOperation;
+use App\Models\Erp\SalesShipmentLine;
 use App\Models\Erp\Sku;
+use App\Services\Erp\Manufacturing\MaterialDeliveryService;
+use App\Services\Erp\Manufacturing\PerformancePlanRateService;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\QueryException;
@@ -21,6 +26,9 @@ class ProductionMasterDataService
 {
     private const ACTUAL_MATERIAL_OFF = [
         'enabled' => false, 'category_ids' => [], 'required_before_complete' => false,
+    ];
+    private const SUPPLY_DEFAULTS = [
+        'is_default_material_operation' => false, 'default_enabled' => true, 'category_supply_rules' => [],
     ];
 
     public function __construct(
@@ -215,8 +223,11 @@ class ProductionMasterDataService
             }
             try {
                 // 与列表可删标记共用同一引用口径，包含历史路线、BOM、模板及实际作业，避免触发外键错误或丢失追溯。
-                foreach ($this->operationDeletionReferences($id) as $reference) {
+                foreach ($this->operationDeletionReferences($id) as $key => $reference) {
                     if ($reference->lock('FOR UPDATE NOWAIT')->first(['reference.id'])) {
+                        if ($key === 'share_rule') {
+                            throw ValidationException::withMessages(['operation' => '提成分摊覆盖规则正在使用该工序，请先在「工序提成模板 → 提成分摊规则」中移除对应覆盖规则。']);
+                        }
                         throw ValidationException::withMessages(['operation' => '该工序仍被路线、BOM、绩效模板或生产发货作业引用，不能删除。']);
                     }
                 }
@@ -251,7 +262,7 @@ class ProductionMasterDataService
             ->pluck('component_item_id')->filter(fn ($itemId) => (int) $itemId > 0)->map(fn ($itemId) => (int) $itemId)->unique()->values();
         $routing->setRelation('packaging_material_items', $itemIds->isEmpty() ? collect()
             : Item::with('unit.standardUnit')->whereIn('id', $itemIds)->get(['id', 'item_code', 'item_name', 'unit_id', 'item_type', 'management_scope']));
-        return $this->withoutStandards($routing);
+        return $this->presentRouting($routing);
     }
 
     public function createRouting(array $data, object $user, array $permissions, bool $superAdmin): ProductionRouting
@@ -279,7 +290,7 @@ class ProductionMasterDataService
             $this->assertRoutingManagementScope($routing);
             if (! empty($data['activate_after_save'])) $this->activateSavedRouting($routing, $user);
             $this->numbers->consume($data['reservation_token'], 'routing', $number, $this->userId($user), 'production_routing', $routing->id);
-            return $this->withoutStandards($routing->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']));
+            return $routing->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']);
         });
     }
 
@@ -307,7 +318,7 @@ class ProductionMasterDataService
             if (isset($data['operations'])) $this->syncOperations($routing, $data['operations'], $user);
             $this->assertRoutingManagementScope($routing);
             if (! empty($data['activate_after_save'])) $this->activateSavedRouting($routing, $user);
-            return $this->withoutStandards($routing->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']));
+            return $routing->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']);
         });
     }
 
@@ -318,7 +329,7 @@ class ProductionMasterDataService
         $reports = $data['actual_material_reports'];
         if (array_diff(array_keys($data), ['client_command_id', 'expected_version', 'actual_material_reports'])
             || ! is_array($reports) || ! array_is_list($reports) || ! $reports) {
-            throw ValidationException::withMessages(['actual_material_reports' => '请单独提交生产工序的现场实耗配置。']);
+            throw ValidationException::withMessages(['actual_material_reports' => '请单独提交工序的现场实耗配置。']);
         }
         $command = $data + ['id' => $id, 'actor_id' => $this->userId($user)];
         return $this->command('configure_actual_materials', 'routing', $command, $user, function () use ($id, $data, $reports, $user) {
@@ -327,18 +338,19 @@ class ProductionMasterDataService
             if ($routing->status !== 'active') {
                 throw ValidationException::withMessages(['status' => '只有已生效的路线可以单独配置现场实耗。']);
             }
-            $nodes = $routing->operations()->where('execution_context', 'production')->lockForUpdate()->get()->keyBy('id');
+            $nodes = $routing->operations()->whereIn('execution_context', ['production', 'shipment'])
+                ->lockForUpdate()->get()->keyBy('id');
             $changed = [];
             foreach ($reports as $report) {
                 $nodeId = (int) ($report['routing_operation_id'] ?? 0);
                 $node = $nodes->get($nodeId);
                 if (! $node || isset($changed[$nodeId]) || ! isset($report['enabled'])
                     || array_diff(array_keys($report), ['routing_operation_id', 'enabled', 'category_ids', 'required_before_complete'])) {
-                    throw ValidationException::withMessages(['actual_material_reports' => '请核对所选生产工序，不能重复或跨路线配置。']);
+                    throw ValidationException::withMessages(['actual_material_reports' => '请核对所选工序，不能重复或跨路线配置。']);
                 }
                 $parameters = $node->parameters ?? [];
                 $parameters['actual_material_report'] = $report;
-                $node->parameters = $this->operationParameters($parameters, 'production');
+                $node->parameters = $this->reportParameters($parameters, $node->execution_context);
                 $changed[$nodeId] = $node;
             }
             $this->assertReportCategories(collect($changed));
@@ -346,7 +358,7 @@ class ProductionMasterDataService
             $routing->business_version++;
             $routing->updated_by_legacy_id = $this->userId($user);
             $routing->save();
-            return $this->withoutStandards($routing->load('operations.operation'));
+            return $routing->load('operations.operation');
         });
     }
 
@@ -456,12 +468,20 @@ class ProductionMasterDataService
                 'created_by_legacy_id' => $this->userId($user), 'updated_by_legacy_id' => $this->userId($user),
             ]);
             $copiedBySequence = collect();
+            $stages = $this->routingStages($source->operations->pluck('production_stage_id'));
             foreach ($source->operations as $row) {
+                // 旧版退役以后阶段可能已改归属。保留原用料、包装和接料配置，复制到未分配区等待重新选择。
+                $stage = $stages->get($row->production_stage_id);
+                $context = $row->execution_context ?: 'production';
+                $settings = $this->operationSettings($row->parameters, $context, $row->shipment_operation_type, $row->quality_mode);
                 $newRow = $copy->operations()->create($row->only([
                     'operation_id', 'sequence', 'is_key_operation', 'remark',
                     'output_mode', 'quality_mode', 'work_mode', 'allow_continue_without_warehouse',
-                    'production_stage_id', 'execution_context', 'shipment_operation_type', 'packaging_scheme_id', 'packaging_materials',
-                ]) + ['parameters' => $this->operationParameters($row->parameters, $row->execution_context ?: 'production')]);
+                    'packaging_scheme_id', 'packaging_materials',
+                ]) + $settings + [
+                    'production_stage_id' => $stage?->execution_context === $context ? $stage->id : null,
+                    'execution_context' => $context,
+                ]);
                 $copiedBySequence->put((int) $row->sequence, $newRow);
             }
             foreach ($source->operations as $row) {
@@ -478,7 +498,7 @@ class ProductionMasterDataService
             foreach ($source->applicabilities()->get() as $scope) {
                 $copy->applicabilities()->create($scope->only(['scope_type', 'item_id', 'item_category_id', 'scope_key']));
             }
-            return $this->withoutStandards($copy->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']));
+            return $copy->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']);
         });
     }
 
@@ -685,9 +705,21 @@ class ProductionMasterDataService
         ];
     }
 
-    /** 路线不再保存工时和提成：工时与比例在使用该路线的 BOM 里按节点维护（BomOperationStandardService）。 */
-    private function withoutStandards(ProductionRouting $routing): ProductionRouting
+    /** 详情、保存和命令重放都补齐老路线默认值，分类名仅挂在响应中。 */
+    private function presentRouting(ProductionRouting $routing): ProductionRouting
     {
+        $routing->loadMissing('operations.stage');
+        $labels = $this->supplyCategoryLabels($routing);
+        foreach ($routing->operations as $node) {
+            $node->setAttribute('stage_sort', $node->stage?->sort);
+            $node->setAttribute('stage_execution_context', $node->stage?->execution_context);
+            $parameters = $this->supplySettings($node->parameters, $node->execution_context ?: 'production') + (array) $node->parameters;
+            if ($node->execution_context === 'shipment') {
+                $parameters['capabilities'] = ShipmentOperationCapabilities::fromRoutingNode($node);
+            }
+            $node->parameters = $parameters;
+            $node->setAttribute('category_labels', $labels->only(array_column($node->parameters['category_supply_rules'], 'category_id')));
+        }
         return $routing;
     }
 
@@ -709,9 +741,28 @@ class ProductionMasterDataService
         return $snapshot;
     }
 
+    /** 共用路线不自带某个商品的提成。现货初选和重选都在拿到具体销售行后冻结发货节点。 */
+    public function shipmentSnapshot(ProductionRouting $routing, SalesShipmentLine $line): array
+    {
+        $snapshot = $this->snapshot($routing, (int) $line->item_id);
+        $standards = app(PerformancePlanRateService::class)->shipmentStandards((int) $routing->id, (int) $line->item_id, $line->orderLine);
+        foreach ($snapshot['operations'] as &$node) {
+            if ($node['execution_context'] !== 'shipment') continue;
+            $standard = $standards[$node['routing_operation_id']] ?? [];
+            $node['performance_rate'] = $standard['performance_rate'] ?? null;
+            $node['pricing_mode'] = $standard['pricing_mode'] ?? 'sales_ratio';
+            $node['fixed_unit_price'] = $standard['fixed_unit_price'] ?? null;
+            $node['performance_source'] = $standard['performance_source'] ?? 'missing';
+            $node['performance_template'] = $standard['performance_template'] ?? null;
+        }
+        unset($node);
+        return $snapshot;
+    }
+
     private function routingSnapshot(ProductionRouting $routing): array
     {
         $routing->loadMissing(['product', 'sku', 'operations.operation', 'operations.materialSupplyRules', 'operations.stage', 'operations.packagingScheme']);
+        $labels = $this->supplyCategoryLabels($routing);
         return [
             'routing_id' => (int) $routing->id, 'routing_no' => $routing->routing_no,
             'routing_name' => $routing->routing_name, 'version' => (int) $routing->version,
@@ -726,18 +777,19 @@ class ProductionMasterDataService
                 'operation_no' => $row->operation?->operation_no, 'operation_name' => $row->operation?->operation_name,
                 'is_public' => (bool) $row->operation?->is_public,
                 'sequence' => (int) $row->sequence,
-                // 缺键仅用于旧工单回读路线。新快照连未开启也明确冻结，防止后续变更影响已下达工单。
-                'parameters' => ($row->execution_context ?: 'production') === 'production'
-                    ? (array) $row->parameters + ['actual_material_report' => self::ACTUAL_MATERIAL_OFF]
-                    : $row->parameters,
+                'parameters' => $this->snapshotParameters($row),
+                'category_labels' => $row->execution_context === 'shipment' ? []
+                    : $labels->only(array_column($row->parameters['category_supply_rules'] ?? [], 'category_id'))->all(),
                 'is_key_operation' => (bool) $row->is_key_operation, 'remark' => $row->remark,
                 'production_stage_id' => $row->production_stage_id ? (int) $row->production_stage_id : null,
                 'stage_code' => $row->stage?->code, 'stage_name' => $row->stage?->name,
+                'stage_sort' => $row->stage?->sort, 'stage_execution_context' => $row->stage?->execution_context,
                 'execution_context' => $row->execution_context ?: 'production',
-                'shipment_operation_type' => ($row->execution_context ?: 'production') === 'shipment' ? ($row->shipment_operation_type ?: 'packing') : null,
+                'shipment_operation_type' => $row->execution_context === 'shipment'
+                    ? ShipmentOperationCapabilities::deriveLegacyType(ShipmentOperationCapabilities::fromRoutingNode($row), $row->shipment_operation_type) : null,
                 'packaging_scheme_id' => $row->packaging_scheme_id ? (int) $row->packaging_scheme_id : null,
                 'packaging_scheme_code' => $row->packagingScheme?->code, 'packaging_scheme_name' => $row->packagingScheme?->name,
-                // 工时与比例由工单规划按 BOM 节点设置写入（WorkOrderPlanBuilder::applyBomStandards）。
+                // 商品相关比例分别由工单规划或 shipmentSnapshot 按实际销售对象写入。
                 'performance_rate' => null,
                 'packaging_materials' => (array) ($row->packaging_materials ?? []),
                 'auto_assignment_enabled' => (bool) $row->operation?->auto_assignment_enabled,
@@ -762,7 +814,99 @@ class ProductionMasterDataService
         ];
     }
 
-    private function operationParameters(?array $parameters, string $context): ?array
+    /** 分类名只用于展示与快照。读取草稿时保留已停用分类，保存与生效另做加锁复核。 */
+    private function supplyCategoryLabels(ProductionRouting $routing): \Illuminate\Support\Collection
+    {
+        $ids = $routing->operations->flatMap(fn ($node) => $node->execution_context === 'shipment'
+            ? [] : array_column($node->parameters['category_supply_rules'] ?? [], 'category_id'))->unique();
+        if ($ids->isEmpty()) return collect();
+        return DB::table('erp_item_categories')->where('category_type', 'item')->where('management_scope', 'factory')
+            ->whereIn('id', $ids)->get(['id', 'category_name', 'status'])
+            ->mapWithKeys(fn ($row) => [$row->id => $row->category_name.($row->status === 'enabled' ? '' : '（已停用）')]);
+    }
+
+    private function supplySettings(?array $parameters, string $context): array
+    {
+        if ($context !== 'production') return self::SUPPLY_DEFAULTS;
+        $settings = array_intersect_key($parameters ?? [], self::SUPPLY_DEFAULTS) + self::SUPPLY_DEFAULTS;
+        $booleans = [true, false, 0, 1, '0', '1'];
+        foreach (['is_default_material_operation', 'default_enabled'] as $key) {
+            if (! in_array($settings[$key], $booleans, true)) {
+                throw ValidationException::withMessages(['operations' => '默认接料与默认跳过必须是有效的开关值。']);
+            }
+            $settings[$key] = (bool) $settings[$key];
+        }
+        $rules = $settings['category_supply_rules'];
+        if (! is_array($rules) || ! array_is_list($rules)) {
+            throw ValidationException::withMessages(['operations' => '分类供料规则必须是列表。']);
+        }
+        foreach ($rules as $index => $rule) {
+            $id = $rule['category_id'] ?? null;
+            if ((! is_int($id) && ! is_string($id)) || (int) $id < 1 || (string) (int) $id !== (string) $id) {
+                throw ValidationException::withMessages(['operations' => '分类供料规则请选择有效的物料分类。']);
+            }
+            $mode = $rule['supply_mode'] ?? null;
+            $delivery = $mode === 'dedicated_delivery';
+            if (! $delivery && ! in_array($mode, MaterialDeliveryService::NOT_DELIVERED, true)) {
+                throw ValidationException::withMessages(['operations' => '请选择有效的分类供料方式。']);
+            }
+            foreach (['requires_delivery', 'participates_in_kitting', 'allow_partial_delivery'] as $key) {
+                if (array_key_exists($key, $rule) && ! in_array($rule[$key], $booleans, true)) {
+                    throw ValidationException::withMessages(['operations' => '分类供料的配送和齐套开关值无效。']);
+                }
+            }
+            if (isset($rule['requires_delivery']) && (bool) $rule['requires_delivery'] !== $delivery) {
+                throw ValidationException::withMessages(['operations' => '是否配送必须与分类供应方式保持一致。']);
+            }
+            $settings['category_supply_rules'][$index] = [
+                'category_id' => (int) $id, 'supply_mode' => $mode, 'requires_delivery' => $delivery,
+                'participates_in_kitting' => $delivery && (bool) ($rule['participates_in_kitting'] ?? true),
+                'allow_partial_delivery' => (bool) ($rule['allow_partial_delivery'] ?? false),
+            ];
+        }
+        return $settings;
+    }
+
+    private function snapshotParameters(ProductionRoutingOperation $node): array
+    {
+        $context = $node->execution_context ?: 'production';
+        $parameters = $this->supplySettings($node->parameters, $context) + (array) $node->parameters;
+        // 生产工序默认冻结关闭。发货端保留缺键与显式关闭的区别，只有包装作业会应用默认分类。
+        if ($context === 'production') {
+            $parameters += ['actual_material_report' => self::ACTUAL_MATERIAL_OFF];
+        } else {
+            $parameters['capabilities'] = ShipmentOperationCapabilities::fromRoutingNode($node);
+        }
+        return $parameters;
+    }
+
+    private function operationSettings(?array $parameters, string $context, ?string $legacyType, ?string $qualityMode): array
+    {
+        $parameters = $this->supplySettings($parameters, $context) + (array) $parameters;
+        unset($parameters['category_labels']);
+        $type = null;
+        if ($context === 'shipment') {
+            $capabilities = $parameters['capabilities'] ?? null;
+            if ($capabilities !== null) {
+                // 单独校验能力，避免 Laravel 子键过滤丢失 parameters.text、实耗及旧版扩展字段。
+                \Illuminate\Support\Facades\Validator::make(['capabilities' => $capabilities], [
+                    'capabilities' => 'array:supports_inspect_complete,requires_packaging,is_dispatch_step',
+                    'capabilities.*' => 'boolean',
+                ], ['capabilities.array' => '发货作业能力配置无效。', 'capabilities.*.boolean' => '发货作业能力必须使用开关值。'])->validate();
+            }
+            $parameters['capabilities'] = ShipmentOperationCapabilities::normalize($capabilities, $legacyType, $qualityMode);
+            // 包装在包裹作业中完成，交付在确认发运时完成。合并为同一节点会跳过包装执行。
+            if ($parameters['capabilities']['requires_packaging'] && $parameters['capabilities']['is_dispatch_step']) {
+                throw ValidationException::withMessages(['operations' => '包装作业与发运/装车交付环节不能同时勾在同一道工序，请拆分为先后两道工序。']);
+            }
+            $type = ShipmentOperationCapabilities::deriveLegacyType($parameters['capabilities'], $legacyType);
+        } else {
+            unset($parameters['capabilities']);
+        }
+        return ['parameters' => $this->reportParameters($parameters, $context), 'shipment_operation_type' => $type];
+    }
+
+    private function reportParameters(array $parameters, string $context): array
     {
         $report = $parameters['actual_material_report'] ?? [];
         if (! is_array($report) || ($report && array_is_list($report))
@@ -770,12 +914,10 @@ class ProductionMasterDataService
             throw ValidationException::withMessages(['operations' => '现场按实申报材料配置格式无效。']);
         }
         if (empty($report['enabled'])) {
-            if ($context === 'production') $parameters['actual_material_report'] = self::ACTUAL_MATERIAL_OFF;
-            else unset($parameters['actual_material_report']);
+            if ($context === 'production' || array_key_exists('actual_material_report', $parameters)) {
+                $parameters['actual_material_report'] = self::ACTUAL_MATERIAL_OFF;
+            }
             return $parameters;
-        }
-        if ($context !== 'production') {
-            throw ValidationException::withMessages(['operations' => '只有生产工序可以开启现场按实申报材料。']);
         }
         $ids = $report['category_ids'] ?? null;
         if (! is_array($ids) || ! array_is_list($ids) || ! $ids) {
@@ -798,9 +940,42 @@ class ProductionMasterDataService
         return $parameters;
     }
 
+    /** 阶段维护持有排他锁。保存、单独启用均按同一顺序锁定最新档案，避免用旧快照启用已变更的阶段。 */
+    private function routingStages(\Illuminate\Support\Collection $ids): \Illuminate\Support\Collection
+    {
+        return ProductionStage::query()->whereIn('id', $ids->filter()->unique())->orderBy('id')
+            ->sharedLock()->get()->keyBy('id');
+    }
+
+    private function enabledStage(\Illuminate\Support\Collection $stages, ?int $id, int $sequence): ProductionStage
+    {
+        if (! $id) {
+            throw ValidationException::withMessages(['operations' => "顺序号 {$sequence} 的工序尚未选择所属阶段，请先选择启用的阶段。"]);
+        }
+        $stage = $stages->get($id);
+        if (! $stage || $stage->status !== 'enabled') {
+            throw ValidationException::withMessages(['operations' => "顺序号 {$sequence} 的工序所属阶段不存在或已停用，请重新选择。"]);
+        }
+        if (! in_array($stage->execution_context, ['production', 'shipment'], true)) {
+            throw ValidationException::withMessages(['operations' => "阶段【{$stage->name}】的业务环节无效，请先维护阶段档案。"]);
+        }
+        return $stage;
+    }
+
+    private function lastProductionSequence(\Illuminate\Support\Collection $nodes): ?int
+    {
+        $last = $nodes->where('execution_context', 'production')->max('sequence');
+        $firstShipment = $nodes->where('execution_context', 'shipment')->min('sequence');
+        if ($last !== null && $firstShipment !== null && (int) $last >= (int) $firstShipment) {
+            throw ValidationException::withMessages(['operations' => '发货执行工序必须排在所有车间工单工序之后。']);
+        }
+        return $last === null ? null : (int) $last;
+    }
+
     private function syncOperations(ProductionRouting $routing, array $rows, object $user): void
     {
         $previous = $routing->operations()->lockForUpdate()->get()->keyBy('id');
+        $stages = $this->routingStages(collect($rows)->pluck('production_stage_id')->concat($previous->pluck('production_stage_id')));
         $retainedIds = [];
         foreach ($rows as &$row) {
             if (isset($row['id'])) {
@@ -810,18 +985,41 @@ class ProductionMasterDataService
                 $retainedIds[$id] = true;
             }
             // 工时与提成在 BOM 里按节点维护，路线保存不再接受这些字段。
-            unset($row['performance_rate'], $row['standard_minutes'], $row['setup_standard_minutes'], $row['unit_standard_minutes']);
-            $row['execution_context'] = $row['execution_context'] ?? 'production';
-            // 旧客户端只提交 text，新客户端也可以单独更新实耗配置。仅同一节点合并未提交的参数。
+            unset($row['performance_rate'], $row['pricing_mode'], $row['fixed_unit_price'],
+                $row['standard_minutes'], $row['setup_standard_minutes'], $row['unit_standard_minutes']);
             $existing = isset($row['id']) ? $previous->get((int) $row['id']) : null;
-            $parameters = $row['parameters'] ?? null;
-            if ($existing && (int) $existing->operation_id === (int) $row['operation_id']
-                && $existing->execution_context === $row['execution_context'] && $existing->parameters) {
-                $parameters = array_replace($existing->parameters, $parameters ?? []);
+            if (! array_key_exists('production_stage_id', $row)) $row['production_stage_id'] = $existing?->production_stage_id;
+            if (! $row['production_stage_id'] && $existing && ! $existing->production_stage_id) {
+                // 存量未分阶段的草稿（含旧版复制）可以继续保存，不能借此绕过阶段切换业务环节。
+                $row['execution_context'] = $existing->execution_context ?: 'production';
+            } else {
+                $stage = $this->enabledStage($stages, $row['production_stage_id'], (int) $row['sequence']);
+                $row['execution_context'] = $stage->execution_context;
             }
-            $row['parameters'] = $this->operationParameters($parameters, $row['execution_context']);
-            $row['shipment_operation_type'] = $row['execution_context'] === 'shipment' ? ($row['shipment_operation_type'] ?? 'packing') : null;
-            if ($row['execution_context'] === 'shipment' && ! in_array($row['shipment_operation_type'], ['water_test', 'packing', 'loading'], true)) throw ValidationException::withMessages(['operations' => '请选择试水、打包或装车作业类型。']);
+            if ($row['execution_context'] === 'shipment') {
+                $row['output_mode'] = 'flow_only';
+                $row['allow_continue_without_warehouse'] = true;
+            }
+            if ($existing && $existing->execution_context !== $row['execution_context']) {
+                $row['quality_mode'] ??= 'none';
+            }
+            $row['packaging_scheme_id'] = $row['packaging_scheme_id'] ?? null;
+            // 旧客户端只提交 text，新客户端也可以单独更新实耗配置。仅同一节点合并未提交的参数。
+            $parameters = $row['parameters'] ?? [];
+            $legacyType = $row['shipment_operation_type'] ?? null;
+            if ($existing && (int) $existing->operation_id === (int) $row['operation_id']
+                && $existing->execution_context === $row['execution_context']) {
+                $previousParameters = $existing->parameters ?? [];
+                // 旧客户端可通过改类型切换语义，未传类型的局部编辑则保留原组合和显式实耗配置。
+                if (! array_key_exists('shipment_operation_type', $row)) {
+                    $legacyType = $existing->shipment_operation_type;
+                } elseif ($existing->shipment_operation_type !== $legacyType) {
+                    unset($previousParameters['capabilities']);
+                }
+                $parameters = array_replace($previousParameters, $parameters);
+            }
+            $row = array_replace($row, $this->operationSettings($parameters, $row['execution_context'], $legacyType,
+                $row['quality_mode'] ?? $existing?->quality_mode ?? 'none'));
             unset($row['output_item_id']);
             $row['packaging_materials'] = $row['packaging_materials'] ?? [];
             \Illuminate\Support\Facades\Validator::make(['materials' => $row['packaging_materials']], [
@@ -832,28 +1030,19 @@ class ProductionMasterDataService
                 'component_item_id' => (int) $material['component_item_id'],
                 'base_qty_per_output_unit' => (string) $material['base_qty_per_output_unit'],
             ], array_values($row['packaging_materials']));
-            if ($row['shipment_operation_type'] === 'packing' && empty($row['packaging_scheme_id'])) throw ValidationException::withMessages(['operations' => '打包工序必须选择包装方案。']);
-            if ($row['execution_context'] === 'shipment' && $row['shipment_operation_type'] !== 'packing'
-                && (! empty($row['packaging_scheme_id']) || $row['packaging_materials'] !== [])) throw ValidationException::withMessages(['operations' => '只有打包工序可以配置包装方案和包装用料。']);
-            if ($row['execution_context'] === 'production' && (! empty($row['packaging_scheme_id']) || $row['packaging_materials'] !== [])) throw ValidationException::withMessages(['operations' => '生产工序不能配置发货包装方案或包装用料。']);
+            $this->validatePackaging($row);
             if ($row['execution_context'] === 'shipment' && ($row['material_supply_rules'] ?? []) !== []) throw ValidationException::withMessages(['operations' => '包装用料按基础单位数量配置，不能混用生产BOM用量占比。']);
         }
         unset($row);
         // 工序不指定产出物料：只有最后一道车间工序可以入库，入的是工单物料本身。
-        $lastProduction = collect($rows)->where('execution_context', 'production')->max(fn ($row) => (int) $row['sequence']);
+        $lastProduction = $this->lastProductionSequence(collect($rows));
         foreach ($rows as $row) {
             if ($row['execution_context'] === 'production' && (int) $row['sequence'] !== (int) $lastProduction
                 && in_array($row['output_mode'] ?? 'flow_only', ['warehouse_optional', 'warehouse_required'], true)) {
                 throw ValidationException::withMessages(['operations' => '只有最后一道车间工序可以入库（产出本物料）。中间半成品请建成独立物料，在 BOM 中作为子件单独开工单；不入库的设为虚拟件。']);
             }
         }
-        $stageIds = collect($rows)->pluck('production_stage_id')->filter()->unique();
-        $schemeIds = collect($rows)->pluck('packaging_scheme_id')->filter()->unique();
-        if (ProductionStage::whereIn('id', $stageIds)->where('status', 'enabled')->count() !== $stageIds->count()
-            || ProductionPackagingScheme::whereIn('id', $schemeIds)->where('status', 'enabled')->count() !== $schemeIds->count()) throw ValidationException::withMessages(['operations' => '存在无效或停用的阶段/包装方案。']);
-        $packingComponentIds = collect($rows)->flatMap(fn ($row) => $row['packaging_materials'] ?? [])->pluck('component_item_id')->unique();
-        $this->assertProductionItems($packingComponentIds->all(), 'operations');
-        if (Item::whereIn('id', $packingComponentIds)->where('status', 'enabled')->count() !== $packingComponentIds->count()) throw ValidationException::withMessages(['operations' => '包装用料包含无效或已停用物料。']);
+        $this->validatePackagingReferences(collect($rows));
         $sequences = collect($rows)->pluck('sequence');
         if ($sequences->duplicates()->isNotEmpty()) throw ValidationException::withMessages(['operations' => '同一路线的工序顺序号不能重复。']);
         $enabled = ProductionOperation::whereIn('id', collect($rows)->pluck('operation_id'))->where('status', 'enabled')->count();
@@ -864,6 +1053,7 @@ class ProductionMasterDataService
             throw ValidationException::withMessages(['operations' => '工序用料包含不存在或已停用的物料。']);
         }
         $removedIds = $previous->keys()->diff(array_keys($retainedIds));
+        $this->assertConditionBindings($routing, $previous, $rows, $removedIds->all());
         if ($removedIds->isNotEmpty()) {
             // 仅清理真正删除节点的关联；保留节点的 BOM 工时与提成仍引用原 ID。
             DB::table('erp_routing_operation_material_supply_rules')->whereIn('routing_operation_id', $previous->keys())
@@ -903,7 +1093,9 @@ class ProductionMasterDataService
             $savedRuleIds = [];
             foreach (($row['material_supply_rules'] ?? []) as $rule) {
                 $target = $savedBySequence->get((int) $rule['target_sequence']);
-                if (! $target) throw ValidationException::withMessages(['operations' => '物料供应规则的目标工序顺序不属于当前路线。']);
+                if (! $target || $target->execution_context !== 'production') {
+                    throw ValidationException::withMessages(['operations' => '物料供应规则只能分配到本路线的车间生产工序。']);
+                }
                 $requiresDelivery = ($rule['supply_mode'] ?? null) === 'dedicated_delivery';
                 if (array_key_exists('requires_delivery', $rule) && (bool) $rule['requires_delivery'] !== $requiresDelivery) {
                     throw ValidationException::withMessages(['operations' => '是否配送必须与物料供应方式保持一致。']);
@@ -927,8 +1119,69 @@ class ProductionMasterDataService
         $routing->unsetRelation('operations');
     }
 
+    /** 条件动作在 JSON 中引用节点，不能像工时基准一样随删除清理，也不能沿用到另一道工序。 */
+    private function assertConditionBindings(ProductionRouting $routing, \Illuminate\Support\Collection $previous, array $rows, array $removedIds): void
+    {
+        $changed = array_fill_keys($removedIds, true);
+        $stocking = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            $old = $previous->get($id);
+            if (! $old) continue;
+            if ((int) $old->operation_id !== (int) $row['operation_id'] || $old->execution_context !== $row['execution_context']) {
+                $changed[$id] = true;
+            } elseif ($old->output_mode === 'flow_only' && ($row['output_mode'] ?? 'flow_only') !== 'flow_only') {
+                $stocking[$id] = true;
+            }
+        }
+        if (! $changed && ! $stocking) return;
+        $rules = BomConditionRule::query()->join('erp_boms as bom', 'bom.id', '=', 'erp_bom_condition_rules.bom_id')
+            ->where('bom.routing_id', $routing->id)->sharedLock()->get(['rule_name', 'actions_json']);
+        foreach ($rules as $rule) {
+            foreach ($rule->actions_json as $action) {
+                $id = $action['routing_operation_id'] ?? 0;
+                if (isset($changed[$id]) || (isset($stocking[$id]) && $action['type'] === 'exclude_operation')) {
+                    throw ValidationException::withMessages(['operations' => "工序已被 BOM 条件规则【{$rule->rule_name}】引用，请先调整规则再删除、更换工序或改为入库。"]);
+                }
+            }
+        }
+    }
+
+    private function validatePackaging(array|ProductionRoutingOperation $node): void
+    {
+        $scheme = data_get($node, 'packaging_scheme_id');
+        if (data_get($node, 'execution_context') === 'shipment' && ShipmentOperationCapabilities::requiresPackaging($node)) {
+            if (! $scheme) throw ValidationException::withMessages(['operations' => '包装作业必须选择包装方案。']);
+        } elseif ($scheme || data_get($node, 'packaging_materials')) {
+            throw ValidationException::withMessages(['operations' => '只有开启包装作业的发货工序可以配置包装方案和参考材料。']);
+        }
+    }
+
+    private function validatePackagingReferences(\Illuminate\Support\Collection $rows): void
+    {
+        $schemeIds = $rows->pluck('packaging_scheme_id')->filter()->unique();
+        if ($schemeIds->isEmpty()) return;
+        if (ProductionPackagingScheme::whereIn('id', $schemeIds)->where('status', 'enabled')->orderBy('id')->sharedLock()->pluck('id')->count() !== $schemeIds->count()) {
+            throw ValidationException::withMessages(['operations' => '存在无效或停用的包装方案。']);
+        }
+        $ids = $rows->flatMap(fn ($row) => $row['packaging_materials'] ?? [])->pluck('component_item_id')->unique();
+        $this->assertProductionItems($ids->all(), 'operations');
+        if (Item::whereIn('id', $ids)->where('status', 'enabled')->count() !== $ids->count()) {
+            throw ValidationException::withMessages(['operations' => '包装用料包含无效或已停用物料。']);
+        }
+    }
+
     private function validateRoutingExecution(ProductionRouting $routing): void
     {
+        $stages = $this->routingStages($routing->operations->pluck('production_stage_id'));
+        foreach ($routing->operations as $operation) {
+            $stage = $this->enabledStage($stages, $operation->production_stage_id, $operation->sequence);
+            // 草稿期间允许修改阶段归属，直接启用时不能把旧供料或包装配置无声带入另一种业务。
+            if ($operation->execution_context !== $stage->execution_context) {
+                throw ValidationException::withMessages(['operations' => "阶段【{$stage->name}】的业务环节已变化，请重新编辑路线，确认工序配置并保存后再启用。"]);
+            }
+        }
+        $this->lastProductionSequence($routing->operations);
         $routing->loadMissing(['applicabilities.item', 'operations.materialSupplyRules.componentItem']);
         $this->assertRoutingManagementScope($routing);
         $scopes = $routing->applicabilities;
@@ -941,12 +1194,14 @@ class ProductionMasterDataService
             ->contains(fn ($scope) => ! app(ShipmentDirectSourcePolicy::class)->allowsShipmentOnlyRouting($scope->item))) {
             throw ValidationException::withMessages(['operations' => '自制物料的工艺路线必须至少包含一道生产工序；外购物料的独立发货路线可按物料或类目配置。']);
         }
-        $firstShipment = $routing->operations->where('execution_context', 'shipment')->min('sequence');
-        if ($firstShipment !== null && $production->isNotEmpty() && $production->max('sequence') >= $firstShipment) throw ValidationException::withMessages(['operations' => '发货包装工序必须排在生产工序之后。']);
         foreach ($routing->operations as $operation) {
-            if (($operation->execution_context ?: 'production') === 'shipment' && ($operation->shipment_operation_type ?: 'packing') === 'packing'
-                && ! $operation->packaging_scheme_id) throw ValidationException::withMessages(['operations' => '打包工序必须选择包装方案。']);
+            // 直接启用存量草稿也要冻结能力，不能要求用户先手动重存一遍。
+            $operation->fill($this->operationSettings($operation->parameters, $operation->execution_context,
+                $operation->shipment_operation_type, $operation->quality_mode));
+            $this->validatePackaging($operation);
+            if ($operation->isDirty()) $operation->save();
         }
+        $this->validatePackagingReferences($routing->operations);
         // BOM 决定总需求量；路线只分配需求到工序。跨工序占比必须合计为一，避免重复备料。
         $rules = $routing->operations->flatMap(fn ($operation) => $operation->materialSupplyRules);
         foreach ($rules->groupBy('component_item_id') as $componentRules) {
@@ -1036,9 +1291,60 @@ class ProductionMasterDataService
         }
     }
 
+    private function assertSupplyRules(\Illuminate\Support\Collection $nodes): void
+    {
+        $production = $nodes->filter(fn ($row) => ($row->execution_context ?: 'production') === 'production');
+        $enabled = $defaults = 0;
+        $assignments = [];
+        foreach ($production as $node) {
+            $settings = $this->supplySettings($node->parameters, 'production');
+            $default = $settings['is_default_material_operation'];
+            if (! $settings['default_enabled']) {
+                if ($default) throw ValidationException::withMessages(['operations' => '默认跳过的工序不能设为默认接料工序']);
+                if (($node->output_mode ?: 'flow_only') !== 'flow_only') {
+                    throw ValidationException::withMessages(['operations' => '带有入库去向的工序不能设为默认跳过。']);
+                }
+            } else {
+                $enabled++;
+            }
+            if ($default && ++$defaults > 1) {
+                throw ValidationException::withMessages(['operations' => '同一条工艺路线最多只能设置一道默认接料工序。']);
+            }
+            foreach ($settings['category_supply_rules'] as $rule) $assignments[$rule['category_id']][] = $node;
+        }
+        if ($production->isNotEmpty() && ! $enabled) {
+            throw ValidationException::withMessages(['operations' => '工艺路线至少要保留一道默认启用的车间生产工序。']);
+        }
+        $targets = $production->keyBy('id');
+        foreach ($nodes as $node) {
+            foreach ($node->materialSupplyRules as $rule) {
+                if (! $targets->has($node->id) || ! $targets->has($rule->target_routing_operation_id)) {
+                    throw ValidationException::withMessages(['operations' => '物料供应规则只能分配到本路线的车间生产工序。']);
+                }
+            }
+        }
+        if (! $assignments) return;
+        // 只限制分类本身唯一，允许不同车间工序分别负责父分类与子分类。
+        $categories = DB::table('erp_item_categories')->whereIn('id', array_keys($assignments))
+            ->where('category_type', 'item')->where('management_scope', 'factory')
+            ->orderBy('id')->sharedLock()->get(['id', 'category_name', 'status'])->keyBy('id');
+        foreach ($assignments as $id => $owners) {
+            $category = $categories->get($id);
+            $name = $category?->category_name ?? "#{$id}";
+            if ($category?->status !== 'enabled') {
+                throw ValidationException::withMessages(['operations' => "物料分类【{$name}】已停用或不是有效的工厂物料分类，请重新选择。"]);
+            }
+            if (count($owners) > 1) {
+                $operation = $owners[0]->operation?->operation_name ?: "顺序 {$owners[0]->sequence}";
+                throw ValidationException::withMessages(['operations' => "物料分类【{$name}】已分配给工序【{$operation}】，不能重复分配。"]);
+            }
+        }
+    }
+
     private function assertRoutingManagementScope(ProductionRouting $routing): void
     {
         $routing->loadMissing(['operations.materialSupplyRules', 'applicabilities']);
+        $this->assertSupplyRules($routing->operations);
         $this->assertReportCategories($routing->operations);
         $categoryIds = $routing->applicabilities->where('scope_type', 'category')->pluck('item_category_id')->filter()->all();
         if ($categoryIds && \App\Models\Erp\ItemCategory::query()->whereIn('id', $categoryIds)->get()->contains(fn ($category) => $category->managementScope() !== 'factory'))
@@ -1060,7 +1366,7 @@ class ProductionMasterDataService
                 if ($existing->request_hash !== $hash || $existing->command_type !== $type) throw ValidationException::withMessages(['client_command_id' => '该请求标识已用于不同操作。']);
                 $model = $entityType === 'operation' ? ProductionOperation::class : ProductionRouting::class;
                 $entity = $model::findOrFail($existing->entity_id);
-                return $entityType === 'routing' ? $entity->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']) : $entity;
+                return $entityType === 'routing' ? $this->presentRouting($entity->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation'])) : $entity;
             }
             DB::table('erp_production_master_commands')->insert([
                 'client_command_id' => $id, 'command_type' => $type, 'entity_type' => $entityType,
@@ -1076,13 +1382,13 @@ class ProductionMasterDataService
             $responseSnapshot = ['id' => $entity->id];
             if ($type === 'configure_actual_materials') {
                 $responseSnapshot['business_version'] = $entity->business_version;
-                $responseSnapshot['actual_material_reports'] = $entity->operations->where('execution_context', 'production')
-                    ->mapWithKeys(fn ($row) => [$row->id => $row->parameters['actual_material_report'] ?? self::ACTUAL_MATERIAL_OFF]);
+                $responseSnapshot['actual_material_reports'] = $entity->operations
+                    ->mapWithKeys(fn ($row) => [$row->id => $this->snapshotParameters($row)['actual_material_report'] ?? null]);
             }
             DB::table('erp_production_master_commands')->where('client_command_id', $id)->update([
                 'entity_id' => $entity->id, 'response_snapshot' => json_encode($responseSnapshot, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION), 'updated_at' => now(),
             ]);
-            return $entity;
+            return $entityType === 'routing' ? $this->presentRouting($entity) : $entity;
             }, 5);
         } catch (QueryException $e) {
             if ((string) $e->getCode() !== '23000' && (int) ($e->errorInfo[1] ?? 0) !== 1062) throw $e;
@@ -1092,7 +1398,7 @@ class ProductionMasterDataService
             }
             $model = $entityType === 'operation' ? ProductionOperation::class : ProductionRouting::class;
             $entity = $model::findOrFail($existing->entity_id);
-            return $entityType === 'routing' ? $entity->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation']) : $entity;
+            return $entityType === 'routing' ? $this->presentRouting($entity->load(['product', 'sku', 'applicabilities.item:id,item_code,item_name,spec,item_type,management_scope', 'applicabilities.category:id,category_code,category_name', 'operations.operation'])) : $entity;
         }
     }
 
@@ -1132,6 +1438,9 @@ class ProductionMasterDataService
     private function operationDeletionReferences(?int $id = null): array
     {
         $queries = [
+            // 移除覆盖规则只会停用并保留版本历史，停用记录不再占用主档。
+            'share_rule' => DB::table('erp_production_share_rules as reference')
+                ->where('reference.scope_type', 'operation')->where('reference.status', 'enabled'),
             'routing' => DB::table('erp_production_routing_operations as reference'),
             // 回收站 BOM 的正式引用仍需保留；已软删的旧用料明细不阻止删除。
             'bom' => DB::table('erp_bom_item_operations as reference')->join('erp_bom_items as bi', 'bi.id', '=', 'reference.bom_item_id')->whereNull('bi.deleted_at'),
@@ -1140,8 +1449,9 @@ class ProductionMasterDataService
             'production' => DB::table('erp_mfg_work_order_operations as reference'),
             'shipment' => DB::table('erp_shipment_packing_operations as reference'),
         ];
-        foreach ($queries as $query) {
-            $id === null ? $query->whereColumn('reference.operation_id', 'erp_production_operations.id') : $query->where('reference.operation_id', $id);
+        foreach ($queries as $key => $query) {
+            $column = $key === 'share_rule' ? 'reference.scope_id' : 'reference.operation_id';
+            $id === null ? $query->whereColumn($column, 'erp_production_operations.id') : $query->where($column, $id);
         }
         return $queries;
     }
@@ -1158,7 +1468,7 @@ class ProductionMasterDataService
         return $operation;
     }
 
-    /** 工序被哪些路线和 BOM 引用，供停用前提醒。 */
+    /** 只返回覆盖规则的引用数量，工序查看权限不包含分摊详情。 */
     public function operationReferences(int $id, array $permissions, bool $superAdmin): array
     {
         $this->authorize($permissions, $superAdmin, 'production.operation.view');
@@ -1167,7 +1477,11 @@ class ProductionMasterDataService
             ->join('erp_production_routings as r', 'r.id', '=', 'ro.routing_id')
             ->where('ro.operation_id', $id)->whereIn('r.status', ['draft', 'active'])
             ->distinct()->orderBy('r.id')->get(['r.id', 'r.routing_no', 'r.routing_name', 'r.status']);
-        return ['routings' => $routings->map(fn ($r) => (array) $r)->all(), 'boms' => app(BomOperationBindingService::class)->referencesForOperation($id)];
+        return [
+            'routings' => $routings->map(fn ($r) => (array) $r)->all(),
+            'boms' => app(BomOperationBindingService::class)->referencesForOperation($id),
+            'share_rule_count' => $this->operationDeletionReferences($id)['share_rule']->count(),
+        ];
     }
 
     /** 停用工序的 BOM 规则：生效 BOM 引用时阻止；草稿 BOM 不阻止，停用后解除其绑定。 */

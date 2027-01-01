@@ -7,6 +7,7 @@ use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskNode;
 use App\Models\Erp\ApprovalBusinessObject;
 use App\Services\Erp\ApprovalBusinessObjectRegistry;
+use App\Services\Erp\ApprovalFieldWritePolicy;
 use App\Services\Erp\Contracts\ApprovalBusinessActionHandler;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -14,7 +15,10 @@ use Illuminate\Validation\ValidationException;
 
 class UpdateRegisteredFieldsAction implements ApprovalBusinessActionHandler
 {
-    public function __construct(private readonly ApprovalBusinessObjectRegistry $objects) {}
+    public function __construct(
+        private readonly ApprovalBusinessObjectRegistry $objects,
+        private readonly ApprovalFieldWritePolicy $writePolicy,
+    ) {}
 
     public function targets(ApprovalBusinessObject $object): array
     {
@@ -47,10 +51,18 @@ class UpdateRegisteredFieldsAction implements ApprovalBusinessActionHandler
         $handler = app(RegisteredFieldUpdateRegistry::class)->handlers($object)[$target['value']] ?? null;
         $businessId = $handler ? $handler->businessId($object, $task) : $task->business_id;
         $query = DB::table($target['table'])->where($target['primary_key'], $businessId);
-        $before = $query->lockForUpdate()->first(array_keys($payload));
+        // 历史登记只约束主键类型。若配置列无法唯一定位原单，不能任取一行或批量改写。
+        $matches = (clone $query)->lockForUpdate()->limit(2)->get(array_keys($payload));
+        if ($matches->count() > 1) throw ValidationException::withMessages(['completion_action' => '业务主键不能唯一定位原单，已停止回写。']);
+        $before = $matches->first();
         if (!$before) throw ValidationException::withMessages(['completion_action' => '要更新的业务记录已不存在。']);
         if ($handler) $handler->update($businessId, $payload, $operator, $task);
-        else $query->update($payload);
+        else {
+            // 更新时间只参与落库，审计前后值仍与配置的业务字段逐项对应。
+            $values = $payload;
+            if (DB::getSchemaBuilder()->hasColumn($target['table'], 'updated_at')) $values['updated_at'] = now();
+            $query->update($values);
+        }
         return ['target' => $target['value'], 'business_id' => $businessId, 'updated_fields' => array_keys($payload), 'before' => (array) $before, 'after' => (array) $query->first(array_keys($payload)), 'operated_by' => $operator];
     }
 
@@ -64,18 +76,25 @@ class UpdateRegisteredFieldsAction implements ApprovalBusinessActionHandler
             'updates.*.value' => ['present'],
         ])->validate();
         $writable = collect($target['fields'])->keyBy('value');
+        $handler = app(RegisteredFieldUpdateRegistry::class)->handlers($object)[$target['value']] ?? null;
         $columns = DB::table('information_schema.COLUMNS')->where('TABLE_SCHEMA', DB::connection()->getDatabaseName())
             ->where('TABLE_NAME', $target['table'])->get()->keyBy('COLUMN_NAME');
+        $uniqueColumns = $handler === null ? $this->writePolicy->uniqueColumns($target['table']) : [];
         $payload = [];
         foreach ($config['updates'] as $update) {
             $field = (string) ($update['field'] ?? '');
             if (!$writable->has($field)) throw ValidationException::withMessages(['completion_action' => '字段 '.$field.' 未注册为审批可写字段。']);
             $registered = (object) $writable[$field];
             $column = $columns->get($registered->source_path);
-            if (!$column || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $registered->source_path)
-                || in_array($registered->source_path, [$target['primary_key'], 'created_at', 'updated_at', 'deleted_at'], true)
-                || str_contains((string) $column->EXTRA, 'GENERATED')) {
+            if (!$column || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $registered->source_path)) {
                 throw ValidationException::withMessages(['completion_action' => '字段 '.$field.' 不是可更新的业务列。']);
+            }
+            // 仅服务端注册的专属处理器可按其白名单写入，直接回写每次都必须重查真实列。
+            if ($handler === null) {
+                $policy = $this->writePolicy->evaluate($column, $target['primary_key'], $uniqueColumns);
+                if (!$policy['allowed']) {
+                    throw ValidationException::withMessages(['completion_action' => '字段 '.$field.'：'.$policy['reason']]);
+                }
             }
             $rules = $column->IS_NULLABLE === 'YES' ? ['nullable'] : ['required'];
             $rules[] = match ($registered->type) {

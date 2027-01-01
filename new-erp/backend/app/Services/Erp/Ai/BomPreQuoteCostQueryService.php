@@ -7,7 +7,7 @@ namespace App\Services\Erp\Ai;
 use App\Domain\Finance\Money;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\{Bom, ProductionRouting};
-use App\Services\Erp\{BomExplosionEngine, BomOperationStandardService, BomPositionPerformanceService, ProductionMasterDataService, UnitConversionDomainService};
+use App\Services\Erp\{BomExplosionEngine, BomOperationStandardService, BomPositionPerformanceService, ProductionFinancialProjectionService, ProductionMasterDataService, UnitConversionDomainService};
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\{DB, Validator};
 use Illuminate\Validation\ValidationException;
@@ -40,7 +40,7 @@ final class BomPreQuoteCostQueryService
             'limit' => $integer.'|between:1,50',
         ])->validate();
 
-        return DB::transaction(function () use ($args) {
+        return DB::transaction(function () use ($args, $actor) {
             $query = $this->candidates($args);
             $total = (clone $query)->count();
             $page = (int) ($args['page'] ?? 1);
@@ -63,7 +63,15 @@ final class BomPreQuoteCostQueryService
                     'notes' => [$selection['block_reason'] ?: '默认 BOM 已变更，请重新查询。']];
             }
             try {
-                return $candidate + $this->calculate($selection['bom'], $candidate, $args);
+                $result = $this->calculate($selection['bom'], $candidate, $args);
+                // 成本分析权限允许核算批次总额，逐工序的计件金额和单价仍按生产金额权限投影。
+                if (!app(ProductionFinancialProjectionService::class)->canViewPiecePrices($actor)) {
+                    foreach ($result['operations'] as &$op) {
+                        if ($op['pricing_mode'] === 'fixed_piece_rate') $op['fixed_unit_price'] = $op['amount'] = null;
+                    }
+                    unset($op);
+                }
+                return $candidate + $result;
             } catch (WorkOrderDomainException|ValidationException $e) {
                 // 显式子版本失效、循环、虚拟件或下料尺寸错误均阻断整套估算，不能只计成功展开的路径。
                 return $candidate + ['status' => 'unavailable', 'is_complete' => false, 'notes' => [$e->getMessage()]];
@@ -114,11 +122,12 @@ final class BomPreQuoteCostQueryService
         $notes = [
             '按本批数量展开 BOM，含标准损耗和每批固定用量。单台成本为本批成本均摊。',
             '库存按在库数量加权，剔除不良和待处理数量，均价为零或负数的库存不参与分子和分母。采购取最新已过账入库或已审核订单的基本单位单价，同日优先入库。',
-            '拟报价为人民币含税商品单价，不含另收运费和包装费。各档提成按折后商品金额重算。',
+            '拟报价为人民币含税商品单价，不含另收运费和包装费。比例提成按折后商品金额重算，固定计件按整机或半成品件数乘单价，不随折扣变化。',
         ];
-        $missingLabor = $unconfigured || collect($operations)->contains(fn ($row) => $row['rate'] === null);
-        $needsQuote = $quote === null && collect($operations)->contains(fn ($row) => bccomp($row['rate'] ?? '0', '0', 6) > 0);
-        if ($missingLabor) $notes[] = '未配置工序计件定额的部分暂按 0 计，成本及各档毛利均为暂估。未用标准工时推算工资。';
+        $missingLabor = $unconfigured || collect($operations)->contains(fn ($row) => $this->missingLaborPrice($row));
+        $needsQuote = $quote === null && collect($operations)->contains(fn ($row) =>
+            $row['pricing_mode'] === 'sales_ratio' && bccomp($row['rate'] ?? '0', '0', 6) > 0);
+        if ($missingLabor) $notes[] = '缺少工序、有效计件单价或提成比例的部分暂按 0 计，成本及各档毛利均为暂估。未用标准工时推算工资。';
         if ($needsQuote) $notes[] = '尚无拟报价，比例提成待测算，当前只列已知成本。';
         if ($materials['missing_price_items']) $notes[] = '存在缺价物料，已知小计不含缺价项，无法给出完整成本。';
         $complete = !$materials['missing_price_items'] && !$missingLabor && !$needsQuote;
@@ -278,20 +287,39 @@ final class BomPreQuoteCostQueryService
                 $standard = $standards[$op->id];
                 $rows[] = ['operation_id' => $op->operation_id, 'operation_name' => $op->operation?->operation_name,
                     'routing_operation_id' => $op->id, 'execution_context' => $op->execution_context,
+                    'pricing_mode' => $standard['pricing_mode'], 'fixed_unit_price' => $standard['fixed_unit_price'],
                     'rate' => $standard['performance_rate'], 'source' => $standard['performance_source']];
             }
         }
-        // 半成品按根 BOM 位置整套计提。每个位置的比例已针对整机，不能再乘半成品件数或叠加其单卖比例。
         $unconfigured = $rows ? [] : [['item_id' => $itemId, 'item_name' => $bom->outputItem?->item_name, 'position_path' => '']];
-        foreach ($this->positions->freezePlan($bom)['positions'] as $path => $position) {
+        // freezePlan 只冻结计价规则，未保留位置用量。直接读同源位置树，避免按物料合并不同位置或重复乘父级用量。
+        $this->appendPositionOperations($this->positions->tree($bom, true)['positions'], $rows, $unconfigured);
+        return [$rows, $unconfigured];
+    }
+
+    private function appendPositionOperations(array $positions, array &$rows, array &$unconfigured): void
+    {
+        foreach ($positions as $position) {
+            $path = $position['position_path'];
             if (!$position['nodes']) {
                 $unconfigured[] = ['item_id' => $position['item_id'], 'item_name' => $position['item_name'], 'position_path' => $path];
             }
             foreach ($position['nodes'] as $node) {
-                $rows[] = $node + ['position_path' => $path, 'item_name' => $position['item_name'], 'execution_context' => 'production'];
+                $rows[] = $node['resolved'] + [
+                    'operation_id' => $node['operation_id'], 'operation_name' => $node['operation_name'], 'occurrence' => $node['occurrence'],
+                    'position_path' => $path, 'item_name' => $position['item_name'], 'execution_context' => 'production',
+                    'qty_per_root' => number_format($position['qty_per_root'], 6, '.', ''),
+                ];
             }
+            $this->appendPositionOperations($position['children'], $rows, $unconfigured);
         }
-        return [$rows, $unconfigured];
+    }
+
+    private function missingLaborPrice(array $op): bool
+    {
+        return $op['pricing_mode'] === 'fixed_piece_rate'
+            ? $op['fixed_unit_price'] === null || bccomp((string) $op['fixed_unit_price'], '0', 4) <= 0
+            : $op['rate'] === null;
     }
 
     private function scenario(?string $quote, int $quantity, string $factor, string $material, array $operations, bool $unpriced): array
@@ -300,9 +328,17 @@ final class BomPreQuoteCostQueryService
         $revenue = $price === null ? null : Money::normalize(bcmul($price, (string) $quantity, 6));
         $labor = '0.0000';
         foreach ($operations as &$op) {
-            $rate = $op['rate'];
-            $op['amount'] = $rate === null || ($revenue === null && bccomp($rate, '0', 6) > 0)
-                ? null : Money::settle(bcmul($revenue ?? '0', $rate, 12));
+            if ($this->missingLaborPrice($op)) {
+                $op['amount'] = null;
+            } elseif ($op['pricing_mode'] === 'fixed_piece_rate') {
+                // 位置比例已针对整机销售额，只有固定计件才乘该位置每台整机的需求件数。
+                $op['piece_qty'] = bcmul($op['qty_per_root'] ?? '1', (string) $quantity, 6);
+                $op['amount'] = Money::settle(bcmul((string) $op['fixed_unit_price'], $op['piece_qty'], 12));
+            } else {
+                $rate = $op['rate'];
+                $op['amount'] = $revenue === null && bccomp($rate, '0', 6) > 0
+                    ? null : Money::settle(bcmul($revenue ?? '0', $rate, 12));
+            }
             if ($op['amount'] !== null) $labor = Money::add($labor, $op['amount']);
         }
         unset($op);

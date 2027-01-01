@@ -105,7 +105,7 @@
         border
         size="small"
         row-key="id"
-        class="alert-table"
+        class="alert-table erp-scroll-columns"
         @selection-change="selected = $event"
         @row-click="viewDetail"
       >
@@ -189,11 +189,10 @@
         </el-table-column>
       </el-table>
       <div class="pager">
-        <span>共 {{ total }} 条</span>
         <el-pagination
           background
           small
-          layout="prev, pager, next, sizes, jumper"
+          layout="total, sizes, prev, pager, next"
           :current-page="page"
           :page-size="perPage"
           :page-sizes="[10, 20, 50, 100]"
@@ -310,14 +309,16 @@
               <template slot-scope="{ row }">{{ historyReason(row) }}</template>
             </el-table-column>
           </el-table>
-          <div v-if="historyTotal > historyPerPage" class="dialog-pager">
+          <div v-if="historyTotal > 10" class="dialog-pager">
             <el-pagination
               background
               small
-              layout="prev, pager, next"
+              layout="total, sizes, prev, pager, next"
+              :page-sizes="[10, 20, 50, 100]"
               :total="historyTotal"
               :page-size="historyPerPage"
               :current-page="historyPage"
+              @size-change="changeHistorySize"
               @current-change="loadDetailHistory"
             />
           </div>
@@ -469,6 +470,7 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import cachedPageRoute from '@/utils/cachedPageRoute'
 import { erpDateTime } from '../../../utils/dateTime'
 import { listInventoryAlerts, getInventoryAlert, markInventoryAlertRead, createPurchaseRequestFromInventoryAlert, getInventoryAlertPolicy, saveInventoryAlertPolicyBatch } from '@/api/erp/inventory'
 import { policyForm, readPolicyEditor, validPolicyForm, policyBatchPayload } from './inventoryAlertPolicyForm'
@@ -477,7 +479,7 @@ import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listItemCategories } from '@/api/erp/master'
 
 export default {
-  mixins: [createTabRefreshMixin(function () {
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
     if (!this.loading && !this.creating && !this.configSaving) this.load()
   })],
   name: 'InventoryAlertWorkbench',
@@ -565,6 +567,29 @@ export default {
     },
     configValid() {
       return validPolicyForm(this.configForm) && this.configOverrides.every(validPolicyForm)
+    }
+  },
+  watch: {
+    pageRoute: {
+      immediate: true,
+      handler(route) {
+        if (route.query.configure !== '1') return
+        // 历史书签可直达某个物料。等缓存页激活后再打开，消费参数以免切回标签时重复弹出。
+        this.$nextTick(() => {
+          if (this.$route !== route || this._tabDeactivated || this._isDestroyed) return
+          const query = { ...route.query }
+          const id = query.item_id
+          delete query.configure
+          delete query.item_id
+          this.$router.replace({ path: route.path, hash: route.hash, query }, () => {})
+          if (!this.canConfigure) return this.$message.warning('当前账号无库存预警配置权限')
+          if (this.configVisible || this.configSaving) return
+          if (id != null && (typeof id !== 'string' || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+            return this.$message.warning('预警配置地址无效，请在预警列表选择物料')
+          }
+          this.openConfiguration({ item_id: id ? Number(id) : null })
+        })
+      }
     }
   },
   created() {
@@ -690,6 +715,10 @@ export default {
     loadDetailHistory(page) {
       if (!this.creating && this.detailAlert.id) this.loadDetail(this.detailAlert.id, page)
     },
+    changeHistorySize(size) {
+      this.historyPerPage = size
+      this.loadDetailHistory(1)
+    },
     openConfigurationFromDetail() {
       if (!this.canConfigure || this.detailLoading) return
       const itemId = this.detailItem.id || this.detailAlert.item_id
@@ -699,7 +728,7 @@ export default {
     async openConfiguration(row) {
       if (!this.canConfigure) return
       let targetItemId = row && row.item_id ? row.item_id : null
-      if (!targetItemId && this.selected.length === 1) {
+      if (!row && this.selected.length === 1) {
         targetItemId = this.selected[0].item_id
       }
       this.configVisible = true
@@ -928,7 +957,14 @@ export default {
   overflow-wrap: anywhere;
   color: #008b4b;
 }
-.pager { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; color: #6b7280; font-size: 12px; }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 12px 16px;
+  color: #6b7280;
+  font-size: 12px;
+}
 
 /* 详情弹窗 */
 .detail-dialog-body { display: flex; flex-direction: column; gap: 12px; }
@@ -965,7 +1001,10 @@ export default {
 .scale-track em { position: absolute; top: -2px; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 8px solid #111827; transform: translateX(-50%); }
 .scale-labels { display: flex; justify-content: space-between; font-size: 11px; color: #6b7280; margin-top: 6px; }
 .history-panel h4 { margin-bottom: 8px; }
-.dialog-pager { padding-top: 8px; text-align: right; }
+.dialog-pager {
+  justify-content: flex-end;
+  padding-top: 8px;
+}
 
 /* 配置弹窗 */
 .config-dialog-body { display: flex; flex-direction: column; gap: 14px; }
@@ -1025,6 +1064,7 @@ export default {
 .page-head,
 .pager,
 .pager ::v-deep .el-pagination,
+.dialog-pager ::v-deep .el-pagination,
 .dialog-pager {
   display: flex;
   flex-wrap: wrap;

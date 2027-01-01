@@ -43,7 +43,7 @@ export async function exportDaily(title, sheets) {
   xlsx.writeFile(book, title + '.xlsx')
 }
 
-export function pickCurrencyAmount(amounts, currency = 'CNY') {
+export function pickCurrencyAmount(amounts, currency) {
   if (!amounts || typeof amounts !== 'object') return 0
   if (amounts[currency] != null) return Number(amounts[currency]) || 0
   return 0

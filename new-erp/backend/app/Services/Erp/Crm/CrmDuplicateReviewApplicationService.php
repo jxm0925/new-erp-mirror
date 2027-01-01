@@ -37,6 +37,59 @@ final class CrmDuplicateReviewApplicationService
             ? $this->present($review, $actor) : null;
     }
 
+    /** 只对当页的最新申请做权限和实时查重，不能在最新申请不可见时回退到更早的一条。 */
+    public function forLeads(array $ids, object $actor, bool $permissionsOnly = false): array
+    {
+        if (!$ids) return [];
+        $latest = CrmDuplicateReview::query()->where('subject_type', 'lead')->whereIn('subject_id', $ids)
+            ->groupBy('subject_id')->selectRaw('MAX(id)');
+        $reviews = CrmDuplicateReview::query()->whereIn('id', $latest)->get();
+        if ($reviews->isEmpty()) return [];
+        $customerIds = $reviews->flatMap(fn ($review) => [
+            $review->resolved_customer_id, $review->input_snapshot['target_customer_id'] ?? null,
+        ])->filter()->unique()->values();
+        $customers = $customerIds->isEmpty() ? collect() : SalesCustomer::query()->whereIn('id', $customerIds)->get()->keyBy('id');
+        $departments = [];
+        $owners = $customers->filter(fn ($customer) => !$customer->owner_department_legacy_id && $customer->owner_legacy_id)
+            ->pluck('owner_legacy_id')->unique()->values();
+        if ($owners->isNotEmpty()) {
+            // 与负责销售单查的部门顺序一致，优先销售员档案，其次首个账号部门。
+            $staff = DB::table('erp_business_staff')->where('staff_type', 'sales')->whereIn('user_legacy_id', $owners)
+                ->pluck('department_legacy_id', 'user_legacy_id');
+            $accounts = DB::table('erp_department_users')->whereIn('user_legacy_id', $owners)->orderBy('id')
+                ->get(['user_legacy_id', 'department_legacy_id'])->groupBy('user_legacy_id');
+            foreach ($owners as $owner) {
+                $dept = $staff->get($owner) ?: $accounts->get($owner)?->first()?->department_legacy_id;
+                $departments[$owner] = $dept ? (int) $dept : null;
+            }
+        }
+
+        $page = ['customers' => $customers, 'departments' => $departments];
+        $inputs = $matches = $visible = [];
+        foreach ($reviews as $review) {
+            $canResolve = $this->canResolve($review, $actor, false, $page);
+            if (!$canResolve && (int) $review->applicant_legacy_id !== (int) $actor->legacy_id) continue;
+            $visible[] = $review;
+            $page['canResolve'][$review->id] = $canResolve;
+            if (($review->input_snapshot['purpose'] ?? 'duplicate') === 'collaboration') $matches[$review->id] = $review->matches;
+            else $inputs[$review->id] = $review->input_snapshot;
+        }
+        if (!$visible) return [];
+        // 工作台只展示核实按钮，无需重新查重、读取候选客户资料。
+        if ($permissionsOnly) {
+            $result = [];
+            foreach ($visible as $review) {
+                $result[$review->subject_id] = ['can_resolve' => $review->status === 'pending' && $page['canResolve'][$review->id]];
+            }
+            return $result;
+        }
+        $page['abilities'] = $this->customers->abilitiesForMany($customers, $actor);
+        $page['matches'] = $this->dedupe->presentMany($matches + $this->dedupe->matchMany($inputs), $actor);
+        $result = [];
+        foreach ($visible as $review) $result[$review->subject_id] = $this->presentReview($review, $actor, $page);
+        return $result;
+    }
+
     public function create(array $payload, object $actor): CrmDuplicateReview
     {
         $data = Validator::make($payload, [
@@ -55,6 +108,10 @@ final class CrmDuplicateReviewApplicationService
         return DB::transaction(function () use ($data, $actor) {
             abort_unless($this->assignments->activeAccount((int) $actor->legacy_id), 403, '当前账号已停用。');
             $purpose = $data['purpose'];
+            // 协作申请通过后授予客户跟进范围，不能仅凭客户菜单或销售档案发起申请。
+            if ($purpose === 'collaboration') {
+                abort_unless($this->assignments->hasPermission($actor, 'crm.lead.follow'), 403, '没有申请客户跟进协作的权限。');
+            }
             $snapshot = array_intersect_key($data['input_snapshot'] ?? [], array_flip(['customer_kind', 'customer_name', 'phones', 'wechat', 'email',
                 'credit_code', 'region_id', 'full_address', 'detail_address', 'platform_legacy_id', 'platform_buyer_id']));
             $source = $this->subject($data, $actor);
@@ -190,34 +247,47 @@ final class CrmDuplicateReviewApplicationService
 
     public function present(CrmDuplicateReview $review, object $actor): array
     {
+        return $this->presentReview($review, $actor, null);
+    }
+
+    private function presentReview(CrmDuplicateReview $review, object $actor, ?array $page): array
+    {
         $snapshot = $review->input_snapshot;
-        $matches = ($snapshot['purpose'] ?? 'duplicate') === 'collaboration' ? $review->matches
-            : $this->dedupe->match($snapshot, $review->subject_type === 'customer' ? $review->subject_id : null);
+        if ($page === null) {
+            $matches = ($snapshot['purpose'] ?? 'duplicate') === 'collaboration' ? $review->matches
+                : $this->dedupe->match($snapshot, $review->subject_type === 'customer' ? $review->subject_id : null);
+            $presented = $this->dedupe->present($matches, $actor);
+        } else {
+            $presented = $page['matches'][$review->id];
+        }
         $safeSnapshot = $snapshot;
         if (($snapshot['purpose'] ?? 'duplicate') === 'duplicate' && (int) $review->applicant_legacy_id !== (int) $actor->legacy_id) {
             $safeSnapshot['phones'] = array_map(fn ($p) => mb_strlen((string) $p) >= 7 ? mb_substr((string) $p, 0, 3).'****'.mb_substr((string) $p, -4) : (string) $p, $snapshot['phones'] ?? []);
         }
-        $resolvedCustomer = $review->resolved_customer_id ? SalesCustomer::query()->find($review->resolved_customer_id) : null;
+        $resolvedCustomer = $page !== null ? $page['customers']->get($review->resolved_customer_id)
+            : ($review->resolved_customer_id ? SalesCustomer::query()->find($review->resolved_customer_id) : null);
         $resolved = $resolvedCustomer ? array_replace($this->customers->masked($resolvedCustomer), [
-            'visible' => $this->customers->relation($resolvedCustomer, $actor) !== null,
-            'owner_department_name' => $this->customers->departmentName($this->customerDepartment($resolvedCustomer)),
+            'visible' => $page !== null ? $page['abilities'][$resolvedCustomer->id]['view'] : $this->customers->relation($resolvedCustomer, $actor) !== null,
+            'owner_department_name' => $this->customers->departmentName($this->customerDepartment($resolvedCustomer, false, $page)),
         ]) : null;
         return $review->only(['id', 'subject_type', 'subject_id', 'status', 'review_department_legacy_id', 'source_channel', 'applicant_legacy_id', 'applicant_name',
             'application_note', 'resolved_customer_id', 'resolver_name', 'resolved_at', 'note', 'version', 'created_at'])
             + ['purpose' => $snapshot['purpose'] ?? 'duplicate', 'input_snapshot' => $safeSnapshot,
                 'review_department_name' => $this->customers->departmentName($review->review_department_legacy_id),
-                'matches' => $this->dedupe->present($matches, $actor), 'resolved_customer' => $resolved,
-                'can_resolve' => $review->status === 'pending' && $this->canResolve($review, $actor)];
+                'matches' => $presented, 'resolved_customer' => $resolved,
+                'can_resolve' => $review->status === 'pending' && ($page['canResolve'][$review->id] ?? $this->canResolve($review, $actor))];
     }
 
-    private function canResolve(CrmDuplicateReview $review, object $actor, bool $lock = false): bool
+    private function canResolve(CrmDuplicateReview $review, object $actor, bool $lock = false, ?array $page = null): bool
     {
         $action = ($review->input_snapshot['purpose'] ?? 'duplicate') === 'collaboration' ? 'collab' : 'verify';
         $departmentId = $review->review_department_legacy_id;
         if ($action === 'collab') {
-            $customer = SalesCustomer::query()->when($lock, fn ($q) => $q->lockForUpdate())->find((int) ($review->input_snapshot['target_customer_id'] ?? 0));
+            $target = (int) ($review->input_snapshot['target_customer_id'] ?? 0);
+            $customer = !$lock && $page !== null ? $page['customers']->get($target)
+                : SalesCustomer::query()->when($lock, fn ($q) => $q->lockForUpdate())->find($target);
             if (!$customer) return false;
-            $departmentId = $this->customerDepartment($customer, $lock);
+            $departmentId = $this->customerDepartment($customer, $lock, $page);
         }
         if (!$departmentId && $this->auth->isSuperAdmin($actor)) return $this->assignments->activeAccount((int) $actor->legacy_id, $lock);
         if ($lock) { $this->assignments->assert($actor, $action, $departmentId, $review->source_channel); return true; }
@@ -228,7 +298,9 @@ final class CrmDuplicateReviewApplicationService
     {
         $id = $data['subject_id'] ?? null;
         if ($data['subject_type'] === 'lead') {
-            abort_unless($id && $this->assignments->hasPermission($actor, 'crm.lead.view'), 403, '无线索申请权限。');
+            abort_unless($id && $this->assignments->hasPermission($actor, 'crm.lead.view')
+                && ($this->assignments->hasPermission($actor, 'crm.lead.create') || $this->assignments->hasPermission($actor, 'crm.lead.edit')),
+                403, '无线索申请权限。');
             $lead = CrmLead::query()->lockForUpdate()->findOrFail($id);
             abort_unless((int) $lead->created_by_legacy_id === (int) $actor->legacy_id || $this->auth->isSuperAdmin($actor), 403, '只能提交本人录入线索的核实申请。');
             abort_unless(in_array($lead->status, ['draft', 'pending_review'], true), 422, '当前线索状态不能提交核实。');
@@ -262,10 +334,12 @@ final class CrmDuplicateReviewApplicationService
         return $customer ? ($this->customerDepartment($customer, $lock) ?? $fallback) : $fallback;
     }
 
-    private function customerDepartment(SalesCustomer $customer, bool $lock = false): ?int
+    private function customerDepartment(SalesCustomer $customer, bool $lock = false, ?array $page = null): ?int
     {
-        return $customer->owner_department_legacy_id ? (int) $customer->owner_department_legacy_id
-            : ($customer->owner_legacy_id ? $this->staff->departmentOf((int) $customer->owner_legacy_id, $lock) : null);
+        if ($customer->owner_department_legacy_id) return (int) $customer->owner_department_legacy_id;
+        if (!$customer->owner_legacy_id) return null;
+        if (!$lock && $page !== null) return $page['departments'][$customer->owner_legacy_id] ?? null;
+        return $this->staff->departmentOf((int) $customer->owner_legacy_id, $lock);
     }
 
     private function actorName(object $actor): ?string { return ($actor->nickname ?? null) ?: ($actor->username ?? null); }

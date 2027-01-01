@@ -126,21 +126,21 @@
               <el-col :xs="24" :sm="12">
                 <el-form-item label="客户等级">
                   <el-select v-model="form.customer_grade" filterable allow-create clearable placeholder="未填写" style="width:100%">
-                    <el-option v-for="item in gradeOptions" :key="item" :label="item" :value="item" />
+                    <el-option v-for="item in profileOptions.customer_grade" :key="item" :label="item" :value="item" />
                   </el-select>
                 </el-form-item>
               </el-col>
               <el-col :xs="24" :sm="12">
                 <el-form-item label="行业">
                   <el-select v-model="form.industry" filterable allow-create clearable placeholder="未填写" style="width:100%">
-                    <el-option v-for="item in industryOptions" :key="item" :label="item" :value="item" />
+                    <el-option v-for="item in profileOptions.industry" :key="item" :label="item" :value="item" />
                   </el-select>
                 </el-form-item>
               </el-col>
               <el-col :xs="24" :sm="12">
                 <el-form-item label="年采购力">
                   <el-select v-model="form.purchasing_power" clearable placeholder="未填写" style="width:100%">
-                    <el-option v-for="item in purchasingOptions" :key="item" :label="item" :value="item" />
+                    <el-option v-for="item in profileOptions.purchasing_power" :key="item" :label="item" :value="item" />
                   </el-select>
                 </el-form-item>
               </el-col>
@@ -227,10 +227,11 @@
                   v-model="address.region_id"
                   :disabled="saving"
                   :legacy-label="[address.country, address.province, address.city, address.district].filter(Boolean).join(' / ')"
+                  @path-change="regionChanged(address, $event)"
                 />
               </el-col>
               <el-col :xs="24" :sm="24">
-                <el-input v-model.trim="address.detail_address" size="small" placeholder="详细地址（如街道、门牌号等，必填）" />
+                <el-input v-model.trim="address.detail_address" size="small" maxlength="500" placeholder="街道、门牌号等（选填，不含省市区）" @input="discardRecognizedAddress(address)" />
               </el-col>
             </el-row>
           </article>
@@ -321,10 +322,9 @@
 
 <script>
 import { createSalesCustomer, getSalesCustomer, updateSalesCustomer } from '@/api/erp/sales'
-import { getCrmProgressCatalog } from '@/api/erp/crm'
 import { businessLineOptions } from '@/utils/crmProgress'
 import { clearCreatePageReservation, reserveForCreatePage } from '@/utils/documentNumberReservation'
-import { customerProfileOptions } from '@/utils/customerProfileOptions'
+import { customerProfileOptions, loadCustomerCatalog } from '@/utils/customerProfileOptions'
 import CustomerRegionSelect from './CustomerRegionSelect.vue'
 import CrmIdentityReviewDialog from '@/components/crm/CrmIdentityReviewDialog.vue'
 
@@ -403,14 +403,14 @@ export default {
     numberReservation: null,
     rawInputText: '',
     recognizedCustomerName: '',
+    recognizedAddress: null,
+    regionNames: new WeakMap(),
     duplicate: { visible: false, rows: [], message: '', requiresConfirmation: false, reason: '', picking: null },
-    gradeOptions: customerProfileOptions.customer_grade,
-    industryOptions: customerProfileOptions.industry,
-    purchasingOptions: customerProfileOptions.purchasing_power,
     crmCatalog: {},
     form: blankForm()
   }),
   computed: {
+    profileOptions() { return this.crmCatalog.customer_profile_options || customerProfileOptions() },
     businessLineOptions() {
       const department = this.form.id ? this.form.owner_department_legacy_id : this.crmCatalog.customer_owner_department_legacy_id
       return businessLineOptions(this.crmCatalog, department || null, this.form.business_lines)
@@ -434,15 +434,13 @@ export default {
     }
   },
   methods: {
-    async loadBusinessLines(session) {
-      const token = localStorage.getItem('erp_token')
+    async loadOptions(session) {
       try {
-        const { data } = await getCrmProgressCatalog()
+        const catalog = await loadCustomerCatalog()
         if (session !== this.openSession || !this.innerVisible) return
-        if (token !== localStorage.getItem('erp_token')) throw new Error('登录会话已变化')
-        this.crmCatalog = data.data || data
-      } catch (error) {
-        if (session === this.openSession && this.innerVisible) this.$message.error('业务线选项加载失败，请重新打开客户窗口')
+        this.crmCatalog = catalog
+      } catch {
+        if (session === this.openSession && this.innerVisible) this.$message.error('客户属性与业务线选项加载失败，请重新打开客户窗口')
       }
     },
     requestDuplicateReview(row) {
@@ -464,6 +462,7 @@ export default {
     openForm(defaultKind = 'individual') {
       this.openSession += 1
       this.form = blankForm(defaultKind)
+      this.recognizedAddress = null
       this.crmCatalog = {}
       this.numberReservation = null
       this.rawInputText = ''
@@ -477,7 +476,7 @@ export default {
       const session = this.openSession
       this.loading = true
       try {
-        const [reservation] = await Promise.all([reserveForCreatePage('customer', '/sales/customers/create'), this.loadBusinessLines(session)])
+        const [reservation] = await Promise.all([reserveForCreatePage('customer', '/sales/customers/create'), this.loadOptions(session)])
         if (session !== this.openSession || !this.innerVisible) return
         this.numberReservation = reservation
         this.form.customer_code = reservation.document_no
@@ -493,7 +492,7 @@ export default {
       const session = this.openSession
       this.loading = true
       try {
-        const [{ data }] = await Promise.all([getSalesCustomer(id), this.loadBusinessLines(session)])
+        const [{ data }] = await Promise.all([getSalesCustomer(id), this.loadOptions(session)])
         if (session !== this.openSession || !this.innerVisible) return
         if (!(data.abilities && data.abilities.edit)) {
           this.innerVisible = false
@@ -510,7 +509,7 @@ export default {
           contacts: (data.contacts || []).filter(item => item.status !== 'disabled').map(item => ({ ...item, localId: `contact-${item.id}` })),
           addresses: (data.addresses || []).filter(item => item.status !== 'disabled').map(item => ({ ...item, localId: `address-${item.id}` }))
         }
-      } catch (err) {
+      } catch {
         if (session !== this.openSession || !this.innerVisible) return
         this.$message.error('客户档案加载失败')
         this.innerVisible = false
@@ -521,6 +520,7 @@ export default {
     handleClosed() {
       if (this.innerVisible) return
       this.form = blankForm()
+      this.recognizedAddress = null
       this.numberReservation = null
       this.rawInputText = ''
       this.recognizedCustomerName = ''
@@ -574,6 +574,29 @@ export default {
         is_default: !!selected && localId === selected.localId,
         status: item.status || 'enabled'
       }))
+    },
+    regionChanged(address, path) {
+      this.regionNames.set(address, path.map(item => item.name))
+      this.applyRecognizedAddress(address)
+    },
+    discardRecognizedAddress(address) {
+      if (this.recognizedAddress?.row === address) this.recognizedAddress = null
+    },
+    applyRecognizedAddress(address) {
+      if (this.recognizedAddress?.row !== address) return
+      // 仅拆除快捷粘贴文本中与所选地区完全相符的前缀。手填街道和历史地址不参与拆分。
+      const raw = this.recognizedAddress.text
+      const [country, ...region] = this.regionNames.get(address) || []
+      let detail = country && raw.startsWith(country) ? raw.slice(country.length).trim() : raw
+      for (const name of region) {
+        if (!detail.startsWith(name)) {
+          detail = raw
+          break
+        }
+        detail = detail.slice(name.length).trim()
+      }
+      // 只选到国家或省时不能把“中国银行”“山东省立医院”等地名误拆成街道。
+      address.detail_address = detail && region.length < 2 ? raw : detail
     },
     recognizeInfo(value) {
       const raw = String(value || '').replace(/[，,]/g, ' ').replace(/\s+/g, ' ').trim()
@@ -635,7 +658,8 @@ export default {
         if (name) addr.receiver_name = name
         if (phone) addr.receiver_phone = phone
         if (address) {
-          addr.detail_address = address
+          this.recognizedAddress = { row: addr, text: address }
+          this.applyRecognizedAddress(addr)
         }
       }
     },
@@ -669,8 +693,8 @@ export default {
       if (this.form.contacts.some(item => !item.contact_name)) {
         return this.$message.warning('请填写联系人姓名或删除空白行')
       }
-      if (this.form.addresses.some(item => !item.receiver_name || !item.detail_address)) {
-        return this.$message.warning('请完整填写收货人和详细地址或删除空白行')
+      if (this.form.addresses.some(item => !item.receiver_name || (!item.id && !item.region_id))) {
+        return this.$message.warning('请填写收货人并选择收货地区，或删除空白行')
       }
 
       const session = this.openSession
@@ -781,6 +805,13 @@ export default {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+/* Element 14px 列间距在行两侧各产生 7px 负边距，保留相同的输入框对齐并让行落在表单内。 */
+.form-section > .el-form {
+  box-sizing: border-box;
+  padding-inline: 7px;
+  margin-inline: -7px;
+  min-width: 0;
 }
 .form-section-title {
   display: flex;

@@ -274,19 +274,13 @@ class LegacySsoService
     {
         $groups = is_array($identity['auth_groups'] ?? null) ? $identity['auth_groups'] : [];
         $groupNames = array_values(array_filter(array_map(fn ($row) => trim((string) ($row['name'] ?? '')), $groups)));
-        $groupText = implode(' ', $groupNames);
         $departments = is_array($identity['departments'] ?? null) ? $identity['departments'] : [];
         $isPrincipal = collect($departments)->contains(fn ($row) => (bool) ($row['is_principal'] ?? false));
 
-        return match (true) {
-            ($identity['username'] ?? '') === 'admin',
-            in_array('Admin group', $groupNames, true),
-            (bool) ($identity['is_super_admin'] ?? false) => 'admin',
-            str_contains($groupText, '销售负责人') || str_contains(strtolower($groupText), 'sales manager') => 'sales_manager',
-            $isPrincipal => 'department_principal',
-            (bool) ($identity['is_sales'] ?? false) => 'sales_user',
-            default => 'production_operator',
-        };
+        return app(SystemSettingService::class)->ssoRole(
+            (string) ($identity['username'] ?? ''), $groupNames, (bool) ($identity['is_super_admin'] ?? false),
+            $isPrincipal, (bool) ($identity['is_sales'] ?? false)
+        );
     }
 
     private function previousProjectedRole(?object $user, bool $wasPrincipal): ?string

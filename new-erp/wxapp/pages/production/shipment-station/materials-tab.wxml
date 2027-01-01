@@ -1,17 +1,25 @@
-<view wx:if="{{!operation.id}}" class="mt-card mt-muted">请先在“打包作业”勾选商品并开始打包，再领用包装材料与核对齐套</view>
+<import src="./actual-materials.wxml" />
+<view wx:if="{{!operation.id}}" class="mt-card mt-muted">请先在“{{stationName}}作业”勾选商品并开始作业，再登记材料与核对齐套</view>
 <block wx:else>
-  <view class="mt-card">
+  <view wx:if="{{materialOperations.length}}" class="mt-card">
+    <view class="mt-card-title">实耗所属包裹</view>
+    <view class="station-options">
+      <view wx:for="{{materialOperations}}" wx:key="id" class="station-option {{selectedOperationId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="chooseMaterialOperation">{{item.package_no}} · {{item.operation_name}}</view>
+    </view>
+  </view>
+  <template wx:if="{{operation.actual_material_report.enabled || operation.actual_material_report.records.length}}" is="packing-actual-card" data="{{report: operation.actual_material_report, compact: false, busy, loading, pending}}" />
+  <view wx:if="{{operation.packaging && !operation.actual_material_report.enabled || operation.outbound.materials || operation.allowed_actions.materials}}" class="mt-card">
     <view class="mt-card-title">
       <text>包装材料领用</text>
-      <button wx:if="{{operation.allowed_actions.materials}}" class="mt-btn mt-btn-mini" disabled="{{busy || loading || pending}}" bindtap="openMaterials">{{operation.materials.length ? '再次领用' : '去领料'}}</button>
+      <button wx:if="{{operation.allowed_actions.materials}}" class="mt-btn mt-btn-mini" disabled="{{busy || loading || pending}}" bindtap="openMaterials">{{operation.legacyMaterials.length ? '再次领用' : '去领料'}}</button>
     </view>
     <view wx:if="{{operation.outbound.materials}}" class="mt-kv">
       <text class="k">材料出库申请</text>
       <text class="mt-tag {{operation.outbound.materials.statusTag}}">{{operation.outbound.materials.statusLabel}}</text>
       <button wx:if="{{canExecute && operation.outbound.materials.can_withdraw}}" class="mt-btn ghost mt-btn-mini" disabled="{{busy || loading || pending}}" data-kind="materials" data-action="withdraw_outbound" bindtap="changeOutbound">撤回申请</button>
     </view>
-    <view wx:elif="{{!operation.kitting.materials.length && !operation.materials.length}}" class="f-muted">暂无包装材料</view>
-    <view wx:else class="f-muted">{{operation.materials.length ? '已领用（仓库已确认）' : '待领用'}}</view>
+    <view wx:elif="{{!operation.kitting.materials.length && !operation.legacyMaterials.length}}" class="f-muted">暂无包装材料</view>
+    <view wx:else class="f-muted">{{operation.legacyMaterials.length ? '已领用（仓库已确认）' : '待领用'}}</view>
     <view wx:for="{{operation.kitting.materials}}" wx:key="key" class="mt-kv">
       <view class="station-unit-main">
         <view class="f-bold">{{item.item_name}}</view>
@@ -20,7 +28,6 @@
       <text wx:if="{{item.hasShortage}}" class="mt-tag red">缺 {{item.shortageText}} {{item.unit_name}}</text>
       <text wx:elif="{{item.ready}}" class="mt-tag green">已齐</text>
     </view>
-    <button wx:if="{{operation.allowed_actions.claim && !operation.allowed_actions.start}}" class="mt-btn" data-action="claim" bindtap="runAction" disabled="{{busy || loading || pending}}">接单备料</button>
   </view>
   <view wx:if="{{operation.kitting}}" class="mt-card">
     <view class="mt-card-title">
@@ -44,15 +51,16 @@
       </view>
     </view>
     <view wx:if="{{operation.kitting.products_pending || operation.kitting.materials_pending}}" class="f-amber station-section">仓库正在处理领用申请</view>
+    <button wx:if="{{operation.allowed_actions.claim && !operation.allowed_actions.start}}" class="mt-btn" data-action="claim" bindtap="runAction" disabled="{{busy || loading || pending}}">接单备料</button>
     <view wx:if="{{!operation.kitting.confirmed && operation.kitting.can_request_products}}" class="f-link station-section" bindtap="toggleKittingShortages">{{showKittingShortages ? '收起缺项' : '产品有缺项，申请补齐'}} ›</view>
     <button wx:if="{{operation.kitting.can_confirm}}" class="mt-btn" disabled="{{busy || loading || pending || showKittingShortages}}" bindtap="confirmKitting">确认齐套</button>
   </view>
-  <view wx:if="{{operation.materials.length}}" class="mt-card">
-    <view class="mt-card-title" bindtap="toggleMaterialsSection"><text>已领材料 · {{operation.materials.length}} 项</text><text class="f-link">{{showMaterials ? '收起' : '展开'}} ›</text></view>
+  <view wx:if="{{operation.legacyMaterials.length}}" class="mt-card">
+    <view class="mt-card-title" bindtap="toggleMaterialsSection"><text>已领材料 · {{operation.legacyMaterials.length}} 项</text><text class="f-link">{{showMaterials ? '收起' : '展开'}} ›</text></view>
     <block wx:if="{{showMaterials}}">
-      <view wx:for="{{operation.materials}}" wx:key="id" class="mt-kv">
+      <view wx:for="{{operation.legacyMaterials}}" wx:key="id" class="mt-kv">
         <text class="k">{{item.item_name}}</text>
-        <view class="v">{{item.base_qty}} {{item.usageText}}<view wx:if="{{item.usageRemark}}" class="f-muted">{{item.usageRemark}}</view></view>
+        <view class="v">{{item.base_qty}} {{item.unit_name}} {{item.usageText}}<view wx:if="{{item.usageRemark}}" class="f-muted">{{item.usageRemark}}</view></view>
       </view>
     </block>
   </view>

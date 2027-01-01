@@ -1,4 +1,14 @@
-const legacyMediaOrigin = (process.env.VUE_APP_LEGACY_MEDIA_ORIGIN || 'https://media.sdjiantan.com').replace(/\/$/, '')
+import { brandConfig } from './brandConfig'
+
+function mediaOrigin(value) {
+  const host = String(value || '').trim().replace(/\/+$/, '')
+  if (!host || host.startsWith('/')) return host
+  return /^https?:\/\//i.test(host) ? host : 'https://' + host
+}
+
+function legacyOrigin() {
+  return mediaOrigin(process.env.VUE_APP_LEGACY_MEDIA_ORIGIN || brandConfig.media_domain || brandConfig.legacy_media_host)
+}
 
 /**
  * Old master data stores an object key such as /uploads/YYYYMMDD/file.jpg.
@@ -9,7 +19,7 @@ export function legacyMediaUrl (path) {
   const value = String(path || '').trim()
   if (!value) return ''
   if (/^https?:\/\//i.test(value)) return value
-  return `${legacyMediaOrigin}/${value.replace(/^\/+/, '')}`
+  return `${legacyOrigin()}/${value.replace(/^\/+/, '')}`
 }
 
 export function ossImageThumbUrl (path, options = {}) {
@@ -19,11 +29,13 @@ export function ossImageThumbUrl (path, options = {}) {
   // 历史 uploads 对象键仍走 CDN；本地资源及临时预览不能被改写为 OSS 地址。
   if (!/^https?:\/\//i.test(value) && !/^\/?uploads\//i.test(value)) return value
   let url
-  try { url = new URL(source) } catch (_) { return source }
+  try { url = new URL(source) } catch { return source }
   if (!['http:', 'https:'].includes(url.protocol)) return source
-  let originHostname = ''
-  try { originHostname = new URL(legacyMediaOrigin).hostname } catch (_) { /* 相对媒体源不参与域名白名单。 */ }
-  if (url.hostname !== 'media.sdjiantan.com' && url.hostname !== originHostname && !url.hostname.endsWith('.aliyuncs.com')) return source
+  const allowed = [legacyOrigin(), mediaOrigin(brandConfig.legacy_media_host), mediaOrigin(brandConfig.media_domain)]
+    .some(origin => {
+      try { return new URL(origin).hostname === url.hostname } catch { return false }
+    })
+  if (!allowed && !url.hostname.endsWith('.aliyuncs.com')) return source
   if (!/\.(?:jpe?g|png|webp|bmp)$/i.test(url.pathname)) return source
   const protectedKeys = ['x-oss-process', 'ossaccesskeyid', 'signature', 'x-oss-signature']
   if (Array.from(url.searchParams.keys()).some(key => protectedKeys.includes(key.toLowerCase()))) return source

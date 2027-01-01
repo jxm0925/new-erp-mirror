@@ -379,7 +379,8 @@ class SalesOrderEditImpactService
         // 变更正式订单的收货地址时沿用确认门槛。未改地址的历史单不要求追溯补录。
         if (isset($candidate['shipping_address']) && collect($diffs)->contains('semantic_key', 'full_address')) {
             $requirements = SalesOrderFulfillmentPolicy::confirmationRequirements(
-                ['shipping_address_snapshot' => $candidate['shipping_address']], $candidate['lines']
+                ['shipping_address_snapshot' => $candidate['shipping_address']], $candidate['lines'],
+                $order->shipping_address_snapshot['region_id'] ?? null
             );
             if ($requirements['shipping_errors']) throw ValidationException::withMessages($requirements['shipping_errors']);
         }
@@ -406,8 +407,14 @@ class SalesOrderEditImpactService
                     .'；单价 '.$this->decimal($line['unit_price'] ?? 0).'；折扣率 '.$this->decimal($line['discount_rate'] ?? 1)
                     .'；税率 '.$this->decimal($line['tax_rate'] ?? 0);
                 $config = $this->lines->configurationSnapshot($line);
-                if (filled($config['electric'])) $summary .= '；电压 '.$config['electric'];
-                if ($config['need_pump'] !== null) $summary .= '；原水泵控制 '.($config['need_pump'] ? '需要' : '不需要');
+                $options = Manufacturing\BomOptionDisplay::fromSnapshot($line['configuration_snapshot'] ?? null,
+                    $config['electric'], $config['need_pump']);
+                if ($options['bom_options_text']) {
+                    $summary .= '；'.$options['bom_options_text'];
+                } else {
+                    if (filled($config['electric'])) $summary .= '；电压 '.$config['electric'];
+                    if ($config['need_pump'] !== null) $summary .= '；原水泵控制 '.($config['need_pump'] ? '需要' : '不需要');
+                }
                 if ($config['is_customized']) $summary .= '；普通定制';
                 if ($config['is_special_customized']) $summary .= '；特殊定制 '.($config['special_custom_description'] ?? '');
                 $drawings = SalesOrderConfirmedDrawingService::summaryText($candidate['confirmed_drawing_selections'][$index] ?? []);
@@ -644,7 +651,7 @@ class SalesOrderEditImpactService
             // 预览只生成候选事实，不写客户地址簿。地区与门牌随候选保存，不能作为订单表列更新。
             $shipping = app(SalesCustomerOrderDetailsService::class)->shippingAddress(
                 $payload['shipping_region_id'] ?? null, (string) ($payload['shipping_detail_address'] ?? ''),
-                $payload['full_address'] ?? $payload['address'] ?? null
+                $payload['full_address'] ?? $payload['address'] ?? null, $order->shipping_address_snapshot['region_id'] ?? null
             );
             $candidate['shipping_address'] = $shipping;
             $candidate['header']['full_address'] = $shipping['full_address'];
@@ -656,6 +663,7 @@ class SalesOrderEditImpactService
             $candidate['expected_agreed_deposit_amount'] = SalesOrderFundingGateService::normalizeAgreedDeposit($base);
         }
         $candidate = $this->splitProtectedLines($order, $candidate);
+        $candidate['lines'] = $this->lines->prepareChangeOptions($order, $candidate['lines'], $candidate['protected_line_splits']);
         $drawings = app(SalesOrderConfirmedDrawingService::class);
         $customerId = (int) ($candidate['header']['customer_id'] ?? $order->customer_id);
         $drawings->assertCustomer($order, $candidate['lines'], $customerId, $candidate['deleted_line_ids']);

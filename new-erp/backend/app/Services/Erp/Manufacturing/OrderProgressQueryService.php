@@ -18,6 +18,7 @@ use App\Models\Erp\SalesOrderLine;
 use App\Services\Erp\ErpUserProjectionService;
 use App\Services\Erp\Sales\SalesOrderProgressQueryService;
 use App\Services\Erp\SalesOrderFulfillmentPolicy;
+use App\Services\Erp\ShipmentOperationCapabilities;
 use App\Services\Erp\ShipmentPackingPolicy;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -38,8 +39,41 @@ final class OrderProgressQueryService
         'item_id', 'sku_id', 'sales_fulfillment_id', 'block_reason', 'pause_reason',
     ];
 
+    private const STOCK_WORK_ORDER_FIELDS = [...self::WORK_ORDER_FIELDS, 'stock_reason', 'remark', 'bom_snapshot'];
+
     /** 按台视为已做完：完工待入库、待仓库确认、已入库。 */
     private const DONE_UNITS = ['completed', 'pending_receipt', 'stored'];
+
+    private ?Collection $stageCatalog = null;
+
+    /** 与 PC 同按 sort / id 排序。保留历史停用阶段和已冻结的作业名称，旧发货快照缺阶段时才取首个启用阶段。 */
+    private function stageFields(array|object $source, string $context): array
+    {
+        $this->stageCatalog ??= DB::table('erp_production_stages')->orderBy('sort')->orderBy('id')
+            ->get(['id', 'code', 'name', 'sort', 'status', 'execution_context'])->keyBy('id');
+        $id = (int) (data_get($source, 'production_stage_id') ?: data_get($source, 'stage_id'));
+        $snapshot = data_get($source, 'stage_name_snapshot') ?: data_get($source, 'stage_name');
+        $stage = $this->stageCatalog->get($id);
+        if (!$id && !$snapshot && $context === 'shipment') {
+            $stage = $this->stageCatalog->first(fn ($row) => $row->execution_context === $context && $row->status === 'enabled');
+            $id = (int) $stage?->id;
+        }
+        return [
+            'stage_key' => $id ? 'stage:'.$id : 'unassigned:'.$context.':'.$snapshot,
+            'stage_id' => $id ?: null, 'stage_code' => $stage?->code ?: data_get($source, 'stage_code_snapshot'),
+            'stage_name' => $snapshot ?: ($stage?->name ?: '未分阶段'), 'stage_label' => $stage?->name ?: ($snapshot ?: '未分阶段'),
+            'stage_sort' => (int) ($stage?->sort ?? data_get($source, 'stage_sort') ?? (4294967296 + (int) ($context === 'shipment'))),
+            'execution_context' => $context,
+        ];
+    }
+
+    private function stages(Collection $steps): array
+    {
+        return $steps->unique('stage_key')->sortBy([['stage_sort', 'asc'], ['stage_id', 'asc']])
+            ->map(fn ($step) => array_intersect_key($step, array_flip([
+                'stage_key', 'stage_id', 'stage_code', 'stage_name', 'stage_label', 'stage_sort', 'execution_context',
+            ])))->values()->all();
+    }
 
     public function paginate(array $filters): array
     {
@@ -133,13 +167,14 @@ final class OrderProgressQueryService
     {
         $keyword = trim($filters['keyword'] ?? '');
         $page = MfgWorkOrder::query()->where('source_type', 'stock')
+            ->when($filters['stock_reason'] ?? null, fn ($q, $reason) => $q->where('stock_reason', $reason))
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('erp_mfg_work_order_links as l')->whereColumn('l.child_work_order_id', 'erp_mfg_work_orders.id'))
             ->when($keyword !== '', function ($q) use ($keyword) {
                 $like = '%'.addcslashes($keyword, '\\%_').'%';
                 $q->where(fn ($q) => $q->where('work_order_no', 'like', $like)->orWhere('product_name', 'like', $like)
                     ->orWhere('sku_name', 'like', $like)->orWhere('item_name', 'like', $like));
             })
-            ->orderByDesc('id')->paginate($filters['per_page'] ?? 10, array_merge(self::WORK_ORDER_FIELDS, ['planned_finish_date', 'remark', 'created_by_name', 'bom_snapshot']), 'page', $filters['page'] ?? null);
+            ->orderByDesc('id')->paginate($filters['per_page'] ?? 10, [...self::STOCK_WORK_ORDER_FIELDS, 'planned_finish_date', 'created_by_name'], 'page', $filters['page'] ?? null);
 
         $woIds = $page->getCollection()->modelKeys();
         $stepsByWo = $woIds === [] ? collect() : MfgWorkOrderOperation::query()
@@ -157,7 +192,7 @@ final class OrderProgressQueryService
                 'products' => $this->name($wo),
                 'planned_text' => $this->qty($planned).' '.($wo->unit_name ?: '台'),
                 'due_date' => $wo->planned_finish_date?->format('m-d'),
-                'stock_reason' => $wo->remark ?: '常备库存备货',
+                ...WorkOrderQueryService::stockReasonFields($wo, reasonAsText: true),
                 'created_by_name' => $wo->created_by_name,
                 'steps' => ($stepsByWo->get($wo->id) ?? collect())->map(fn ($op) => [
                     'name' => $op->operation_name,
@@ -250,7 +285,7 @@ final class OrderProgressQueryService
     {
         $canOpenWorkOrder = $actor && app(WorkOrderReadAccessService::class)->canView($actor, true);
         if ($scope === 'stock') {
-            $roots = MfgWorkOrder::query()->where('source_type', 'stock')->whereKey($id)->get([...self::WORK_ORDER_FIELDS, 'bom_snapshot']);
+            $roots = MfgWorkOrder::query()->where('source_type', 'stock')->whereKey($id)->get(self::STOCK_WORK_ORDER_FIELDS);
             if ($roots->isEmpty()) throw new WorkOrderDomainException('not_found', '该备货工单不存在。', 404);
             $orderNo = $roots->first()->work_order_no;
             $cancelled = false;
@@ -291,12 +326,18 @@ final class OrderProgressQueryService
                 'units' => $units->get($id, []),
                 'operations' => $operations->get($id, collect())->all(),
                 'children' => array_map(fn ($childId) => $node($childId, $path), $childIds),
-            ] + $ownBlocks + ($scope === 'stock' ? BomOptionDisplay::fromSnapshot($wo->bom_snapshot) : []);
+            ] + $ownBlocks + ($scope === 'stock' ? [
+                'source_type' => $wo->source_type,
+                ...WorkOrderQueryService::stockReasonFields($wo, reasonAsText: true),
+                ...BomOptionDisplay::fromSnapshot($wo->bom_snapshot),
+            ] : []);
         };
 
         if ($scope === 'stock') {
             $result = [['id' => null, 'name' => $this->name($roots->first()), 'work_orders' => [$node((int) $roots->first()->id)]] + $blocks];
-            return ['id' => $id, 'order_no' => $orderNo, 'lines' => $result, 'can_open_work_order' => $canOpenWorkOrder] + $blocks;
+            return ['id' => $id, 'order_no' => $orderNo, 'lines' => $result, 'can_open_work_order' => $canOpenWorkOrder,
+                'stages' => $this->stages($operations->flatten(1)), 'shipment_steps' => []]
+                + WorkOrderQueryService::stockReasonFields($roots->first(), reasonAsText: true) + $blocks;
         }
 
         $byLine = $roots->toBase()->groupBy(fn ($wo) => (int) $wo->sales_order_line_id);
@@ -321,9 +362,11 @@ final class OrderProgressQueryService
         // 重新生产确认可能先生成空草稿，发货卡片和旧版摘要都只展示已有有效明细的单据。
         $visibleShipments = $context['shipments']->filter(fn ($s) => $shipmentLines->get($s->id, collect())->isNotEmpty());
         $lineInfo = collect($allLines)->keyBy('id');
+        $orderInfo = app(OrderBrief::class)->forSalesOrder((int) $order->id);
+        $funding = OrderBrief::shipmentFunding($orderInfo);
         $shipments = $visibleShipments->map(fn ($shipment) => $this->shipmentDetail(
             $shipment, $shipmentLines->get($shipment->id, collect()), $lineInfo
-        ))->values()->all();
+        ) + ['order_info' => $funding])->values()->all();
 
         // 旧客户端仍只读最新一单的待发区摘要，保持原文案和销售单位。
         $shipSummary = $visibleShipments->first();
@@ -336,11 +379,14 @@ final class OrderProgressQueryService
             'id' => $order->id,
             'order_no' => $orderNo,
             'can_open_work_order' => $canOpenWorkOrder,
-            'order_info' => app(OrderBrief::class)->forSalesOrder((int) $order->id),
+            'order_info' => $orderInfo,
             'all_lines' => array_map(fn ($line) => $line + ['can_open_work_order' => $canOpenWorkOrder && ! empty($line['work_order_id'])],
                 $allLines),
             'shipments' => $shipments,
+            'stages' => $this->stages($operations->flatten(1)->concat(collect($shipments)->pluck('shipment_steps')->flatten(1))),
+            'shipment_steps' => collect($shipments)->pluck('shipment_steps')->flatten(1)->all(),
             'shipment_summary' => $shipSummary ? [
+                'order_info' => $funding,
                 'shipment_id' => (int) $shipSummary->id,
                 'shipment_no' => $shipSummary->shipment_no,
                 'status' => $shipSummary->shipment_status,
@@ -373,7 +419,7 @@ final class OrderProgressQueryService
         return [
             'lines' => $lines->groupBy('sales_order_id'),
             'wo_ops' => $woIds === [] ? collect() : MfgWorkOrderOperation::query()->whereIn('work_order_id', $woIds)->where('execution_context', 'production')
-                ->orderBy('sequence')->orderBy('id')->get(['work_order_id', 'operation_id', 'operation_name', 'completed_qty',
+                ->orderBy('sequence')->orderBy('id')->get(['work_order_id', 'operation_id', 'operation_name', 'production_stage_id', 'stage_name', 'completed_qty',
                     'status', 'work_status'])->groupBy('work_order_id'),
             'units' => $preloadedUnits ?? collect(),
             'shipments' => $shipments,
@@ -417,7 +463,7 @@ final class OrderProgressQueryService
                 $snapshot = json_decode($content->routing_snapshot ?? 'null', true) ?? $route;
                 $segment = $this->shipmentSegment($line, $content, $qty, $snapshot, $ops[$content->id] ?? [], $policy);
                 $line->segments[] = $segment;
-                if (! in_array($segment['stage'], ['shipped', 'loading', 'dispatch'], true)) {
+                if (! in_array($segment['stage'], ['shipped', 'dispatch'], true)) {
                     $blockedPackages[$content->package_id] = true;
                 }
             }
@@ -433,6 +479,8 @@ final class OrderProgressQueryService
                     if ($part['stage'] === 'dispatch' && $part['content'] && isset($blockedPackages[$part['content']->package_id])) {
                         $line->segments[$index]['stage'] = 'waiting_package';
                         $line->segments[$index]['label'] = '待同包作业完成';
+                        $line->segments[$index]['current'] = null;
+                        $line->segments[$index]['names'] = '';
                     }
                 }
             }
@@ -448,7 +496,9 @@ final class OrderProgressQueryService
         $ops = DB::table('erp_shipment_packing_operations')
             ->whereIn('package_id', $contents->pluck('package_id')->unique())->where('status', '!=', 'CANCELLED')
             ->orderBy('sequence')->orderBy('id')->get(['id', 'shipment_id', 'package_id', 'routing_operation_id',
-                'shipment_operation_type_snapshot', 'status', 'packing_content_ids', 'owner_legacy_id']);
+                'shipment_operation_type_snapshot', 'status', 'packing_content_ids', 'owner_legacy_id', 'sequence', 'operation_id',
+                'operation_name_snapshot', 'production_stage_id', 'stage_name_snapshot', 'stage_code_snapshot',
+                'capabilities_snapshot', 'quality_mode_snapshot']);
         if ($ops->isEmpty()) return [];
         $ids = $ops->pluck('id');
         $sessions = DB::table('erp_shipment_packing_labor_sessions')->whereIn('operation_id', $ids)
@@ -480,8 +530,14 @@ final class OrderProgressQueryService
                     $round === 'waiting' && in_array($op->status, ['WAIT_QUALITY', 'COMPLETED'], true) => 'WAITING',
                     default => $op->status,
                 };
-                $byContent[$id][$op->shipment_operation_type_snapshot ?: 'packing'][] = [
-                    'node' => $op->routing_operation_id, 'status' => $status, 'names' => $names,
+                $key = $op->routing_operation_id ? 'route:'.$op->routing_operation_id : 'sequence:'.$op->sequence;
+                $byContent[$id][$key] = [
+                    'id' => $op->id, 'sequence' => $op->sequence, 'operation_id' => $op->operation_id,
+                    'operation_name' => $op->operation_name_snapshot ?: $op->stage_name_snapshot,
+                    'status' => $status, 'names' => $names, 'production_stage_id' => $op->production_stage_id,
+                    'stage_name_snapshot' => $op->stage_name_snapshot, 'stage_code_snapshot' => $op->stage_code_snapshot,
+                    'capabilities' => ShipmentOperationCapabilities::normalize(json_decode($op->capabilities_snapshot ?? 'null', true),
+                        $op->shipment_operation_type_snapshot, $op->quality_mode_snapshot),
                 ];
             }
         }
@@ -493,69 +549,89 @@ final class OrderProgressQueryService
     {
         $shipped = $line->dispatched_at !== null || $line->line_status === 'shipped';
         $picked = $shipped || in_array($line->line_status, ['prepared', 'outbound_posted', 'repair'], true);
-        $nodes = $policy->shipmentNodes($route)->filter(fn ($n) => ($n['shipment_operation_type'] ?? 'packing') !== 'packing'
-            || ! $content?->packaging_scheme_id || (int) ($n['packaging_scheme_id'] ?? 0) === (int) $content->packaging_scheme_id)
-            ->groupBy(fn ($n) => $n['shipment_operation_type'] ?? 'packing');
-
-        $done = $pending = [];
-        foreach (['water_test', 'packing'] as $type) {
-            $required = $nodes->get($type, collect());
-            $actual = collect($ops[$type] ?? []);
-            if ($required->isEmpty() && $actual->isEmpty()) continue;
-            $unfinished = $actual->where('status', '!=', 'COMPLETED');
-            // 移入待发区时可能只生成试水，打包到现场才建。缺失的必经节点不能当成已完成。
-            $missing = $required->pluck('routing_operation_id')->filter()->diff($actual->pluck('node'));
-            $done[$type] = $shipped || ($actual->isNotEmpty() && $unfinished->isEmpty() && $missing->isEmpty());
-            if (! $done[$type]) {
-                $pending[$type] = $unfinished->firstWhere('status', 'WAIT_QUALITY')
-                    ?? $unfinished->firstWhere('status', 'IN_PROGRESS') ?? $unfinished->first() ?? ['status' => 'WAITING'];
-            }
+        // 合箱的配件只跟随主件共享的节点。旧快照无共享清单时以实作记录为准，不能叠加它的独立兜底路线。
+        $nodes = $policy->shipmentNodes($route);
+        if (!empty($route['mixed_accessory']) && (isset($route['shared_operations']) || $ops)) {
+            $nodes = collect($route['shared_operations'] ?? []);
+        } elseif ($content?->packaging_scheme_id) {
+            $nodes = $nodes->filter(fn ($node) => ShipmentPackingPolicy::matchesScheme($node, (int) $content->packaging_scheme_id));
         }
-
-        $loading = collect($ops['loading'] ?? [])->firstWhere('status', 'IN_PROGRESS');
-        // 后道 WAITING 不是当前作业，不能遮住仍在试水的设备。
+        // 预计节点与实际作业按路线节点一一对应，不能按能力合并连续的同类作业。
+        foreach ($nodes as $position => $node) {
+            $sequence = (int) ($node['sequence'] ?? $position);
+            $key = !empty($node['routing_operation_id']) ? 'route:'.$node['routing_operation_id'] : 'sequence:'.$sequence;
+            $ops[$key] ??= ['status' => 'WAITING', 'capabilities' => ShipmentOperationCapabilities::snapshotAttributes($node)['capabilities_snapshot']];
+            $ops[$key]['production_stage_id'] ??= $node['production_stage_id'] ?? $node['stage_id'] ?? null;
+            $ops[$key]['stage_name_snapshot'] ??= $node['stage_name'] ?? null;
+            $ops[$key]['operation_name'] ??= $node['operation_name'] ?? null;
+            $ops[$key]['operation_id'] ??= $node['operation_id'] ?? null;
+            $ops[$key]['sequence'] ??= $sequence;
+        }
+        $steps = [];
+        $occurrences = [];
+        foreach (collect($ops)->sortBy('sequence') as $op) {
+            $stage = $this->stageFields($op, 'shipment');
+            $name = $op['operation_name'] ?: $stage['stage_name'];
+            // 不同包裹可走不同路线，公共工序按实际数量合计，同一路线重复的工序按出现次序分别累计。
+            $identity = $stage['stage_key'].':'.$op['operation_id'].':'.$name.':'.implode(',', array_keys(array_filter($op['capabilities'])));
+            $occurrences[$identity] = ($occurrences[$identity] ?? 0) + 1;
+            $key = $identity.':'.$occurrences[$identity];
+            $steps[$key] = $stage + [
+                'key' => $key, 'sequence' => $op['sequence'], 'operation_id' => $op['operation_id'],
+                'shipment_operation_id' => $op['id'] ?? null,
+                'operation_name' => $name, 'capabilities' => $op['capabilities'], 'names' => $op['names'] ?? '',
+                'status' => $shipped ? 'COMPLETED' : $op['status'],
+            ];
+        }
+        $pending = collect($steps)->where('status', '!=', 'COMPLETED');
+        // 首道包装前可能尚未创建后续作业，末端发运节点不能越过任一未完工的前序。
+        $beforeDispatch = $pending->reject(fn ($row) => ShipmentOperationCapabilities::isDispatchStep($row['capabilities']));
+        $op = $beforeDispatch->first(fn ($row) => in_array($row['status'], ['IN_PROGRESS', 'WAIT_QUALITY', 'READY'], true))
+            ?? $beforeDispatch->first() ?? $pending->first();
         $stage = match (true) {
             $shipped => 'shipped',
             $line->line_status === 'repair' => 'repair',
             ! $picked => 'pick',
-            $loading !== null => 'loading',
-            isset($pending['packing']) && $pending['packing']['status'] !== 'WAITING' => 'packing',
-            isset($pending['water_test']) => 'water_test',
-            isset($pending['packing']) => 'packing',
+            $op && !ShipmentOperationCapabilities::isDispatchStep($op['capabilities']) => 'operation',
             ! $route && ! $ops => 'staged',
             default => 'dispatch',
         };
-        $op = $stage === 'loading' ? $loading : ($pending[$stage] ?? null);
+        $current = in_array($stage, ['operation', 'dispatch'], true) ? $op : null;
         $label = match ($stage) {
             'shipped' => '已发运',
             'repair' => '发货返修中',
             'pick' => $line->line_status === 'draft' ? '待确认' : '待拣配',
-            'loading' => '装车中',
             'staged' => '已在待发区',
-            'dispatch' => '待发运',
-            'packing' => match ($op['status']) {
-                'WAIT_QUALITY' => '待打包质检', 'IN_PROGRESS' => '打包中', default => '待打包',
-            },
-            'water_test' => match ($op['status']) {
-                'WAIT_QUALITY' => '待试水质检', 'IN_PROGRESS' => '试水中', default => '待试水',
-            },
+            default => $current ? $this->stepLabel($current['operation_name'], $current['status']) : '待发运',
         };
-
-        return compact('qty', 'picked', 'shipped', 'done', 'stage', 'label') + [
-            'content' => $content, 'names' => $op['names'] ?? '',
+        return compact('qty', 'picked', 'shipped', 'steps', 'stage', 'label', 'content', 'current') + [
+            'names' => $current['names'] ?? '',
         ];
+    }
+
+    private function stepLabel(string $name, string $status): string
+    {
+        return match ($status) {
+            'WAIT_QUALITY' => '待'.$name.'质检',
+            'IN_PROGRESS' => $name.'中',
+            'COMPLETED' => $name.'完成',
+            default => '待'.$name,
+        };
     }
 
     /** 多行以返修、正在作业、待办、已就绪的顺序提示。整单只有全部就绪才标待发运。 */
     private function currentShipmentLabel(Collection $segments): ?string
     {
-        $labels = $segments->pluck('label')->flip();
-        foreach (['发货返修中', '装车中', '待打包质检', '打包中', '待试水质检', '试水中',
-            '待拣配', '待确认', '待试水', '待打包', '待同包作业完成', '已在待发区', '待发运'] as $label) {
-            if ($labels->has($label)) return $label;
-        }
-
-        return null;
+        return $segments->where('shipped', false)->sortBy(fn ($part) => match (true) {
+            $part['stage'] === 'repair' => 0,
+            ($part['current']['status'] ?? null) === 'WAIT_QUALITY' => 1,
+            ($part['current']['status'] ?? null) === 'IN_PROGRESS' => 2,
+            $part['stage'] === 'pick' => 3,
+            $part['stage'] === 'operation' => 4,
+            $part['stage'] === 'waiting_package' => 5,
+            $part['stage'] === 'staged' => 6,
+            default => 7,
+        })->first()['label'] ?? null;
     }
 
     private function shipmentDetail(object $shipment, Collection $lines, Collection $lineInfo): array
@@ -584,17 +660,42 @@ final class OrderProgressQueryService
         $segments = $lines->flatMap(fn ($line) => $line->segments);
         $total = round($segments->sum('qty'), 8);
         $shipped = round($segments->where('shipped', true)->sum('qty'), 8);
-        $steps = [['name' => '拣配', 'total' => $total, 'done' => round($segments->where('picked', true)->sum('qty'), 8),
-            'active' => $lines->contains('line_status', 'pending_outbound')]];
-        foreach (['water_test' => '试水', 'packing' => '打包'] as $type => $name) {
-            $required = $segments->filter(fn ($part) => isset($part['done'][$type]));
-            if ($required->isEmpty()) continue;
-            $steps[] = ['name' => $name, 'total' => round($required->sum('qty'), 8),
-                'done' => round($required->filter(fn ($part) => $part['done'][$type])->sum('qty'), 8),
-                'active' => $required->contains('stage', $type)];
+        $groups = [];
+        $priority = ['WAIT_QUALITY' => 4, 'IN_PROGRESS' => 3, 'READY' => 2, 'WAITING' => 1];
+        foreach ($segments as $part) {
+            foreach ($part['steps'] as $key => $step) {
+                $groups[$key] ??= $step + ['name' => $step['operation_name'], 'shipment_id' => (int) $shipment->id,
+                    'total' => 0, 'done' => 0, 'active' => false, 'shipment_operation_ids' => []];
+                if ($step['shipment_operation_id']) $groups[$key]['shipment_operation_ids'][$step['shipment_operation_id']] = true;
+                $groups[$key]['total'] += $part['qty'];
+                if ($step['status'] === 'COMPLETED') $groups[$key]['done'] += $part['qty'];
+                if (($part['current']['key'] ?? null) === $key) {
+                    if (!$groups[$key]['active'] || ($priority[$step['status']] ?? 0) > ($priority[$groups[$key]['status']] ?? 0)) {
+                        $groups[$key]['status'] = $step['status'];
+                    }
+                    $groups[$key]['active'] = true;
+                }
+            }
         }
-        $steps[] = ['name' => '发运', 'total' => $total, 'done' => $shipped,
-            'active' => $segments->whereIn('stage', ['dispatch', 'loading'])->isNotEmpty()];
+        $route = collect($groups)->sortBy('sequence')->map(function ($step) {
+            $step['total'] = round($step['total'], 8);
+            $step['done'] = round($step['done'], 8);
+            if ($step['done'] >= $step['total']) $step['status'] = 'COMPLETED';
+            elseif (!$step['active']) $step['status'] = 'WAITING';
+            $step['status_label'] = $this->stepLabel($step['name'], $step['status']);
+            $step['shipment_operation_ids'] = array_keys($step['shipment_operation_ids']);
+            unset($step['names'], $step['shipment_operation_id']);
+            return $step;
+        })->values();
+        // 拣配和实际发运仍为兼容进度边界。真实发运工序直接用工序名，不再额外叠一格。
+        $pick = ['name' => '拣配', 'total' => $total, 'done' => round($segments->where('picked', true)->sum('qty'), 8),
+            'active' => $lines->contains('line_status', 'pending_outbound')];
+        $steps = [$pick, ...$route->map(fn ($step) => array_intersect_key($step, array_flip(['name', 'total', 'done', 'active', 'stage_key'])))->all()];
+        $withoutDispatch = $segments->reject(fn ($part) => collect($part['steps'])->contains('capabilities.is_dispatch_step', true));
+        if ($withoutDispatch->isNotEmpty()) {
+            $steps[] = ['name' => '发运', 'total' => round($withoutDispatch->sum('qty'), 8),
+                'done' => round($withoutDispatch->where('shipped', true)->sum('qty'), 8), 'active' => $withoutDispatch->contains('stage', 'dispatch')];
+        }
         $label = match (true) {
             $total > 0 && $shipped >= $total => '已发运',
             $shipped > 0 => '部分已发',
@@ -610,6 +711,10 @@ final class OrderProgressQueryService
             'carrier_name' => $packages->pluck('carrier_name')->filter()->uniqueStrict()->implode('、') ?: $shipment->carrier_name_snapshot,
             'tracking_no' => $packages->pluck('tracking_no')->filter()->uniqueStrict()->implode('、') ?: $shipment->tracking_no,
             'steps' => $steps, 'items' => $items,
+            'stages' => $this->stages($route),
+            'shipment_steps' => $route->sortBy([['stage_sort', 'asc'], ['stage_id', 'asc'], ['sequence', 'asc']])->values()->all(),
+            'status_tone' => $segments->contains('stage', 'repair') ? 'red'
+                : ($segments->whereNotIn('stage', ['shipped', 'dispatch', 'staged'])->isEmpty() ? 'gray' : 'amber'),
         ];
     }
 
@@ -749,8 +854,9 @@ final class OrderProgressQueryService
             }
             $steps = [];
             foreach ($lineWos->flatMap(fn ($wo) => $context['wo_ops']->get($wo->id, collect()))
-                ->groupBy(fn ($op) => $op->operation_id ?: $op->operation_name) as $sameOps) {
-                $steps[] = ['name' => $sameOps->first()->operation_name, 'done' => (float) $sameOps->sum('completed_qty'),
+                ->groupBy(fn ($op) => ($op->production_stage_id ?: $op->stage_name).':'.($op->operation_id ?: $op->operation_name)) as $sameOps) {
+                $steps[] = $this->stageFields($sameOps->first(), 'production') + [
+                    'name' => $sameOps->first()->operation_name, 'operation_name' => $sameOps->first()->operation_name, 'done' => (float) $sameOps->sum('completed_qty'),
                     'active' => $sameOps->contains(fn ($op) => $op->status === 'in_progress' || $op->work_status === 'in_progress'),
                     'total' => (float) $lineWos->whereIn('id', $sameOps->pluck('work_order_id'))->sum('planned_qty')];
             }
@@ -854,7 +960,7 @@ final class OrderProgressQueryService
         $orders = $roots->toBase();
         if ($childIds) {
             $orders = $orders->union(MfgWorkOrder::query()->whereKey($childIds)
-                ->get($withBom ? [...self::WORK_ORDER_FIELDS, 'bom_snapshot'] : self::WORK_ORDER_FIELDS)->keyBy('id'));
+                ->get($withBom ? self::STOCK_WORK_ORDER_FIELDS : self::WORK_ORDER_FIELDS)->keyBy('id'));
         }
         $children = [];
         $activeChildren = [];
@@ -940,7 +1046,7 @@ final class OrderProgressQueryService
     {
         $ops = MfgWorkOrderOperation::query()->whereIn('work_order_id', $orders->keys())
             ->where('execution_context', 'production')->orderBy('sequence')->orderBy('id')
-            ->get(['id', 'work_order_id', 'operation_id', 'operation_name', 'status', 'work_status', 'completed_qty']);
+            ->get(['id', 'work_order_id', 'operation_id', 'operation_name', 'status', 'work_status', 'completed_qty', 'production_stage_id', 'stage_name']);
         $ids = $ops->modelKeys();
         $participants = MfgTaskParticipant::query()->whereIn('work_order_operation_id', $ids)->where('is_active', true)->orderBy('id')
             ->get(['work_order_operation_id', 'lane', 'role', 'employee_legacy_id', 'employee_name'])->groupBy('work_order_operation_id');
@@ -984,8 +1090,8 @@ final class OrderProgressQueryService
                         $lane === 'normal' && ($op->status === 'in_progress' || (float) $op->completed_qty > 0) => '等待前道交接',
                         default => '未到工序',
                     };
-                    $rows[] = [
-                        'id' => $op->id,
+                    $rows[] = $this->stageFields($op, 'production') + [
+                        'id' => $op->id, 'operation_name' => $op->operation_name,
                         'name' => TaskService::laneTitle($op->operation_name, $lane),
                         'status_label' => $status,
                         'is_current' => $current,

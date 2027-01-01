@@ -49,9 +49,15 @@ final class ShipmentSerialApplicationService
         return $page->toArray();
     }
 
-    public function failSerial(SalesShipmentLine $line, array $payload, object $actor, ShipmentSerialResult $result, array $media, ?string $operationType = null): void
+    public function failSerial(SalesShipmentLine $line, array $payload, object $actor, ShipmentSerialResult $result, array $media,
+        ?string $operationType = null, ?string $operationName = null): void
     {
-        $stage = $operationType === 'packing' ? '打包' : '试水';
+        // 老调用方只传类型，仍须按本条检验结果反查当时的工序，避免将类型码写入返修记录。
+        if (! $operationName) {
+            $operation = ShipmentPackingOperation::query()->find($result->operation_id);
+            $operationName = $operation?->operation_name_snapshot ?: $operation?->stage_name_snapshot;
+        }
+        $stage = $operationName ?: '检验';
         $ids = $line->serial_snapshot['inventory_serial_ids'] ?? [];
         if (count($ids) !== 1 || bccomp((string) $line->base_qty, '1', 8) !== 0 || $line->line_status !== 'prepared') $this->fail('只有本次待发的一台设备可以转返修。');
         $this->locator((int) ($payload['repair_location_id'] ?? 0), 'repair');
@@ -74,7 +80,11 @@ final class ShipmentSerialApplicationService
             // 退回的那道要重新“轮到”：同步工序状态，返修任务才会出现在可接／我的里。
             \App\Services\Erp\Manufacturing\TaskService::syncWorkStatus([(int) $wo->id]);
             app(\App\Services\Erp\Manufacturing\WorkOrderService::class)->log($wo, 'shipment_repair', $wo->status, $wo->status,
-                $unit->serial_no.' 发货'.$stage.'不合格，退回'.$target->operation_name.'返修：'.$reason, $actor, ['operation_id' => $target->id], $unit->id);
+                $unit->serial_no.' 发货'.$stage.'不合格，退回'.$target->operation_name.'返修：'.$reason, $actor, [
+                    'operation_id' => $target->id, 'return_to_operation_name' => $target->operation_name,
+                    'shipment_operation_id' => $result->operation_id, 'shipment_operation_name' => $stage,
+                    'is_rework' => true, 'rework_round' => (int) $unit->rework_count,
+                ], $unit->id);
         }
         $this->inventory->moveSalesShipmentLine($line, (int) $payload['repair_location_id'], 'repair', $actor);
         $line->update(['line_status' => 'repair']);
@@ -213,9 +223,12 @@ final class ShipmentSerialApplicationService
             $repair = ShipmentRework::query()->where('shipment_line_id', $line->id)->orderByDesc('id')->first();
             $replacement = $shipment->lines()->where('replaces_line_id', $line->id)->first();
             return InventorySerial::query()->with(['warehouse', 'location'])->whereIn('id', $line->serial_snapshot['inventory_serial_ids'] ?? [])->get()->map(function ($serial) use ($line, $repair, $replacement, $shipment, $canReturn) {
-                $result = DB::table('erp_shipment_serial_results as result')->join('erp_shipment_packing_operations as operation', 'operation.id', '=', 'result.operation_id')
-                    ->where('result.shipment_line_id', $line->id)->where('result.round', $line->quality_round)->where('operation.shipment_operation_type_snapshot', 'water_test')
-                    ->whereNotNull('result.quality_result')->orderByDesc('result.id')->value('result.quality_result');
+                // 同轮可能先后经过多道检验。尚无结论的后续节点不能覆盖已经判定的结果。
+                $result = DB::table('erp_shipment_serial_results as result')
+                    ->where('result.shipment_line_id', $line->id)->where('result.round', $line->quality_round)
+                    ->where('result.inventory_serial_id', $serial->id)->whereNotNull('result.quality_result')
+                    ->where('result.quality_result', '!=', '')->orderByDesc('result.inspected_at')->orderByDesc('result.id')
+                    ->value('result.quality_result');
                 return ['shipment_line_id' => (int) $line->id, 'inventory_serial_id' => (int) $serial->id, 'serial_no' => $serial->serial_no,
                     'round' => (int) $line->quality_round, 'status' => match ($line->line_status) { 'draft', 'pending_outbound' => 'allocated', default => $line->line_status },
                     'quality_result' => $result, 'rework_id' => $repair?->id,

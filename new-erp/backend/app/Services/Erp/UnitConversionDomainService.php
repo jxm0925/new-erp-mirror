@@ -32,13 +32,13 @@ class UnitConversionDomainService
         foreach (\App\Models\Erp\Item::query()->with('unit.standardUnit')->whereIn('id', $itemIds)->get() as $item) {
             $base = $domain->canonicalUnit($item->unit);
             $list = [];
-            if ($base) $list[] = ['unit_id' => (int) $base->id, 'unit_name' => $base->unit_name, 'factor' => 1.0, 'decimal_places' => (int) $base->decimal_places,
+            if ($base) $list[] = $base->cuttingSpec() + ['unit_id' => (int) $base->id, 'factor' => 1.0, 'decimal_places' => (int) $base->decimal_places,
                 'is_default' => false, 'is_base' => true];
             foreach ($domain->activePurchaseConversions((int) $item->id)->with(['purchaseUnit.standardUnit', 'baseUnit.standardUnit'])->orderByDesc('is_default')->orderBy('id')->get() as $c) {
                 $unit = $domain->canonicalUnit($c->purchaseUnit);
                 if (! $unit || ! $base || (int) $domain->canonicalUnit($c->baseUnit)?->id !== (int) $base->id || (int) $unit->id === (int) $base->id) continue;
                 if (collect($list)->contains('unit_id', (int) $unit->id)) continue;
-                $list[] = ['unit_id' => (int) $unit->id, 'unit_name' => $unit->unit_name, 'factor' => (float) $c->factor, 'decimal_places' => (int) $unit->decimal_places,
+                $list[] = $unit->cuttingSpec() + ['unit_id' => (int) $unit->id, 'factor' => (float) $c->factor, 'decimal_places' => (int) $unit->decimal_places,
                     'is_default' => (bool) $c->is_default, 'is_base' => false];
             }
             usort($list, fn ($a, $b) => [$b['is_default'], $a['is_base'] ? 1 : 0] <=> [$a['is_default'], $b['is_base'] ? 1 : 0]);

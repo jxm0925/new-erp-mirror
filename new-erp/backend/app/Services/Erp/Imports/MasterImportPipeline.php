@@ -4,6 +4,7 @@ namespace App\Services\Erp\Imports;
 
 use App\Models\Erp\{ImportBatch, ImportRow, Item, ItemCategory, Location, Product, Sku, SkuItemRelation, Supplier, Unit, Warehouse};
 use App\Services\Erp\{ItemImportApplicationService, ItemManagementScopeService, MasterDataApplicationService, SkuAggregateApplicationService, SkuItemDefaultRelationService};
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -62,6 +63,7 @@ class MasterImportPipeline
             'category_code' => ['类目编码', '同范围启用末级物料类目；不存在时按填写的类目建档', ''],
             'category_name' => ['Item类目', '可填类目路径，如原材料/木材', '', '类目名称'],
             'spec' => ['规格', '可空，最多255字', ''],
+            ...ItemImportApplicationService::DIMENSION_FIELDS,
             'supplier_code' => ['默认供应商编码', '可空；不存在时自动建档', '', '供应商编码'],
             'supplier_name' => ['默认供应商', '可空；不存在时自动建档', '', '供应商名称'],
             'warehouse_code' => ['默认仓库编码', '可空；仓库须启用且同管理范围，不存在时同范围建档', '', '仓库编码'],
@@ -94,7 +96,7 @@ class MasterImportPipeline
             'warehouse_code' => ['仓库编码', '必填，唯一，最多60字', 'CK001'],
             'warehouse_name' => ['仓库名称', '必填，最多120字', '原材料仓'],
             'management_scope' => ['管理范围', 'factory/工厂物料仓、office/办公用品仓；默认factory，不允许未知范围', 'factory'],
-            'warehouse_type' => ['仓库类型', 'general、raw_material、finished_goods、semi_finished、wip、packaging、defective', 'general'],
+            'warehouse_type' => ['仓库类型', '已启用仓库类型的编码或名称，默认 general；重名请用编码', 'general'],
             'status' => ['状态', 'enabled/启用、disabled/停用，默认启用', 'enabled'],
             'remark' => ['备注', '可空', ''],
             ],
@@ -106,7 +108,7 @@ class MasterImportPipeline
             'warehouse_code' => ['仓库编码', '必填，已存在且启用的仓库编码', 'CK001'],
             'location_code' => ['库位编码', '必填，唯一，最多80字', 'KW001'],
             'location_name' => ['库位名称', '必填，最多120字', '一号库位'],
-            'location_purpose' => ['库位用途', 'general/普通库位、finished/成品区、shipping_staging/待发区、repair/返修区', 'general'],
+            'location_purpose' => ['库位用途', '已启用库位用途的编码或名称，默认 general；重名请用编码', 'general'],
             'status' => ['状态', 'enabled/启用、disabled/停用，默认启用', 'enabled'],
             'remark' => ['备注', '可空', ''],
             ],
@@ -281,8 +283,8 @@ class MasterImportPipeline
         }
         $normalized = array_replace(array_map(fn ($value) => is_string($value) ? trim($value) : $value, $raw),
             array_filter($data, fn ($value) => $value !== null));
-        $importer->validateRow($normalized, $scope);
-        return $normalized;
+        $dimensions = $importer->validateRow($normalized, $scope);
+        return array_replace($normalized, $dimensions);
     }
 
     private function normalizeProduct(array $data, array $raw, ?string $scope, object $operator, bool $lock): array
@@ -350,10 +352,9 @@ class MasterImportPipeline
         }
         if (count(array_unique($scopes)) > 1) throw ValidationException::withMessages(['management_scope' => '同一导入行的管理范围列相互冲突。']);
         $data['management_scope'] = $this->enum($data['management_scope'], $scopeLabels) ?? ($batchScope ?? 'factory');
-        $data['warehouse_type'] = $this->enum($data['warehouse_type'], ['综合仓' => 'general', '原材料仓' => 'raw_material', '成品仓' => 'finished_goods',
-            '半成品仓' => 'semi_finished', '线边仓' => 'wip', '包材仓' => 'packaging', '不良品仓' => 'defective']) ?? 'general';
+        $data['warehouse_type'] = $this->storageCode('warehouse_type', $data['warehouse_type'], app(SystemSettingService::class)->warehouseTypes(true));
         $this->validate($data, ['management_scope' => 'in:factory,office',
-            'warehouse_type' => 'in:general,raw_material,finished_goods,semi_finished,wip,packaging,defective'], 'Warehouse');
+            'warehouse_type' => 'required|string|max:40'], 'Warehouse');
         if ($batchScope !== null && $data['management_scope'] !== $batchScope) {
             throw ValidationException::withMessages(['management_scope' => '仓库管理范围与上传批次范围不一致。']);
         }
@@ -363,14 +364,29 @@ class MasterImportPipeline
     private function normalizeLocation(array $data, array $raw, ?string $scope, object $operator, bool $lock): array
     {
         $this->validate($data, ['warehouse_code' => 'required|string|max:60'], 'Location');
+        $data['location_purpose'] = $this->storageCode('location_purpose', $data['location_purpose'], app(SystemSettingService::class)->locationPurposes(true));
         $query = Warehouse::where('warehouse_code', $data['warehouse_code'])->where('status', 'enabled');
         $warehouse = ($lock ? $query->lockForUpdate() : $query)->first();
         if (!$warehouse) throw ValidationException::withMessages(['warehouse_code' => '所属仓库不存在或未启用，请先维护仓库。']);
         $data['warehouse_id'] = $warehouse->id;
-        $data['location_purpose'] = $this->enum($data['location_purpose'], ['普通库位' => 'general', '成品区' => 'finished', '待发区' => 'shipping_staging', '返修区' => 'repair']) ?? 'general';
-        $this->validate($data, ['location_purpose' => 'in:general,finished,shipping_staging,repair'], 'Location');
         unset($data['warehouse_code']);
         return $data;
+    }
+
+    private function storageCode(string $field, ?string $value, array $rows): string
+    {
+        $value ??= 'general';
+        if (in_array($value, array_column($rows, 'code'), true)) return $value;
+        $matches = array_column(array_filter($rows, fn ($row) => $row['label'] === $value), 'code');
+        if (count($matches) === 1) return $matches[0];
+        // 旧版模板曾将 finished 标为“成品区”，仅当字典没有同名项时兼容该历史输入。
+        if (!$matches && $field === 'location_purpose' && $value === '成品区'
+            && !in_array($value, array_column(app(SystemSettingService::class)->locationPurposes(), 'label'), true)
+            && in_array('finished', array_column($rows, 'code'), true)) {
+            return 'finished';
+        }
+        $label = $field === 'warehouse_type' ? '仓库类型' : '库位用途';
+        throw ValidationException::withMessages([$field => $matches ? "{$label}重名，请填写编码。" : "请填写已启用的{$label}编码或名称。"]);
     }
 
     private function normalizeRelation(array $data, array $raw, ?string $scope, object $operator, bool $lock): array

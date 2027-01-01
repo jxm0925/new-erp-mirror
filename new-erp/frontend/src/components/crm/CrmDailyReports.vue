@@ -108,7 +108,7 @@
             </el-select>
           </template>
           <el-tag v-else size="small" type="info" effect="plain">
-            未启用 AI 服务（可前往 系统管理 → 第三方服务配置）
+            未启用 AI 服务，可前往「系统配置 → 第三方服务」启用
           </el-tag>
         </div>
       </div>
@@ -232,7 +232,7 @@ export default {
       try {
         await this.$confirm('当前表单有未保存内容，确定离开？', '未保存的修改')
         return true
-      } catch (_) {
+      } catch {
         return false
       }
     },
@@ -531,6 +531,21 @@ export default {
   padding: 4px 0;
   font-size: 12.5px;
   color: #1e293b;
+}
+/* 只固定首尾单元格，避免 Element 重复渲染表单控件和可点击的 AI 建议。 */
+@media (min-width: 769px) {
+  .crm-daily-dialog .combat-table .el-table__cell.combat-sticky-left,
+  .crm-daily-dialog .combat-table .el-table__cell.combat-sticky-right {
+    position: sticky;
+    z-index: 2;
+    background-color: #fff;
+  }
+  .crm-daily-dialog .combat-table .combat-sticky-left {
+    left: 0;
+  }
+  .crm-daily-dialog .combat-table .combat-sticky-right {
+    right: 0;
+  }
 }
 .crm-daily-dialog .combat-table .el-table__body tr:hover > td.el-table__cell {
   background-color: #f0fdf4 !important;

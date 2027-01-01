@@ -3,44 +3,66 @@ const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
 
 const num = value => {
+  if (typeof value === 'string' && /^\d+\.\d+$/.test(value)) return value.replace(/\.?0+$/, '');
   const n = Number(value || 0);
   return String(Math.round(n * 100000000) / 100000000);
 };
 const measureUnit = unit => (unit === 'm2' ? 'm²' : (unit || ''));
 const remnantValue = (value, source) => {
-  const rounded = Number(value || 0).toFixed(source.mode === 'length' && !['m', 'm2'].includes(source.inventory_unit_kind || source.unit_kind) ? 5 : 4);
+  // 原建议直接回传，人工改产出时按冻结步长重算，旧基础库超出安全整数范围时留给人工确认。
+  if (typeof value === 'string') return value;
+  if (source.remnant_step) {
+    if (!Number.isFinite(value)) return '';
+    if (value >= Number(source.input_measure)) return String(source.input_measure);
+    const integer = typeof BigInt === 'function' ? BigInt : Number;
+    const amount = integer(value.toFixed(12).replace('.', ''));
+    const [units, fraction = ''] = String(source.remnant_step).split('.');
+    const step = integer(units + fraction.padEnd(12, '0'));
+    if (integer === Number && (!Number.isSafeInteger(amount) || !Number.isSafeInteger(step))) return '';
+    const digits = String(amount - amount % step).padStart(13, '0');
+    return (digits.slice(0, -12) + '.' + digits.slice(-12)).replace(/\.?0+$/, '');
+  }
+  const metric = Number(source.unit_metric_factor || source.cutting_metric_factor || 1);
+  const places = metric !== 1 ? (source.mode === 'length' ? 5 : 8)
+    : source.mode === 'length' && !['m', 'm2'].includes(source.inventory_unit_kind || source.unit_kind) ? 5 : 4;
+  const rounded = Number(value || 0).toFixed(places);
   return Number(rounded) >= Number(source.input_measure) ? String(source.input_measure) : rounded;
 };
-const sourceUnit = row => row.mode === 'length' ? '米' : 'm²';
+// 领用数量的单位来自来源，产出、余料和每件实际长度/面积始终按基准单位展示。
+const sourceUnit = row => measureUnit(row.measure_unit || (row.mode === 'length' ? 'm' : 'm2'));
+const issueUnit = row => row.unit_name || row.unit_code || (['sheet', 'root'].includes(row.unit_kind) ? '件' : sourceUnit(row));
 const sourceMeasure = (row, qty) => num(Number(qty || 0) * Number(row.measure_qty || 0));
-const sourceInput = (row, qty) => ['sheet', 'root'].includes(row.unit_kind) ? num(qty) : sourceMeasure(row, qty);
-const stockText = (row, qty) => ['sheet', 'root'].includes(row.unit_kind) ? `${sourceMeasure(row, qty)} ${sourceUnit(row)}` : '';
-const meters = value => `${num(value)} 米`;
+const stockText = (row, qty) => issueUnit(row) !== sourceUnit(row) ? sourceMeasure(row, qty) + ' ' + sourceUnit(row) : '';
+const meters = value => num(value) + ' m';
 const clone = value => JSON.parse(JSON.stringify(value));
 const keyOf = () => `wxcut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`;
 function sizeText(row) {
   const d = row.dimensions || {};
-  if (row.mode === 'length') return `${row.material_form === 'REMNANT' ? '余料 · ' : ''}${row.unit_kind === 'root' ? `每根 ${meters(row.measure_qty)}` : (d.length_mm ? `剩余 ${meters(Number(d.length_mm) / 1000)}` : '按米计')}`;
+  if (row.mode === 'length') return `${row.material_form === 'REMNANT' ? '余料 · ' : ''}${row.unit_kind === 'root' ? `每${issueUnit(row)} ${meters(row.measure_qty)}` : (d.length_mm ? `剩余 ${meters(Number(d.length_mm) / 1000)}` : '按实际长度计')}`;
   if (String(row.shape).toUpperCase() === 'AREA_ONLY') return `面积 ${num(d.area_m2 || row.measure_qty)} m²${d.thickness_mm ? ` · 厚 ${d.thickness_mm} mm` : ''}`;
   return [d.length_mm, d.width_mm, d.thickness_mm].filter(v => v !== null && v !== undefined).join(' × ') + ' mm';
 }
 function requirementText(row) {
+  if (row.quantity_basis === 'quantity') return num(row.per_unit_measure) + ' ' + issueUnit(row) + ' / 套';
   return row.mode === 'sheet'
     ? [row.length_mm, row.width_mm, row.thickness_mm].filter(v => v !== null && v !== undefined).join(' × ') + ' mm'
     : `${num(row.per_unit_measure)} m / 套`;
 }
-const partUnit = part => (part && part.quantity_basis === 'total_length' ? 'm' : '件');
+const partUnit = part => part?.quantity_basis === 'quantity' ? issueUnit(part) : (part?.quantity_basis === 'total_length' ? 'm' : '件');
 const sourceName = row => (row ? row.physical_no || row.batch_no || row.source_key : '');
 function sourceInfo(source) {
   const row = source || {};
   const number = /^balance:\d+:(\d+)$/.exec(row.source_key || '');
-  const ordinal = number && ['root', 'sheet'].includes(row.unit_kind) ? `第 ${number[1]} ${row.unit_kind === 'root' ? '根' : '张'}` : '';
+  const ordinal = number && ['root', 'sheet'].includes(row.unit_kind) ? `第 ${number[1]} ${issueUnit(row)}` : '';
+  const measured = row.input_measure !== undefined ? num(row.input_measure) : sourceMeasure(row, row.qty);
   return {
     sourceTitle: row.item_name || '原料',
     sourceSpec: [row.specification || '规格未记录', row.material_grade].filter(Boolean).join(' · '),
     sourceCode: row.item_code || '',
     sourceRef: [row.physical_no ? `编号 ${row.physical_no}` : '', row.batch_no ? `批次 ${row.batch_no}` : '', ordinal].filter(Boolean).join(' · ') || row.source_key || '',
-    inputText: `${['sheet', 'root'].includes(row.unit_kind) ? `${num(row.qty)} ${row.unit_kind === 'sheet' ? '张' : '根'}（` : ''}${row.input_measure !== undefined ? num(row.input_measure) : sourceMeasure(row, row.qty)} ${sourceUnit(row)}${['sheet', 'root'].includes(row.unit_kind) ? '）' : ''}`,
+    inputText: row.qty != null && issueUnit(row) !== sourceUnit(row)
+      ? num(row.qty) + ' ' + issueUnit(row) + '（' + measured + ' ' + sourceUnit(row) + '）'
+      : measured + ' ' + sourceUnit(row),
     sourcePlace: [row.warehouse_name, row.location_name].filter(Boolean).join(' / '),
   };
 }
@@ -119,7 +141,8 @@ Page({
     const qty = this.data.unitQty;
     this.setData({ requirements: this.data.requirements.map(row => Object.assign({}, row, {
       sizeText: requirementText(row),
-      thisText: row.mode === 'sheet' || row.quantity_basis !== 'total_length' ? `${Number(row.per_unit_piece_qty || 0) * qty} 件` : `${num(Number(row.per_unit_measure) * qty)} m`,
+      thisText: row.quantity_basis === 'quantity' ? num(Number(row.per_unit_measure) * qty) + ' ' + issueUnit(row)
+        : row.mode === 'sheet' || row.quantity_basis !== 'total_length' ? `${Number(row.per_unit_piece_qty || 0) * qty} 件` : `${num(Number(row.per_unit_measure) * qty)} m`,
     })) });
   },
 
@@ -154,18 +177,26 @@ Page({
       if (picked[key]) picked[key].qty = String(Number((Number(picked[key].qty) + Number(row.qty)).toFixed(4)));
       else picked[key] = Object.assign({}, row, { source_key: key, qty: String(row.qty) });
     });
-    Object.values(picked).forEach(row => { row.measureInput = sourceInput(row, row.qty); });
+    Object.values(picked).forEach(row => { row.measureInput = num(row.qty); });
     this.setData({ panel: 'sources', itemIndex: 0, showPicked: false, keyword: '', page: 1, rows: [] });
     this.updatePicked(picked);
     this.loadSources();
     if (!Object.keys(picked).length) this.recommendSources();
   },
   sourceRow(row) {
-    const needed = this.data.requirements.filter(part => Number(part.item_id) === Number(row.item_id))
-      .reduce((sum, part) => sum + Number(part.per_unit_measure || 0) * this.data.unitQty, 0);
-    return Object.assign({}, row, { nameText: sourceName(row), sizeText: sizeText(row), unitText: sourceUnit(row), inputUnitText: row.unit_kind === 'sheet' ? '张' : row.unit_kind === 'root' ? '根' : sourceUnit(row),
-      placeText: `${row.warehouse_name || ''} / ${row.location_name || ''}`, availableText: ['m', 'm2'].includes(row.inventory_unit_kind) ? num(row.inventory_available_qty) : sourceMeasure(row, row.available_qty),
-      needText: `${num(needed)} ${sourceUnit(row)}`, countable: !row.physical_material_id });
+    const needs = Object.create(null);
+    this.data.requirements.filter(part => Number(part.item_id) === Number(row.item_id)).forEach(part => {
+      const unit = part.quantity_basis === 'quantity' ? issueUnit(part) : sourceUnit(row);
+      needs[unit] = (needs[unit] || 0) + Number(part.per_unit_measure || 0) * this.data.unitQty;
+    });
+    const inventory = row.inventory_available_qty != null;
+    return Object.assign({}, row, {
+      nameText: sourceName(row), sizeText: sizeText(row), inputUnitText: issueUnit(row),
+      unitText: inventory ? row.inventory_unit_name || row.inventory_unit_code || measureUnit(row.inventory_unit_kind) : issueUnit(row),
+      placeText: [row.warehouse_name, row.location_name].filter(Boolean).join(' / '),
+      availableText: num(row.physical_material_id ? Number(row.available_qty) * Number(row.inventory_qty || 1) : inventory ? row.inventory_available_qty : row.available_qty),
+      needText: Object.keys(needs).map(unit => num(needs[unit]) + ' ' + unit).join(' + '), countable: !row.physical_material_id,
+    });
   },
   pickSignature(picked) {
     return JSON.stringify([this.data.unitQty, Object.keys(picked).sort().map(key => [key, Number(picked[key].qty), picked[key].source_version])]);
@@ -184,7 +215,7 @@ Page({
         if (picked[key]) picked[key].qty = String(Number((Number(picked[key].qty) + Number(row.qty)).toFixed(4)));
         else picked[key] = this.sourceRow(Object.assign({}, row, { source_key: key }));
       });
-      Object.values(picked).forEach(row => { row.measureInput = sourceInput(row, row.qty); });
+      Object.values(picked).forEach(row => { row.measureInput = num(row.qty); });
       this.recommended = { signature: this.pickSignature(picked), assignments: plan.assignments };
       this.setData({ showPicked: true });
       this.updatePicked(picked);
@@ -216,7 +247,7 @@ Page({
   },
   updatePicked(picked) {
     const selected = Object.values(picked).map(row => Object.assign({}, row, {
-      measureInput: row.measureInput === undefined ? sourceInput(row, row.qty) : row.measureInput, stockText: stockText(row, row.qty) }));
+      measureInput: row.measureInput === undefined ? num(row.qty) : row.measureInput, stockText: stockText(row, row.qty) }));
     const normalized = {};
     selected.forEach(row => { normalized[row.source_key] = row; });
     const available = this.data.rows.filter(row => Number(row.available_qty) > 0);
@@ -229,7 +260,7 @@ Page({
   },
   sourcePick(row) {
     const qty = String(Math.min(1, Number(row.available_qty)));
-    return Object.assign({}, row, { qty, measureInput: sourceInput(row, qty) });
+    return Object.assign({}, row, { qty, measureInput: qty });
   },
   togglePageSources() {
     if (this.data.sourceLoading || this.data.autoLoading || this.data.showPicked) return;
@@ -255,12 +286,7 @@ Page({
     const row = this.data.picked[key];
     if (!row) return;
     const measureInput = event.detail.value;
-    const measure = Number(measureInput);
-    const factor = Number(row.measure_qty);
-    const counted = ['sheet', 'root'].includes(row.unit_kind);
-    const qty = counted ? measure : measure / factor;
-    const exact = Number.isFinite(measure) && (counted ? Number.isInteger(qty) : factor > 0 && Math.abs(qty * factor - measure) < 0.00000001);
-    const picked = Object.assign({}, this.data.picked, { [key]: Object.assign({}, row, { measureInput, qty: exact ? String(qty) : '' }) });
+    const picked = Object.assign({}, this.data.picked, { [key]: Object.assign({}, row, { measureInput, qty: measureInput }) });
     this.updatePicked(picked);
   },
   confirmSources() {
@@ -271,7 +297,7 @@ Page({
       const max = row.physical_material_id ? 1 : Number(row.available_qty);
       if (!Number.isFinite(count) || count <= 0 || (!['m', 'm2'].includes(row.unit_kind) && !Number.isInteger(count)) || count > max + 0.000001
         || (['m', 'm2'].includes(row.unit_kind) && !/^\d+(?:\.\d{1,4})?$/.test(String(count)))) {
-        view.modal(this, { theme: 'warn', title: '请核对领用量', content: `${row.item_name}（${sourceName(row)}）最多可领 ${sourceInput(row, max)} ${row.inputUnitText || sourceUnit(row)}；整料按整张或整根领用，余料按实际面积或长度领用，最多保留四位小数。`, showCancel: false });
+        view.modal(this, { theme: 'warn', title: '请核对领用量', content: `${row.item_name}（${sourceName(row)}）最多可领 ${num(max)} ${issueUnit(row)}；整料按整件领用，余料按实际面积或长度领用，最多保留四位小数。`, showCancel: false });
         return;
       }
       const split = !row.physical_material_id && ['root', 'sheet'].includes(row.unit_kind);

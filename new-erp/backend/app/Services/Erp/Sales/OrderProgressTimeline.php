@@ -11,8 +11,20 @@ namespace App\Services\Erp\Sales;
  */
 final class OrderProgressTimeline
 {
-    private const STAGE_RANK = ['sub' => 0, 'production' => 1, 'shipment' => 2];
+    private const STAGE_FIELDS = ['stage_key' => true, 'stage_id' => true, 'stage_label' => true, 'stage_sort' => true, 'stage_context' => true];
+    private const SUB_STAGE = ['stage_key' => 'sub', 'stage_id' => null, 'stage_label' => '子工单', 'stage_sort' => -20, 'stage_context' => 'sub'];
     private const OPEN = ['pending', 'in_progress', 'rework'];
+
+    public static function stageFields(array $row): array
+    {
+        return array_intersect_key($row, self::STAGE_FIELDS);
+    }
+
+    public static function stages(array $rows): array
+    {
+        return collect($rows)->unique('stage_key')->sortBy([['stage_sort', 'asc'], ['stage_id', 'asc']])
+            ->map(fn ($row) => self::stageFields($row))->values()->all();
+    }
 
     /**
      * @param array $detail 含 production_nodes/shipment_nodes/production_records/shipment_records
@@ -25,7 +37,9 @@ final class OrderProgressTimeline
             // 主单入库后仍保留子单记录，但它们不再是这台设备的待办。
             if ($group['active'] ?? true) $nodes[] = ['stage' => 'sub', 'key' => 'sub:'.$group['work_order_id'], 'node' => $this->groupNode($group)];
         }
-        foreach ($detail['production_nodes'] as $node) $nodes[] = ['stage' => 'production', 'key' => $node['key'], 'node' => $node];
+        foreach ($detail['production_nodes'] as $node) {
+            if (empty($node['is_reference'])) $nodes[] = ['stage' => 'production', 'key' => $node['key'], 'node' => $node];
+        }
         foreach ($detail['shipment_nodes'] as $node) $nodes[] = ['stage' => 'shipment', 'key' => $node['key'], 'node' => $node];
         $position = [];
         $reworkByNode = [];
@@ -45,7 +59,7 @@ final class OrderProgressTimeline
         foreach ($groups as $group) {
             $inner = $this->strip($this->sort($this->groupEvents($group)));
             $times = array_values(array_filter(array_column($inner, 'time')));
-            $events[] = [
+            $events[] = self::SUB_STAGE + [
                 'kind' => 'sub_group', 'key' => 'sub:'.$group['work_order_id'], 'stage' => 'sub', 'node_key' => 'sub:'.$group['work_order_id'],
                 'work_order_id' => $group['work_order_id'], 'work_order_no' => $group['work_order_no'], 'name' => $group['name'], 'depth' => $group['depth'],
                 'status' => $group['status'], 'summary' => $group['summary'], 'progress_label' => $group['progress_label'],
@@ -57,17 +71,21 @@ final class OrderProgressTimeline
         $events = $this->sort($events);
 
         return [
+            'stages' => self::stages(array_merge($detail['production_nodes'], $detail['shipment_nodes'], $detail['production_blocks'] ?? [], $events)),
+            'has_reports' => collect($detail['production_records'])->contains('record_type', 'report'),
             'timeline' => $this->strip($events),
             'progress' => $this->progress($nodes, $detail, $events),
         ];
     }
 
-    /** 同一时刻先比阶段（发货>生产>子工单），再比节点位置，最后比入库顺序，保证“后发生的在上”稳定。 */
+    /** 同秒时先比较业务环节，再以档案排序和工序位置区分，不能用阶段名称或编码推断。 */
     private function sort(array $events): array
     {
-        usort($events, function (array $a, array $b): int {
+        $priority = ['sub' => 0, 'stock' => 1, 'production' => 2, 'shipment' => 3];
+        usort($events, function (array $a, array $b) use ($priority): int {
             return strcmp((string) ($b['time'] ?? ''), (string) ($a['time'] ?? ''))
-                ?: (self::STAGE_RANK[$b['stage']] ?? 0) <=> (self::STAGE_RANK[$a['stage']] ?? 0)
+                ?: ($priority[$b['stage_context']] ?? 0) <=> ($priority[$a['stage_context']] ?? 0)
+                ?: $b['stage_sort'] <=> $a['stage_sort']
                 ?: ($b['_pos'] ?? 0) <=> ($a['_pos'] ?? 0)
                 ?: ($b['_idx'] ?? 0) <=> ($a['_idx'] ?? 0);
         });
@@ -79,35 +97,34 @@ final class OrderProgressTimeline
         $key = (string) $r['key'];
         $open = in_array($r['status'], self::OPEN, true);
         $time = $this->ts($r['completed_at'] ?? null) ?: $this->ts($r['occurred_at'] ?? null);
-        $isCurrent = (bool) preg_match('/(^current:|:current$)/', $key);
+        $type = $r['record_type'] ?? 'event';
         // 尚未接单/开始的“当前任务”不是已发生的事，交给“当前进度”条，不进时间线。
-        if ($isCurrent && $open) {
+        if ($type === 'current' && $open) {
             $time = $this->ts($r['started_at'] ?? null) ?: $this->ts($r['claimed_at'] ?? null);
             if (! $time) return null;
         }
         $time ??= $this->ts($r['started_at'] ?? null) ?: $this->ts($r['claimed_at'] ?? null);
 
-        $statusLabel = (string) ($r['status_label'] ?? '');
-        $result = $statusLabel;
+        $result = (string) ($r['status_label'] ?? '');
         $round = null;
-        $attempt = $r['attempt'] ?? null;
-        if (str_starts_with($key, 'serial-result:')) {
-            $complete = str_ends_with($key, ':complete');
-            $packingLabel = str_contains($statusLabel, '打包');
-            if ($packingLabel) $result = $statusLabel;
-            else $result = $complete ? '作业完成' : ($r['status'] === 'failed' ? '不合格' : '合格');
-            if ($attempt && ! $packingLabel) $round = '第 '.$attempt.' 次';
-        } elseif (str_starts_with($key, 'report:')) {
-            if (preg_match('/^第 (\d+) 次合格$/u', $statusLabel, $m)) { $result = '返修合格'; $round = '返修第 '.$m[1].' 次'; }
-            elseif ($statusLabel === '返工合格') { $result = '返修合格'; $round = '返修'; }
-            elseif ($statusLabel === '已完成' && $nodeReworkCount > 0) $round = '首次';
+        $isRework = (bool) ($r['is_rework'] ?? false);
+        $reworkRound = $r['rework_round'] ?? null;
+        if ($type === 'serial_result' && !empty($r['attempt'])) {
+            $round = '第 '.$r['attempt'].' 次';
+        } elseif ($type === 'report' && ($r['report_result'] ?? null) === 'passed' && ($r['pass_mode'] ?? null) !== 'prepared') {
+            if ($isRework) {
+                $result = '返修合格';
+                $round = $reworkRound ? '返修第 '.$reworkRound.' 次' : '返修';
+            } elseif ($nodeReworkCount > 0) $round = '首次';
         }
-        $returnTo = $r['return_to'] ?? null;
-        $description = $r['description'] ?? null;
-        if ($returnTo && $description) $description = trim((string) preg_replace('/^退回[^；]*；?/u', '', $description)) ?: null;
+        // 退回工序名和审核备注都可以包含任意标点，直接使用各自的来源字段。
+        $returnTo = $r['return_to_operation_name'] ?? $r['return_to'] ?? null;
+        $description = array_key_exists('timeline_description', $r) ? $r['timeline_description'] : ($r['description'] ?? null);
 
-        return [
+        return self::stageFields($r) + [
             'kind' => 'event', 'key' => $key, 'stage' => $stage, 'node_key' => $r['node_key'], 'label' => $r['label'],
+            'record_type' => $type, 'is_rework' => $isRework, 'rework_round' => $reworkRound,
+            'return_to_operation_name' => $r['return_to_operation_name'] ?? null, 'capabilities' => $r['capabilities'] ?? null,
             'status' => $r['status'] === 'rework' ? 'in_progress' : $r['status'], 'result_label' => $result, 'round_label' => $round,
             'person' => $r['person'] ?? null, 'operator_name' => $r['operator_name'] ?? null, 'collaborators' => $r['collaborators'] ?? [],
             'claimed_at' => $this->ts($r['claimed_at'] ?? null), 'started_at' => $this->ts($r['started_at'] ?? null),
@@ -123,10 +140,11 @@ final class OrderProgressTimeline
     private function groupEvents(array $group): array
     {
         $reworkByNode = array_column($group['nodes'], 'rework_count', 'key');
+        $positions = array_flip(array_column($group['nodes'], 'key'));
         $events = [];
         foreach ($group['records'] as $index => $record) {
             $event = $this->event($record, 'sub', (int) ($reworkByNode[$record['node_key']] ?? 0));
-            if ($event) $events[] = $event + ['_pos' => 0, '_idx' => $index];
+            if ($event) $events[] = $event + ['_pos' => $positions[$record['node_key']] ?? 0, '_idx' => $index];
         }
         return $events;
     }
@@ -154,7 +172,7 @@ final class OrderProgressTimeline
             if ($production->isEmpty() || $pending->isNotEmpty() || $blocks->contains('is_sub_work_order', false)) {
                 // 首台正在作业时节点完成量仍为零，需同时看当前接单/计时记录。
                 $started = $pending->whereIn('status', ['in_progress', 'rework'])->isNotEmpty()
-                    || $pending->isNotEmpty() && collect($detail['production_records'])->contains(fn ($r) => str_starts_with($r['key'], 'current:')
+                    || $pending->isNotEmpty() && collect($detail['production_records'])->contains(fn ($r) => ($r['record_type'] ?? null) === 'current'
                         && in_array($r['status'], ['in_progress', 'rework'], true) && empty($r['is_cancelled']));
                 $primary = $started ? null : $blocks->firstWhere('type', 'blocked');
                 $primary ??= $blocks->firstWhere('type', 'paused');
@@ -169,11 +187,20 @@ final class OrderProgressTimeline
                 }
             }
         }
+        $summary = $detail['quantity_summary'] ?? [];
+        $needsDelivery = !empty($summary['requires_delivery']) && (float) ($summary['pending_fulfillment_qty'] ?? 0) > 0.00001;
+        $waitingForShipment = ($open[0]['key'] ?? null) === 'shipment:prepare' && $open[0]['node']['status'] === 'pending'
+            && empty($detail['subject']['shipment_no']) && empty($open[0]['node']['is_direct_handoff']);
+        // 发货作废只结束旧单。即使旧节点都已关闭，仍有待发数量就不能显示全部完成。
+        if ($needsDelivery && (!$open || $waitingForShipment)) {
+            return ['state' => 'doing', 'title' => '待安排发货', 'detail' => '尚有待发数量，待创建发货单',
+                'upcoming' => [], 'stage' => 'shipment', 'node_key' => 'shipment:prepare'];
+        }
         if (! $nodes) return null;
         if (! $open) {
             $all = array_values(array_filter($nodes, fn ($e) => $e['node']['status'] !== 'cancelled'));
             if (! $all) return ['state' => 'cancelled', 'title' => '已取消', 'detail' => null, 'upcoming' => []];
-            $last = $events[0]['time'] ?? null;
+            $last = collect($events)->first(fn ($event) => empty($event['is_cancelled']))['time'] ?? null;
             $lastNode = end($all)['node'];
             $result = ($lastNode['key'] ?? null) === 'shipment:dispatch' ? '' : ($lastNode['status_label'] ?? '');
             return ['state' => 'completed', 'title' => '已全部完成', 'detail' => trim(($last ? substr($last, 5, 11).' ' : '').$result) ?: null, 'upcoming' => []];
@@ -182,7 +209,7 @@ final class OrderProgressTimeline
         $node = $current['node'];
         $currentRecord = null;
         foreach (['production_records', 'shipment_records'] as $field) {
-            foreach ($detail[$field] as $record) if ($record['node_key'] === $current['key'] && preg_match('/(^current:|:current$)/', (string) $record['key']) && in_array($record['status'], self::OPEN, true)) { $currentRecord = $record; break 2; }
+            foreach ($detail[$field] as $record) if ($record['node_key'] === $current['key'] && ($record['record_type'] ?? null) === 'current' && in_array($record['status'], self::OPEN, true)) { $currentRecord = $record; break 2; }
         }
         $label = $node['label'];
         $statusLabel = $currentRecord['status_label'] ?? ($node['status'] === 'in_progress' ? '进行中' : ($node['status_label'] ?? '待开始'));

@@ -8,7 +8,7 @@ function buildUrl(path, query) {
   // 防止误配、回环地址及带用户名的伪装域名接收令牌。
   if (!erpConfig.isDevelop() && !/^https:\/\/erp\.sdjiantan\.com\/api\/v1\/erp\//i.test(baseUrl)) {
     const message = 'ERP 服务地址配置错误，体验版和正式版必须使用正式 HTTPS 域名，不能使用本机地址。';
-    wx.showModal({ title: '无法连接 ERP', content: message, showCancel: false, confirmColor: '#008b4b' });
+    wx.showModal({ title: '无法连接 ERP', content: message, showCancel: false, confirmColor: '#d81e06' });
     const error = new Error(message);
     error.errorCode = 'erp_url_invalid';
     throw error;

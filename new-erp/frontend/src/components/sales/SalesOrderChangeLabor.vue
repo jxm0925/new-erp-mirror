@@ -6,14 +6,14 @@
       <div class="labor-totals"><div v-for="item in totalFields" :key="item.key"><span>{{ item.label }}</span><b>{{ minutes(totals[item.key]) }} 分钟</b></div></div>
       <p class="labor-rule">{{ result.rule || '以订单全部审核完成、正式生效的时刻分段。暂停等待不计时；来源明细按实际人员和工时分摊留存。' }}</p>
       <el-table :data="result.segments || []" border size="mini" empty-text="暂无关联订单变更的实际工时">
-        <el-table-column label="变更 / 取消生效" min-width="150"><template slot-scope="{row}">{{ row.change_no || '订单取消' }}<br>{{ date(row.effective_at) }}</template></el-table-column>
-        <el-table-column label="工单 / 本次编号" min-width="130"><template slot-scope="{row}">{{ row.work_order_no }}<br><span v-if="row.work_order_unit_id">{{ row.unit_serial_no || ('第' + (row.unit_no || row.work_order_unit_id) + '个') }}</span></template></el-table-column>
-        <el-table-column prop="operation_name" label="工序 / 工作" min-width="100" />
-        <el-table-column prop="employee_name" label="实际人员" min-width="85" />
-        <el-table-column prop="phase_label" label="工时归属" min-width="120" />
-        <el-table-column label="计时区间" min-width="165"><template slot-scope="{row}">{{ date(row.started_at) }} 至 {{ row.active ? '计时中' : date(row.ended_at) }}</template></el-table-column>
+        <el-table-column label="变更 / 取消生效" min-width="122"><template slot-scope="{row}">{{ row.change_no || '订单取消' }}<br>{{ date(row.effective_at) }}</template></el-table-column>
+        <el-table-column label="工单 / 本次编号" min-width="112"><template slot-scope="{row}">{{ row.work_order_no }}<br><span v-if="row.work_order_unit_id">{{ row.unit_serial_no || ('第' + (row.unit_no || row.work_order_unit_id) + '个') }}</span></template></el-table-column>
+        <el-table-column prop="operation_name" label="工序 / 工作" min-width="88" />
+        <el-table-column prop="employee_name" label="实际人员" min-width="78" />
+        <el-table-column prop="phase_label" label="工时归属" min-width="96" />
+        <el-table-column label="计时区间" min-width="126"><template slot-scope="{row}">{{ date(row.started_at) }} 至 {{ row.active ? '计时中' : date(row.ended_at) }}</template></el-table-column>
         <el-table-column label="本次归属工时" min-width="90" align="right"><template slot-scope="{row}">{{ minutes(row.labor_minutes) }} 分钟</template></el-table-column>
-        <el-table-column label="记录来源" min-width="145"><template slot-scope="{row}">{{ sourceLabel(row) }}<span v-if="row.shared_source || row.is_allocated"> · 分摊 {{ minutes(Number(row.allocation_ratio || 0) * 100) }}%</span></template></el-table-column>
+        <el-table-column label="记录来源" min-width="108"><template slot-scope="{row}">{{ sourceLabel(row) }}<span v-if="row.shared_source || row.is_allocated"> · 分摊 {{ minutes(Number(row.allocation_ratio || 0) * 100) }}%</span></template></el-table-column>
       </el-table>
       <el-pagination v-if="result.segments_total" background :current-page="page" :page-size="10" :total="result.segments_total" layout="total, prev, pager, next" @current-change="changePage" />
     </template>

@@ -144,17 +144,10 @@ h1 {
   color: #dc2626;
 }
 nav {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  scroll-behavior: smooth;
-  overscroll-behavior-inline: contain;
+  flex-wrap: wrap;
   padding: 0 20px;
   gap: 0 4px;
   border-bottom: 1px solid #e2e8f0;
-}
-nav::-webkit-scrollbar {
-  display: none;
 }
 nav button {
   flex: none;
@@ -305,12 +298,22 @@ footer .el-pagination {
     grid-column: 1 / -1;
   }
 }
-@container pr-page (max-width: 760px) {
+@container pr-page (max-width: 920px) {
+  .pr-page nav {
+    padding-inline: 8px;
+    gap: 0;
+    justify-content: space-between;
+  }
   .pr-page nav button {
-    padding: 10px 5px;
-    gap: 4px;
+    padding: 10px 3px;
+    gap: 3px;
     font-size: 12px;
   }
+  .pr-page nav span {
+    padding-inline: 4px;
+  }
+}
+@container pr-page (max-width: 760px) {
   .pr-page footer .el-pagination {
     flex-basis: 100%;
   }

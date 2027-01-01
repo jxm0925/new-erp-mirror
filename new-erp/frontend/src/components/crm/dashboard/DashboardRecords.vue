@@ -40,7 +40,15 @@
           <el-table-column label="下次动作" min-width="220"><template slot-scope="{row}">{{ row.next_plan || row.planned_action || row.plan || row.plan_summary || '—' }}</template></el-table-column>
         </template>
       </template>
-      <el-table-column label="操作" min-width="155"><template slot-scope="{row}"><div class="crm-inline"><el-button v-if="canAct(row)" type="success" size="mini" @click="$emit('act', row)">{{ actionLabels[row.action] }}</el-button><el-button v-if="canView(row)" type="text" size="mini" icon="el-icon-view" @click="$emit('view', type === 'orders' ? orderTarget(row) : row)">{{ type === 'orders' ? '查看订单' : '查看' }}</el-button><span v-if="!canAct(row) && !canView(row)" class="crm-muted">无查看权限</span></div></template></el-table-column>
+      <el-table-column label="操作" fixed="right" width="168" align="center">
+        <template slot-scope="{row}">
+          <div class="dashboard-record-actions">
+            <el-button v-if="canAct(row)" type="success" size="mini" @click="$emit('act', row)">{{ actionLabels[row.action] }}</el-button>
+            <el-button v-if="canView(row)" type="text" size="mini" icon="el-icon-view" @click="$emit('view', type === 'orders' ? orderTarget(row) : row)">{{ type === 'orders' ? '查看订单' : '查看' }}</el-button>
+            <span v-if="!canAct(row) && !canView(row)" class="crm-muted">无查看权限</span>
+          </div>
+        </template>
+      </el-table-column>
       <template slot="empty"><span class="crm-muted">{{ error || (loading ? '正在加载' : '当前条件下暂无记录') }}</span></template>
     </el-table>
     <footer class="crm-pager"><el-pagination background layout="total, sizes, prev, pager, next" :total="total" :current-page="page" :page-size="perPage" :page-sizes="[10,20,50]" @size-change="$emit('size', $event)" @current-change="$emit('page', $event)" /></footer>
@@ -63,3 +71,13 @@ export default {
   }
 }
 </script>
+
+<style scoped>
+.dashboard-record-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  min-width: 0;
+}
+</style>

@@ -12,13 +12,19 @@
       </div>
     </div>
 
-    <section class="defect-filter">
+    <section v-if="targetId" class="defect-filter">
+      <span v-if="rows[0] && rows[0].latest_handling">处理单 {{ rows[0].latest_handling.handling_no }}</span>
+      <el-button type="text" size="small" @click="resetQuery">查看全部不合格品</el-button>
+    </section>
+    <section v-else class="defect-filter filter-fields">
       <el-select v-model="query.management_scope" size="small" clearable placeholder="全部管理类型" @change="search"><el-option v-for="scope in scopeOptions" :key="scope.value" :label="scope.label" :value="scope.value" /></el-select>
       <el-input v-model="query.receipt_no" size="small" placeholder="到货单号" clearable />
       <el-input v-model="query.purchase_order_no" size="small" placeholder="采购订单号" clearable />
       <paged-record-select v-model="query.supplier_id" entity="suppliers" title="选择供应商" placeholder="供应商" />
       <el-input v-model="query.keyword" size="small" placeholder="物料编码/名称" clearable />
-      <el-select v-model="query.handling_status" size="small" clearable placeholder="处理状态">
+      <el-input v-model.trim="query.handling_no" size="small" placeholder="处理单号 / 业务单号" clearable @keyup.enter.native="search" />
+      <el-select v-model="query.handling_status" class="handling-status" size="small" clearable placeholder="处理状态">
+        <el-option label="待审批（让步接收 / 报废）" value="pending_approval" />
         <el-option label="待处理" value="pending" />
         <el-option label="处理中" value="processing" />
         <el-option label="已完成" value="completed" />
@@ -33,43 +39,64 @@
         <el-option label="待决定" value="pending" />
       </el-select>
       <el-date-picker v-model="query.dateRange" type="daterange" size="small" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="yyyy-MM-dd" />
-      <el-button size="small" type="success" @click="search">查询</el-button>
-      <el-button size="small" @click="resetQuery">重置</el-button>
+      <div class="filter-actions">
+        <el-button size="small" type="success" @click="search">查询</el-button>
+        <el-button size="small" @click="resetQuery">重置</el-button>
+      </div>
     </section>
 
-    <div class="defect-table-card">
+    <div ref="tableCard" class="defect-table-card">
       <el-alert title="退供应商会生成采购退货单。让步接收或返修合格后，已过账的库存物料自动补入库，非库存物料只调整结算。已入库货物的质量问题请从库存余额发起。" type="warning" :closable="false" show-icon class="defect-tip" />
-      <el-table v-loading="loading" :data="defectRows" size="mini" border empty-text="暂无不合格或待处理到货明细">
-        <el-table-column label="到货单号 / 采购订单" min-width="164">
+      <el-table :key="compactTable ? 'compact' : 'wide'" v-loading="loading" :class="{ compact: compactTable }" :data="defectRows" size="mini" border empty-text="暂无不合格或待处理到货明细">
+        <el-table-column :label="compactTable ? '到货 / 采购单号' : '到货单号 / 采购订单'" :min-width="compactTable ? 128 : 148">
           <template slot-scope="{row}">
             <div>{{ row.receipt_no }}</div>
             <div class="secondary">{{ row.purchase_order_no || '--' }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="供应商 / 管理类型" min-width="150">
+        <el-table-column :label="compactTable ? '供应商 / 类型' : '供应商 / 管理类型'" :min-width="compactTable ? 92 : 134">
           <template slot-scope="{row}">
             <div>{{ row.supplier_name }}</div>
             <el-tag size="mini" :type="row.management_scope === 'office' ? 'info' : 'success'">{{ scopeLabel(row.management_scope) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="物料名称 / 编码" min-width="158">
+        <el-table-column :label="compactTable ? '物料 / 编码' : '物料名称 / 编码'" :min-width="compactTable ? 92 : 130">
           <template slot-scope="{row}">
             <div>{{ row.item_name }}</div>
-            <div class="secondary">{{ row.item_code }}</div>
+            <div class="secondary item-code">{{ row.item_code }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="到货" width="82" align="right"><template slot-scope="{ row }">{{ qtyText(row.receipt_qty, row.unit_name) }}</template></el-table-column>
-        <el-table-column label="不合格" width="88" align="right"><template slot-scope="{ row }">{{ qtyText(row.unqualified_qty, row.unit_name) }}</template></el-table-column>
-        <el-table-column label="剩余" width="82" align="right"><template slot-scope="{ row }">{{ qtyText(row.remaining_qty, row.unit_name) }}</template></el-table-column>
-        <el-table-column label="处理方式" width="96">
-          <template slot-scope="{ row }">{{ methodText(row.handling_method) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="82">
-          <template slot-scope="{ row }"><el-tag size="mini" :type="row.handling_status === 'completed' ? 'success' : 'warning'">{{ statusText(row.handling_status) }}</el-tag></template>
-        </el-table-column>
-        <el-table-column label="操作" width="84" fixed="right" align="center">
+        <el-table-column v-if="compactTable" label="验收数量" min-width="90" align="right">
           <template slot-scope="{ row }">
-            <el-button type="text" size="mini" :disabled="submitting" @click="openHandle(row)">{{ canHandle(row) ? '处理' : '查看处理' }}</el-button>
+            <div>到货 {{ qtyText(row.receipt_qty, row.unit_name) }}</div>
+            <div>不合格 {{ qtyText(row.unqualified_qty, row.unit_name) }}</div>
+            <div>剩余 {{ qtyText(row.remaining_qty, row.unit_name) }}</div>
+          </template>
+        </el-table-column>
+        <template v-else>
+          <el-table-column label="到货" min-width="68" align="right"><template slot-scope="{ row }">{{ qtyText(row.receipt_qty, row.unit_name) }}</template></el-table-column>
+          <el-table-column label="不合格" min-width="72" align="right"><template slot-scope="{ row }">{{ qtyText(row.unqualified_qty, row.unit_name) }}</template></el-table-column>
+          <el-table-column label="剩余" min-width="68" align="right"><template slot-scope="{ row }">{{ qtyText(row.remaining_qty, row.unit_name) }}</template></el-table-column>
+        </template>
+        <el-table-column :label="compactTable ? '处置 / 业务单号' : '处理方式 / 业务单号'" :min-width="compactTable ? 128 : 144">
+          <template slot-scope="{ row }">
+            <div>{{ methodText(row.handling_method) }}</div>
+            <div class="secondary">{{ row.business_doc_no }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" :min-width="compactTable ? 92 : 104">
+          <template slot-scope="{ row }">
+            <el-tag v-if="row.pending_approval" size="mini" type="warning">{{ row.approval.pending ? '审批中' : '待审批' }} {{ row.pending_approval_count }} 笔</el-tag>
+            <el-tag v-else size="mini" :type="statusType(row)">{{ statusText(row) }}</el-tag>
+            <div v-if="row.approval.path">
+              <el-button type="text" size="mini" :disabled="submitting" @click="openApproval(row)">{{ row.approval.pending ? '查看审核进度' : '查看审核记录' }}</el-button>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" :width="compactTable ? 88 : 110" align="center">
+          <template slot-scope="{ row }">
+            <el-button v-if="row.directApproval" type="text" size="mini" :disabled="submitting" @click="openHandle(row, true)">审批</el-button>
+            <el-button v-if="!row.directApproval || canHandle(row) || row.handlings.length > row.pending_approval_count" type="text" size="mini" :disabled="submitting" @click="openHandle(row)">{{ canHandle(row) ? '处理' : '查看处理' }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -82,7 +109,7 @@
     <el-dialog
       class="defect-handle"
       title="不合格品处理"
-      width="560px"
+      width="min(760px, calc(100vw - 48px))"
       append-to-body
       destroy-on-close
       :visible.sync="handleVisible"
@@ -91,32 +118,37 @@
       :close-on-click-modal="false"
     >
       <div>
-        <section class="handle-card">
-          <h3>到货与物料</h3>
-          <dl>
-            <dt>到货单号</dt><dd>{{ selectedRow.receipt_no }}</dd>
-            <dt>采购订单</dt><dd>{{ selectedRow.purchase_order_no }}</dd>
-            <dt>供应商</dt><dd>{{ selectedRow.supplier_name }}</dd>
-            <dt>物料编码</dt><dd>{{ selectedRow.item_code }}</dd>
-            <dt>物料名称</dt><dd>{{ selectedRow.item_name }}</dd>
-          </dl>
-        </section>
-        <section class="handle-card">
-          <h3>验收数量</h3>
-          <dl>
-            <dt>到货数量</dt><dd>{{ qtyText(selectedRow.receipt_qty, selectedRow.unit_name) }}</dd>
-            <dt>合格数量</dt><dd>{{ qtyText(selectedRow.qualified_qty, selectedRow.unit_name) }}</dd>
-            <dt>不合格数量</dt><dd>{{ qtyText(selectedRow.unqualified_qty, selectedRow.unit_name) }}</dd>
-            <dt>质量待处理数量</dt><dd>{{ qtyText(selectedRow.remaining_qty, selectedRow.unit_name) }}</dd>
-          </dl>
-        </section>
+        <div class="handle-summary">
+          <section class="handle-card">
+            <h3>到货与物料</h3>
+            <dl>
+              <dt>到货单号</dt><dd>{{ selectedRow.receipt_no }}</dd>
+              <dt>采购订单</dt><dd>{{ selectedRow.purchase_order_no }}</dd>
+              <dt>供应商</dt><dd>{{ selectedRow.supplier_name }}</dd>
+              <dt>物料编码</dt><dd>{{ selectedRow.item_code }}</dd>
+              <dt>物料名称</dt><dd>{{ selectedRow.item_name }}</dd>
+            </dl>
+          </section>
+          <section class="handle-card">
+            <h3>验收数量</h3>
+            <dl>
+              <dt>到货数量</dt><dd>{{ qtyText(selectedRow.receipt_qty, selectedRow.unit_name) }}</dd>
+              <dt>合格数量</dt><dd>{{ qtyText(selectedRow.qualified_qty, selectedRow.unit_name) }}</dd>
+              <dt>不合格数量</dt><dd>{{ qtyText(selectedRow.unqualified_qty, selectedRow.unit_name) }}</dd>
+              <dt>质量待处理数量</dt><dd>{{ qtyText(selectedRow.remaining_qty, selectedRow.unit_name) }}</dd>
+            </dl>
+          </section>
+        </div>
         <section v-if="canHandleSelected" class="handle-card">
           <h3>执行处理</h3>
           <el-alert class="defect-method-tip" :title="methodTip" type="info" :closable="false" show-icon />
-          <el-form label-position="top" size="small" :disabled="submitting">
+          <el-form class="handling-fields" label-position="top" size="small" :disabled="submitting">
             <el-form-item label="瑕疵原因"><el-input v-model="handleForm.defect_reason" placeholder="如：尺寸偏差、外观划伤、少件" /></el-form-item>
-            <el-form-item label="瑕疵描述"><el-input v-model="handleForm.defect_description" type="textarea" :rows="3" /></el-form-item>
-            <el-form-item label="责任方"><el-select v-model="handleForm.responsible_party" class="full" placeholder="请选择责任方"><el-option label="供应商" value="供应商" /><el-option label="采购" value="采购" /><el-option label="仓库" value="仓库" /><el-option label="物流" value="物流" /><el-option label="待判定" value="待判定" /></el-select></el-form-item>
+            <el-form-item label="责任方">
+              <el-select v-model="handleForm.responsible_party" class="full" placeholder="请选择责任方" :disabled="partyLoading" :loading="partyLoading">
+                <el-option v-for="row in partyOptions" :key="row.code" :label="row.label" :value="row.label" :disabled="!row.enabled" />
+              </el-select>
+            </el-form-item>
             <el-form-item label="处理方式">
               <el-select v-model="handleForm.handling_method" class="full">
                 <el-option label="退供应商" value="return_supplier" />
@@ -128,26 +160,30 @@
               </el-select>
             </el-form-item>
             <el-form-item :label="`处理数量（${selectedRow.unit_name || '基本单位'}）`"><el-input-number ref="handleQtyInput" v-model="handleForm.handling_qty" :min="0" :max="maxHandleQty" controls-position="right" @input="syncHandlingQty" @change="syncHandlingQty" /></el-form-item>
+            <el-form-item label="瑕疵描述"><el-input v-model="handleForm.defect_description" type="textarea" :rows="3" /></el-form-item>
             <el-form-item label="处理备注"><el-input v-model="handleForm.remark" type="textarea" :rows="3" /></el-form-item>
           </el-form>
         </section>
         <section v-if="selectedRow.handlings && selectedRow.handlings.length" class="handle-card">
-          <h3>历史处理</h3>
+          <h3>{{ selectedRow.approvalOnly ? '待审批处置' : '处理记录' }}</h3>
           <div v-for="h in selectedRow.handlings" :key="h.id" class="history-line">
             <div class="history-title">
               <b>{{ methodText(h.handling_method) }} / {{ qtyText(h.handling_qty, selectedRow.unit_name) }}</b>
-              <el-tag size="mini" :type="h.handling_status === 'completed' ? 'success' : h.handling_status === 'cancelled' ? 'info' : 'warning'">{{ statusText(h.handling_status) }}</el-tag>
+              <el-tag size="mini" :type="statusType(h)">{{ statusText(h) }}</el-tag>
             </div>
-            <span>处理单：{{ h.handling_no || '--' }}　业务单：{{ h.business_doc_no || '--' }}</span>
+            <span>处理单：{{ h.handling_no || '--' }}&emsp;业务单：{{ h.business_doc_no || '--' }}</span>
             <small>当前环节：{{ stepText(h.current_step) }}</small>
-            <small>原因：{{ h.defect_reason || '-' }}　责任方：{{ h.responsible_party || '-' }}</small>
+            <small>原因：{{ h.defect_reason || '-' }}&emsp;责任方：{{ h.responsible_party_label || h.responsible_party || '-' }}</small>
+            <small v-if="h.defect_description">瑕疵描述：{{ h.defect_description }}</small>
+            <small v-if="h.remark">处理备注：{{ h.remark }}</small>
             <small v-if="h.result_description">处理结果：{{ h.result_description }}</small>
-            <small>创建：{{ dateTime(h.created_at) }}<template v-if="h.completed_at">　完成：{{ dateTime(h.completed_at) }}</template></small>
+            <small>创建：{{ dateTime(h.created_at) }}<template v-if="h.completed_at">&emsp;完成：{{ dateTime(h.completed_at) }}</template></small>
             <div v-if="h.logs && h.logs.length" class="handling-logs">
-              <div v-for="log in h.logs" :key="log.id"><i />{{ dateTime(log.created_at) }}　{{ log.operator_name || '系统' }}　{{ log.content || actionText(log.action) }}</div>
+              <div v-for="log in h.logs" :key="log.id"><i />{{ dateTime(log.created_at) }}&emsp;{{ log.operator_name || '系统' }}&emsp;{{ log.content || actionText(log.action) }}</div>
             </div>
             <div class="history-actions">
-              <el-button v-if="h.business_doc_type === 'purchase_return' && $can('purchase_return.view')" type="text" size="mini" @click="$router.push('/purchase/returns')">查看采购退货</el-button>
+              <el-button v-if="h.approval.path" type="text" size="mini" :disabled="submitting" @click="openApproval(h)">{{ h.approval.pending ? '查看审核进度' : '查看审核记录' }}</el-button>
+              <el-button v-if="h.business_doc_type === 'purchase_return' && $can('purchase_return.view')" type="text" size="mini" @click="openReturn(h.business_doc_no)">查看采购退货</el-button>
               <el-button v-if="h.exchange_order && $can('purchase.exchange.view')" type="text" size="mini" @click="$router.push(`/purchase/exchanges/${h.exchange_order.id}`)">查看采购换货单</el-button>
               <el-button v-if="replacementRoute(h)" type="text" size="mini" @click="$router.push(replacementRoute(h))">查看替换品到货单</el-button>
               <el-button v-for="action in handlingActions(h)" :key="action.value" type="text" size="mini" :disabled="submitting" @click="runHandlingAction(h, action)">{{ action.label }}</el-button>
@@ -171,35 +207,54 @@ import { erpDateTime } from '../../../utils/dateTime'
 import { safeUuid } from '@/utils/id'
 import { purchaseScopes, purchaseScopeLabel, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import { actionDefectHandling, listDefectHandlings, saveDefectHandling } from '@/api/erp/purchase'
-import { purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
+import { getInventoryDictionaries } from '@/api/erp/inventory'
+import { canApproveDefect, purchaseApproval, purchaseReceiptRoute } from '@/utils/purchaseDocumentAccess'
+
+const emptyQuery = () => ({
+  management_scope: '', receipt_no: '', purchase_order_no: '', supplier_id: '', keyword: '',
+  handling_no: '', handling_status: '', handling_method: '', dateRange: []
+})
 
 export default {
   mixins: [createTabRefreshMixin(function () {
-    if (!this.loading) this.load()
+    if (!this.submitting) this.loadTarget()
   })],
   components: { PagedRecordSelect },
   name: 'PurchaseDefectList',
   data() {
     return {
       loading: false,
+      compactTable: false,
       submitting: false,
       listRevision: 0,
       rows: [],
       suppliers: [],
-      query: { management_scope: '', receipt_no: '', purchase_order_no: '', supplier_id: '', keyword: '', handling_status: '', handling_method: '', dateRange: [] },
+      query: emptyQuery(),
+      targetId: this.$route.query.handling_id || '',
       pagination: { page: 1, per_page: 10, total: 0 },
       handleVisible: false,
       selectedRow: {},
+      partyLoading: false,
+      qualityParties: [],
       handleForm: this.emptyHandleForm()
     }
   },
   computed: {
+    partyOptions() {
+      return this.qualityParties.filter(row => row.enabled || row.label === this.handleForm.responsible_party)
+    },
     scopeOptions() { return purchaseScopes },
     defectRows() {
       return this.rows.map(row => {
-        const latest = row.latest_handling || {}
+        const latest = row.pending_approval || row.latest_handling || {}
+        const approval = purchaseApproval(latest, this.$can)
         return {
           ...row,
+          approval,
+          directApproval: !!row.pending_approval && !approval.pending && canApproveDefect(this.$can),
+          // 同一到货行可能同时有旧直批单和新审批任务，历史按钮按各自处置单判定。
+          handlings: row.handlings.map(h => ({ ...h, approval: purchaseApproval(h, this.$can) })),
+          current_step: latest.current_step,
           handling_method: latest.handling_method || 'pending',
           handling_status: latest.handling_status || 'pending',
           business_doc_no: latest.business_doc_no || '--'
@@ -210,7 +265,7 @@ export default {
       return Number(this.selectedRow.remaining_qty || 0)
     },
     canHandleSelected() {
-      return this.canHandle(this.selectedRow)
+      return !this.selectedRow.approvalOnly && this.canHandle(this.selectedRow)
     },
     methodTip() {
       if (!this.selectedRow.is_stock_item_snapshot) {
@@ -236,9 +291,37 @@ export default {
   },
   created() {
     if (this.$route.query.receipt_no) this.query.receipt_no = this.$route.query.receipt_no
-    this.load()
+    if (this.$route.query.handling_status === 'pending_approval') this.query.handling_status = 'pending_approval'
+    this.loadTarget()
+  },
+  mounted() {
+    // 按实际内容宽度合并三列数量，让侧栏展开时的审核入口也留在固定操作列左侧。
+    this.compactTable = this.$refs.tableCard.clientWidth < 990
+    this.tableObserver = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      cancelAnimationFrame(this.resizeFrame)
+      if (!width || this.compactTable === (width < 990)) return
+      this.resizeFrame = requestAnimationFrame(() => { this.compactTable = width < 990 })
+    })
+    this.tableObserver.observe(this.$refs.tableCard)
+  },
+  beforeDestroy() {
+    this.tableObserver?.disconnect()
+    cancelAnimationFrame(this.resizeFrame)
   },
   methods: {
+    openApproval(row) {
+      if (this.submitting || !row.approval.path || !this.$can('approval.task.view')) return
+      this.handleVisible = false
+      this.$router.push(row.approval.path)
+    },
+    async loadTarget() {
+      const rows = await this.load()
+      if (!this.targetId || !rows || this._inactive || this._isDestroyed) return
+      const row = rows.find(item => item.handlings.some(h => String(h.id) === String(this.targetId)))
+      if (row) this.openHandle(row, !!row.pending_approval)
+      else this.$message.warning('未找到对应处理单，请返回全部不合格品核对')
+    },
     scopeLabel(scope) { return purchaseScopeLabel(scope) },
     replacementRoute(handling) {
       return purchaseReceiptRoute(handling.replacement_receipt || { id: handling.replacement_receipt_id }, this.$can)
@@ -256,18 +339,26 @@ export default {
           purchase_order_no: this.query.purchase_order_no,
           supplier_id: this.query.supplier_id,
           keyword: this.query.keyword,
+          handling_id: this.targetId || undefined,
+          handling_no: this.query.handling_no,
           handling_status: this.query.handling_status,
           handling_method: this.query.handling_method,
           date_from: this.query.dateRange?.[0] || '',
           date_to: this.query.dateRange?.[1] || ''
         })
         if (revision !== this.listRevision) return
+        // 审完本页最后一单时，待审批可能已缩到上一页。
+        if (this.pagination.page > Number(res.data.last_page || 1)) {
+          this.pagination.page = Number(res.data.last_page || 1)
+          return this.load()
+        }
         this.rows = res.data.data || []
         this.pagination.page = Number(res.data.current_page || 1)
         this.pagination.per_page = Number(res.data.per_page || this.pagination.per_page)
         this.pagination.total = Number(res.data.total || 0)
         return this.defectRows
       } catch (e) {
+        if (revision !== this.listRevision) return
         this.$message.error(e.userMessage || '不合格品数据加载失败')
       } finally {
         if (revision === this.listRevision) this.loading = false
@@ -278,7 +369,8 @@ export default {
       this.load()
     },
     resetQuery() {
-      this.query = { management_scope: '', receipt_no: '', purchase_order_no: '', supplier_id: '', keyword: '', handling_status: '', handling_method: '', dateRange: [] }
+      if (this.targetId || this.$route.query.handling_status) return this.$router.replace('/purchase/defects')
+      this.query = emptyQuery()
       this.search()
     },
     handleSizeChange(size) {
@@ -287,38 +379,73 @@ export default {
       this.load()
     },
     emptyHandleForm() {
-      return { defect_reason: '', defect_description: '', responsible_party: '待判定', handling_method: 'pending', handling_qty: 0, remark: '' }
+      return { defect_reason: '', defect_description: '', responsible_party: '', handling_method: 'pending', handling_qty: 0, remark: '' }
     },
     canHandle(row) {
-      return row.can_handle && validPurchaseScope(row.management_scope) && this.$can('purchase.quality.handle') && Number(row.remaining_qty) > 0
+      return !this.targetId && row.can_handle && validPurchaseScope(row.management_scope) && this.$can('purchase.quality.handle') && Number(row.remaining_qty) > 0
     },
-    openHandle(row) {
+    async openHandle(row, approvalOnly = false) {
       if (this.submitting) return
-      this.selectedRow = { ...row }
+      this.selectedRow = { ...row, approvalOnly }
+      if (approvalOnly) this.selectedRow.handlings = row.handlings.filter(h => this.isApprovalStep(h))
       // 一次打开对应一次处置意图。超时或断网后重试沿用原键，另一次主动处置才换键。
-      this.handleForm = this.canHandle(row)
+      this.handleForm = this.canHandleSelected
         ? { ...this.emptyHandleForm(), client_command_id: safeUuid(), receipt_item_id: row.receipt_item_id, handling_qty: Number(row.remaining_qty || 0) }
         : this.emptyHandleForm()
       this.handleVisible = true
+      if (!this.canHandleSelected) return
+      const form = this.handleForm
+      this.partyLoading = true
+      this.qualityParties = []
+      try {
+        const { data } = await getInventoryDictionaries()
+        if (form !== this.handleForm) return
+        this.qualityParties = data.data.quality_responsible_parties
+        if (!form.responsible_party) form.responsible_party = this.qualityParties.find(item => item.enabled && item.code === 'undetermined')?.label || ''
+      } catch (error) {
+        if (form === this.handleForm) this.$message.error(error.userMessage || '质检责任方加载失败，请重新打开处理单。')
+      } finally {
+        if (form === this.handleForm) this.partyLoading = false
+      }
     },
     methodText(v) {
       return ({ pending: '待决定', return_supplier: '退供应商', exchange: '换货', concession: '让步接收', repair: '返修', scrap: '报废' })[v] || '-'
     },
-    statusText(v) {
-      return ({ pending: '待处理', processing: '处理中', completed: '已完成', cancelled: '已取消' })[v] || '-'
+    statusType(row) {
+      if (['concession_rejected', 'scrap_rejected'].includes(row.current_step)) return 'danger'
+      return ({ completed: 'success', cancelled: 'info' })[row.handling_status] || 'warning'
+    },
+    statusText(row) {
+      if (this.isApprovalStep(row)) return row.approval.pending ? '审批中' : '待审批'
+      if (['concession_rejected', 'scrap_rejected'].includes(row.current_step)) return this.stepText(row.current_step)
+      return ({ pending: '待处理', processing: '处理中', completed: '已完成', cancelled: '已取消' })[row.handling_status] || '-'
     },
     stepText(v) {
-      return ({ pending_decision: '待决定', return_pending_approval: '退货单待审核', return_pending_outbound: '待退回供应商', return_completed: '已退回供应商', exchange_pending_original_return: '待退回原不合格品', exchange_pending_replacement_receipt: '等待替换品到货验收', exchange_completed: '换货完成', concession_pending_approval: '让步接收待审批', concession_completed: '让步接收完成', repair_pending_start: '待开始返修', repair_in_progress: '返修中', repair_completed: '返修复检完成', scrap_pending_approval: '报废待审批', scrap_pending_confirmation: '待确认实物报废', scrap_completed: '报废完成' })[v] || v || '-'
+      return ({
+        pending_decision: '待决定', return_pending_approval: '退货单待审核', return_pending_outbound: '待退回供应商', return_completed: '已退回供应商',
+        exchange_pending_original_return: '待退回原不合格品', exchange_pending_replacement_receipt: '等待替换品到货验收', exchange_completed: '换货完成',
+        concession_pending_approval: '让步接收待审批', concession_completed: '让步接收完成', concession_rejected: '让步已驳回',
+        repair_pending_start: '待开始返修', repair_in_progress: '返修中', repair_completed: '返修复检完成',
+        scrap_pending_approval: '报废待审批', scrap_pending_confirmation: '待确认实物报废', scrap_completed: '报废完成', scrap_rejected: '报废已驳回'
+      })[v] || v || '-'
     },
     actionText(v) {
-      return ({ create: '创建处理单', create_return: '生成采购退货单', approve_concession: '批准让步接收', start_repair: '开始返修', complete_repair: '返修完成', approve_scrap: '批准报废', confirm_scrap: '确认实物报废', confirm_exchange_return: '确认原件已退回', complete_exchange: '确认换货完成' })[v] || v || '-'
+      return ({
+        create: '创建处理单', create_return: '生成采购退货单', approve_concession: '批准让步接收', reject_concession: '驳回让步接收',
+        start_repair: '开始返修', complete_repair: '返修完成', approve_scrap: '批准报废', reject_scrap: '驳回报废',
+        confirm_scrap: '确认实物报废', confirm_exchange_return: '确认原件已退回', complete_exchange: '确认换货完成'
+      })[v] || v || '-'
     },
     dateTime(value) {
       return value ? erpDateTime(value, 19) : '--'
     },
+    isApprovalStep(h) {
+      return h.handling_status === 'processing' && ['concession_pending_approval', 'scrap_pending_approval'].includes(h.current_step)
+    },
     handlingActions(h) {
       // 历史处置已占用数量，剩余为零时仍可推进原处理单，不能沿用新增处置的余量判断。
-      if (!this.$can('purchase.quality.handle') || h.handling_status !== 'processing') return []
+      if (h.handling_status !== 'processing' || h.approval.pending) return []
+      if (this.isApprovalStep(h) ? !canApproveDefect(this.$can) : !this.$can('purchase.quality.handle')) return []
       const map = {
         concession_pending_approval: [{ value: 'approve_concession', label: '审批让步接收', needsResult: true }],
         repair_pending_start: [{ value: 'start_repair', label: '开始返修' }],
@@ -342,24 +469,32 @@ export default {
         } else {
           await this.$confirm(`确认执行“${action.label}”？系统将记录操作人、时间和状态变化。`, '业务确认', { type: 'warning', confirmButtonText: action.label })
         }
-        if (!this.$can('purchase.quality.handle')) return
+        if (!this.handlingActions(handling).some(item => item.value === action.value)) return
         await actionDefectHandling(handling.id, { action: action.value, result_description: result })
         this.$message.success(`${action.label}已完成`)
         const rows = await this.load()
         fresh = rows?.find(row => String(row.id) === String(this.selectedRow.id))
+        if (this.selectedRow.approvalOnly && !fresh?.pending_approval && !this.targetId) fresh = null
         if (!fresh) this.handleVisible = false
       } catch (e) {
         if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || `${action.label}失败`)
       } finally {
         this.submitting = false
       }
-      if (fresh) this.openHandle(fresh)
+      if (fresh) this.openHandle(fresh, this.selectedRow.approvalOnly && !!fresh.pending_approval)
     },
     qtyText(value, unit) {
       return `${Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 })} ${unit || ''}`.trim()
     },
     syncHandlingQty(value) {
       this.handleForm.handling_qty = Number(value || 0)
+    },
+    async openReturn(number) {
+      this.handleVisible = false
+      await this.$nextTick()
+      if (!this._inactive && !this._isDestroyed) {
+        return this.$router.push({ path: '/purchase/returns', query: number ? { return_no: number } : {} })
+      }
     },
     async saveHandle() {
       if (this.submitting || !this.selectedRow.id || !this.$can('purchase.quality.handle')) return
@@ -381,8 +516,11 @@ export default {
         if (handling.business_doc_type === 'purchase_return' && handling.business_doc_no && this.$can('purchase_return.view')) {
           const nextStep = handling.purchase_return_status === 'pending_outbound' ? '已通过，待确认退回供应商。' : '已提交审核，审核通过后确认退回供应商。'
           this.$confirm(`已生成采购退货单 ${handling.business_doc_no}，${nextStep}`, '处理已执行', { type: 'success', confirmButtonText: '去处理退货单', cancelButtonText: '留在本页' })
-            .then(() => this.$router.push({ path: '/purchase/returns', query: { return_no: handling.business_doc_no } }))
+            .then(() => this.openReturn(handling.business_doc_no))
             .catch(() => {})
+        } else if (this.isApprovalStep(handling)) {
+          const result = handling.approval_task ? '已提交审批中心审核' : '已创建，待审批'
+          this.$message.success(`${handling.business_doc_no || handling.handling_no} ${result}`)
         } else {
           this.$message.success(handling.business_doc_no ? `处理已执行，已生成单据 ${handling.business_doc_no}` : '处理已执行')
         }
@@ -404,6 +542,7 @@ export default {
   box-sizing: border-box;
 }
 .defect-page {
+  container-type: inline-size;
   position: relative;
   width: 100%;
   min-width: 0;
@@ -464,14 +603,42 @@ export default {
   min-width: 0;
   max-width: 100%;
 }
-.defect-filter .el-input {
-  width: 180px;
+.filter-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
 }
-.defect-filter .el-select {
-  width: 170px;
+.filter-fields > * {
+  width: 100%;
 }
-.defect-filter .el-date-editor {
-  width: 260px;
+.filter-actions {
+  display: flex;
+  gap: 10px;
+}
+@container (max-width: 1010px) {
+  .filter-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .filter-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+}
+@container (max-width: 690px) {
+  .filter-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filter-fields .el-date-editor {
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 440px) {
+  .filter-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.defect-filter ::v-deep .el-range-separator {
+  flex: 0 0 24px;
+  padding: 0;
 }
 .defect-table-card {
   min-width: 0;
@@ -487,8 +654,14 @@ export default {
   padding: 0 6px;
   overflow-wrap: anywhere;
 }
-.defect-table-card ::v-deep .el-table__fixed-right {
-  background: #fff;
+.defect-table-card ::v-deep .compact .cell {
+  padding-inline: 4px;
+}
+.defect-table-card .compact .item-code {
+  font-size: 11px;
+}
+.defect-table-card ::v-deep .compact .el-button + .el-button {
+  margin-left: 4px;
 }
 .secondary {
   color: #64748b;
@@ -531,7 +704,7 @@ export default {
 .history-line:last-child {
   border-bottom: 0;
 }
-.history-line span {
+.history-line > span {
   color: #66717c;
 }
 .history-line small {
@@ -550,6 +723,27 @@ export default {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.handle-summary,
+.handling-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 12px;
+  min-width: 0;
+}
+.handling-fields .el-form-item {
+  min-width: 0;
+  margin-bottom: 10px;
+}
+.handling-fields ::v-deep .el-form-item__label {
+  line-height: 22px;
+  padding-bottom: 4px;
+}
+@media (max-width: 780px) {
+  .handle-summary,
+  .handling-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .handle-card {
   min-width: 0;
   margin-bottom: 8px;
@@ -563,7 +757,7 @@ export default {
 }
 .handle-card dl {
   display: grid;
-  grid-template-columns: 86px minmax(0, 1fr);
+  grid-template-columns: 104px minmax(0, 1fr);
   gap: 9px 10px;
   margin: 0;
 }

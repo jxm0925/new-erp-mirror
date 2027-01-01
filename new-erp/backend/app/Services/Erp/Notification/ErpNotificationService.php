@@ -7,6 +7,7 @@ use App\Events\ErpScreenNoticeBroadcast;
 use App\Events\ErpTopicBroadcast;
 use App\Models\Erp\ErpScreenNotification;
 use App\Models\Erp\ErpSystemNotification;
+use App\Services\Erp\AuthContextService;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -25,6 +26,7 @@ final class ErpNotificationService
         'production_pause' => '生产告警',
         'drawing_request' => '图纸需求',
         'lead_assign' => '线索分配',
+        'purchase_defect_approval' => '不合格品审批',
     ];
 
     private static function ids(array $values): array
@@ -53,20 +55,14 @@ final class ErpNotificationService
         $users = $this->activeUsers()
             ->where(function ($eligible) use ($permissionCodes, $extraUserIds) {
                 $eligible->whereIn('u.legacy_id', self::ids($extraUserIds))
-                    ->orWhereRaw("BINARY u.username = 'admin'")
-                    ->orWhereJsonContains('u.auth_group_names', 'Admin group')
+                    ->orWhereIn('u.legacy_id', AuthContextService::superAdminIdsQuery())
                     ->orWhereExists(function ($roles) use ($permissionCodes) {
                         $roles->selectRaw('1')->from('erp_rbac_user_roles as ur')
                             ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                            ->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'r.id')
+                            ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
                             ->whereColumn('ur.user_legacy_id', 'u.legacy_id')
-                            ->where('r.enabled', true)
-                            ->where(function ($role) use ($permissionCodes) {
-                                $role->where('r.code', 'admin')->orWhereIn('r.id', function ($grants) use ($permissionCodes) {
-                                    $grants->select('rp.role_id')->from('erp_rbac_role_permissions as rp')
-                                        ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
-                                        ->where('p.enabled', true)->whereIn('p.code', $permissionCodes);
-                                });
-                            });
+                            ->where('r.enabled', true)->where('p.enabled', true)->whereIn('p.code', $permissionCodes);
                     });
             })->pluck('u.legacy_id');
 
@@ -139,7 +135,7 @@ final class ErpNotificationService
             $notice = ErpScreenNotification::query()->updateOrCreate($key, $fields + [
                 'status' => 'active', 'notified_at' => now()->startOfSecond(), 'resolved_at' => null,
             ]);
-            $this->afterCommit(new ErpScreenNoticeBroadcast($notice));
+            $this->broadcastAfterCommit(new ErpScreenNoticeBroadcast($notice));
             return $notice;
         }, 3);
     }
@@ -164,8 +160,8 @@ final class ErpNotificationService
                     ], 'resolved');
                 }
             }
-            // CRM 仅限个人频道，即使存在异常历史数据也不能向免登录大屏广播消警。
-            if (in_array($businessType, ['crm_drawing_request', 'crm_lead'], true)) return;
+            // CRM 和采购处置仅限个人频道，即使存在异常历史数据也不能向免登录大屏广播消警。
+            if (in_array($businessType, ['crm_drawing_request', 'crm_lead', 'purchase_defect_handling'], true)) return;
             $screen = ErpScreenNotification::query()->where($business)->where('status', 'active');
             if ($categories !== null) $screen->whereIn('category', $categories);
             if ($screenKey !== null) $screen->where('screen_key', $screenKey);
@@ -173,7 +169,7 @@ final class ErpNotificationService
             if ($notices->isNotEmpty()) {
                 ErpScreenNotification::query()->whereKey($notices->modelKeys())->update($resolved);
                 foreach ($notices as $notice) {
-                    $this->afterCommit(new ErpScreenNoticeBroadcast($notice->fill($resolved), 'resolved'));
+                    $this->broadcastAfterCommit(new ErpScreenNoticeBroadcast($notice->fill($resolved), 'resolved'));
                 }
             }
         }, 3);
@@ -182,18 +178,18 @@ final class ErpNotificationService
     public function notifyTopic(string $topic, string $type, array $data = []): void
     {
         if (isset(ErpTopicBroadcast::PERMISSIONS[$topic])) {
-            $this->afterCommit(new ErpTopicBroadcast($topic, $type, $data));
+            $this->broadcastAfterCommit(new ErpTopicBroadcast($topic, $type, $data));
         }
     }
 
     private function broadcastUsers(Collection $rows, array $payload, string $action): void
     {
         foreach ($rows->pluck('recipient_user_id')->unique()->chunk(90) as $ids) {
-            $this->afterCommit(new ErpNotificationBroadcast($ids->values()->all(), $payload, $action));
+            $this->broadcastAfterCommit(new ErpNotificationBroadcast($ids->values()->all(), $payload, $action));
         }
     }
 
-    private function afterCommit(ShouldBroadcastNow $event): void
+    public function broadcastAfterCommit(ShouldBroadcastNow $event): void
     {
         DB::afterCommit(static function () use ($event) {
             $dispatch = static function () use ($event) {

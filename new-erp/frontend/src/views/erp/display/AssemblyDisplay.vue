@@ -3,25 +3,25 @@
     <!-- 1. 顶部公共看板导航栏 -->
     <header class="kanban-topbar">
       <div class="brand-box">
-        <div class="brand-logo">简谈</div>
+        <div class="brand-logo">{{ $brand.short_name }}</div>
         <div>
           <div class="brand-title">
             <h1>车间订单与生产看板</h1>
-            <span class="public-badge">免登录公共屏 · 订单下挂工单</span>
+            <span class="public-badge">免登录公共屏 · 订单作业</span>
           </div>
-          <div class="brand-sub">当前订单 · 下挂主/子工单进度 · 销售备注与定制要求 · 设计图纸</div>
+          <div class="brand-sub">工单与发货进度 · 销售备注与定制要求 · 设计图纸</div>
         </div>
       </div>
 
       <!-- 生产阶段 / 类别切换页签 -->
-      <nav class="stage-tabs" aria-label="工单类别">
+      <nav class="stage-tabs" aria-label="展示阶段">
         <button
           v-for="item in categories"
           :key="item.value"
           type="button"
           class="stage-tab"
-          :class="{ active: filters.type === item.value }"
-          @click="changeFilter('type', item.value)"
+          :class="{ active: (filters.stage_id || filters.type) === item.value }"
+          @click="selectStage(item.value)"
         >
           {{ item.label }}
         </button>
@@ -136,7 +136,7 @@
           size="small"
           clearable
           prefix-icon="el-icon-tickets"
-          placeholder="订单号(SO) / 工单号(WO)"
+          placeholder="订单号/工单号/发货单号"
           class="filter-input"
           @clear="search"
         />
@@ -199,8 +199,8 @@
 
       <div v-else-if="!loading && !rows.length" class="empty-card">
         <i class="el-icon-document-Remove" />
-        <p>暂无符合筛选条件的订单与生产工单</p>
-        <el-button size="small" @click="resetFilters">清空筛选条件</el-button>
+        <p>{{ emptyMessage || '暂无符合筛选条件的订单与作业' }}</p>
+        <el-button v-if="!emptyMessage" size="small" @click="resetFilters">清空筛选条件</el-button>
       </div>
 
       <article
@@ -210,7 +210,7 @@
         :class="[orderAlertClass(row), { 'is-new-order': isOrderNew(row) }]"
       >
         <!-- 4.1 订单卡片顶栏 -->
-        <div class="order-card-header" @click="openDetail(row, firstWorkOrder(row))">
+        <div class="order-card-header" :class="{ 'has-detail': firstWorkOrder(row) }" @click="openDetail(row, firstWorkOrder(row))">
           <div class="order-head-left">
             <span v-if="isOrderNew(row)" class="new-badge">新下达</span>
             <span class="order-source-badge" :class="{ stock: row.source_type === 'stock' }">
@@ -250,12 +250,16 @@
               <i class="el-icon-date" /> 交期: {{ row.required_delivery_date }}
               <template v-if="row.due_hint"> ({{ row.due_hint }})</template>
             </span>
-            <span class="wo-summary-pill">
+            <span v-if="firstWorkOrder(row)" class="wo-summary-pill">
               主工单 {{ row.main_work_order_count != null ? row.main_work_order_count : 1 }} 张
               <template v-if="row.sub_work_order_count"> · 子工单 {{ row.sub_work_order_count }} 张</template>
               · 公开图纸 {{ (row.order_drawings || []).length }} 份
             </span>
+            <span v-if="row.shipment_operations && row.shipment_operations.length" class="wo-summary-pill">
+              发货作业 {{ row.shipment_operations.length }} 项
+            </span>
             <button
+              v-if="firstWorkOrder(row)"
               type="button"
               class="btn-open-modal"
               @click.stop="openDetail(row, firstWorkOrder(row))"
@@ -315,7 +319,7 @@
           </div>
 
           <!-- 订单及下挂工单设计图纸缩略图直出 -->
-          <div class="inline-drawings-strip">
+          <div v-if="firstWorkOrder(row)" class="inline-drawings-strip">
             <template v-if="(row.order_drawings || []).length">
               <div
                 v-for="(drawing, dIdx) in (row.order_drawings || []).slice(0, 5)"
@@ -357,7 +361,7 @@
         </div>
 
         <!-- 4.3 订单下挂工单树（主工单 + 树形缩进半成品子工单） -->
-        <div class="nested-workorders-section">
+        <div v-if="firstWorkOrder(row)" class="nested-workorders-section">
           <div class="nested-wo-header">
             <span>📋 下挂生产工单树（点击任意工单行弹出详情与对应图纸）</span>
             <span class="header-sub-meta">下单时间：{{ formatDateTime(row.created_at) }}</span>
@@ -374,7 +378,7 @@
               <div class="wo-top-row">
                 <div class="wo-identity">
                   <span class="wo-role-tag" :class="wo.is_sub ? 'sub' : 'main'">
-                    {{ wo.role_label || (wo.is_sub ? '子工单 · 半成品' : '主工单 · 总装') }}
+                    {{ wo.role_label || (wo.is_sub ? '子工单 · 半成品' : '主工单') }}
                   </span>
                   <span class="wo-no code-mono">{{ wo.work_order_no }}</span>
                   <span class="wo-product-name">{{ wo.product_name }}</span>
@@ -385,7 +389,7 @@
                 </div>
 
                 <div class="wo-status-group">
-                  <span class="wo-state-badge" :class="wo.block_type || stageClass(wo.status_label)">
+                  <span class="wo-state-badge" :class="wo.block_type || wo.tone || wo.status_code">
                     {{ wo.status_label }}
                     <template v-if="wo.todo_qty != null">
                       (待做 {{ wo.todo_qty }} / 已完成 {{ wo.completed_qty }})
@@ -400,18 +404,16 @@
               <div v-if="alertReason(wo)" class="wo-alert" :class="wo.block_type">{{ alertReason(wo) }}</div>
 
               <div class="wo-ops-row">
-                <div class="ops-chain">
-                  <template v-if="wo.operations && wo.operations.length">
-                    <template v-for="(op, opIdx) in wo.operations">
-                      <span v-if="opIdx > 0" :key="'arr-' + opIdx" class="op-arrow">→</span>
-                      <span :key="'op-' + (op.id || opIdx)" class="op-step" :class="op.state">
-                        <b>{{ op.name }}</b>
-                        <span v-if="op.planned !== '-'" class="code-mono">{{ op.completed }}/{{ op.planned }}</span>
-                        <span>· {{ op.worker }}</span>
-                      </span>
-                    </template>
-                  </template>
-                  <span v-else-if="!wo.block_type" class="op-step wait">{{ row.stage_name || wo.status_label }}</span>
+                <div class="stage-groups">
+                  <div v-for="stage in operationGroups(wo.operations)" :key="stage.key" class="ops-chain">
+                    <strong class="stage-name">{{ stage.name }}</strong>
+                    <span v-for="op in stage.operations" :key="op.id" class="op-step" :class="op.tone || op.status_code">
+                      <b>{{ op.name }}</b>
+                      <span class="code-mono">{{ op.completed }}/{{ op.planned }}</span>
+                      <span>· {{ op.worker }}</span>
+                    </span>
+                  </div>
+                  <span v-if="!wo.block_type && !(wo.operations || []).length" class="op-step pending">{{ row.stage_name || wo.status_label }}</span>
                 </div>
 
                 <div class="wo-meta-right">
@@ -445,6 +447,29 @@
                   <span>工序: {{ u.current_op }}</span>
                   <span class="sn-state">{{ u.status_label }}</span>
                 </span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-if="row.shipment_operations && row.shipment_operations.length" class="nested-workorders-section">
+          <div class="nested-wo-header">
+            <span>发货作业</span>
+            <span v-if="!firstWorkOrder(row)" class="header-sub-meta">下单时间：{{ formatDateTime(row.created_at) }}</span>
+          </div>
+          <div class="wo-tree-list">
+            <div v-for="stage in operationGroups(row.shipment_operations)" :key="stage.key" class="shipment-stage">
+              <div class="wo-identity">
+                <strong class="stage-name">{{ stage.name }}</strong>
+                <span class="wo-no code-mono">{{ stage.shipmentNo }} · {{ stage.packageNo }}</span>
+              </div>
+              <div v-for="op in stage.operations" :key="op.id" class="ops-chain">
+                <span class="op-step" :class="op.tone || op.status_code">
+                  <b>{{ op.operation_name }}</b>
+                  <span class="code-mono">{{ op.completed }}/{{ op.planned }}</span>
+                  <span>· {{ op.status_label }}</span>
+                </span>
+                <span>{{ op.product_name }}</span>
+                <span v-if="op.work_order_nos && op.work_order_nos.length" class="wo-no code-mono">{{ op.work_order_nos.join('、') }}</span>
               </div>
             </div>
           </div>
@@ -720,13 +745,9 @@
                 <!-- 工序进度条 -->
                 <div v-if="activeModalWo.operations && activeModalWo.operations.length" class="modal-ops-section">
                   <div class="sub-label">工序实时进度：</div>
-                  <div class="ops-chain">
-                    <span
-                      v-for="(op, opIdx) in activeModalWo.operations"
-                      :key="op.id || opIdx"
-                      class="op-step"
-                      :class="op.state"
-                    >
+                  <div v-for="stage in operationGroups(activeModalWo.operations)" :key="stage.key" class="ops-chain">
+                    <strong class="stage-name">{{ stage.name }}</strong>
+                    <span v-for="op in stage.operations" :key="op.id" class="op-step" :class="op.tone || op.status_code">
                       <b>{{ op.name }}</b>
                       <span v-if="op.planned !== '-'" class="code-mono">{{ op.completed }}/{{ op.planned }}</span>
                       <span>· {{ op.worker }}</span>
@@ -734,6 +755,17 @@
                   </div>
                 </div>
 
+                <div v-if="detail.shipment_operations && detail.shipment_operations.length" class="modal-ops-section">
+                  <div class="sub-label">本订单发货作业</div>
+                  <div v-for="stage in operationGroups(detail.shipment_operations)" :key="stage.key" class="ops-chain">
+                    <strong class="stage-name">{{ stage.name }} · {{ stage.packageNo }}</strong>
+                    <span v-for="op in stage.operations" :key="op.id" class="op-step" :class="op.tone || op.status_code">
+                      <b>{{ op.operation_name }}</b>
+                      <span class="code-mono">{{ op.completed }}/{{ op.planned }}</span>
+                      <span>· {{ op.status_label }}</span>
+                    </span>
+                  </div>
+                </div>
                 <!-- 工单用料齐套表 -->
                 <div v-if="activeModalWo.materials && activeModalWo.materials.length" class="modal-materials-section">
                   <div class="sub-label">本工单用料明细 ({{ activeModalWo.materials.length }} 项)：</div>
@@ -867,6 +899,7 @@ const localDate = date => `${date.getFullYear()}-${String(date.getMonth() + 1).p
 
 const defaultFilters = () => ({
   type: 'all',
+  stage_id: null,
   status: 'all',
   create_from: '',
   create_to: '',
@@ -882,13 +915,8 @@ export default {
   data() {
     return {
       filters: defaultFilters(),
-      categories: [
-        { value: 'all', label: '全部订单' },
-        { value: 'produce', label: '生产计划(下料·焊接)' },
-        { value: 'assemble', label: '总装工单' },
-        { value: 'testing', label: '发货工单(试水·打包)' },
-        { value: 'stock', label: '常规备货单' }
-      ],
+      displayStages: [],
+      emptyMessage: '',
       orderTypes: [
         { value: 'all', label: '全部' },
         { value: 'urgent', label: '加急订单' },
@@ -953,6 +981,16 @@ export default {
     }
   },
   computed: {
+    categories() {
+      const tabs = [
+        { value: 'all', label: '全部阶段' },
+        ...this.displayStages.map(stage => ({ value: stage.id, label: stage.name }))
+      ]
+      if (this.displayStages.some(stage => stage.execution_context === 'production')) {
+        tabs.push({ value: 'stock', label: '常规备货单' })
+      }
+      return tabs
+    },
     dateLabel() {
       const date = new Date(this.now)
       return `${localDate(date)} 星期${'日一二三四五六'[date.getDay()]}`
@@ -1109,7 +1147,8 @@ export default {
       return `${localDate(date)} ${[date.getHours(), date.getMinutes(), date.getSeconds()].map(number => String(number).padStart(2, '0')).join(':')}`
     },
     rowWorkOrders(row) {
-      if (Array.isArray(row.work_orders) && row.work_orders.length) {
+      // 直发订单没有生产工单，显式的空数组必须保留，不能把销售单号当成工单编号。
+      if (Array.isArray(row.work_orders)) {
         return row.work_orders
       }
       return [
@@ -1138,30 +1177,33 @@ export default {
     },
     firstWorkOrder(row) {
       const list = this.rowWorkOrders(row)
-      return list[0] || row
+      return list[0] || null
+    },
+    operationGroups(operations) {
+      const groups = new Map()
+      for (const op of operations || []) {
+        const key = [op.stage_id, op.stage_name, op.package_id].join(':')
+        if (!groups.has(key)) {
+          groups.set(key, {
+            key, name: op.stage_name, shipmentNo: op.shipment_no, packageNo: op.package_no, operations: []
+          })
+        }
+        groups.get(key).operations.push(op)
+      }
+      return Array.from(groups.values())
     },
     isOrderNew(row) {
       const wos = this.rowWorkOrders(row)
       return wos.some(w => this.newWorkOrderIds.includes(String(w.id))) || this.newWorkOrderIds.includes(String(row.id))
     },
     hasUrgentTag(row) {
-      return (row.tags || []).some(t => /urgent|加急/.test(String(t.code || '') + String(t.label || '')))
+      return (row.tags || []).some(t => t.code === 'urgent')
     },
     hasSalesOrder(row) {
       return Boolean(row && row.source_type !== 'stock' && row.sales_order_id)
     },
     badgeClass(tag) {
-      const code = String(tag.code || '') + String(tag.label || '')
-      if (/urgent|加急/.test(code)) return 'badge-urgent'
-      if (/custom|定制|特殊/.test(code)) return 'badge-custom'
-      if (/delay|延期|延迟/.test(code)) return 'badge-delay'
-      return 'badge-ordinary'
-    },
-    stageClass(label) {
-      if (/已完成|完工|已发货/.test(label || '')) return 'state-done'
-      if (/取消|关闭/.test(label || '')) return 'state-muted'
-      if (/生产中|进行中/.test(label || '')) return 'state-running'
-      return 'state-wait'
+      return ({ urgent: 'badge-urgent', customized: 'badge-custom', delayed: 'badge-delay' })[tag.code] || 'badge-ordinary'
     },
     safeFileUrl(file) {
       return file ? safeAssemblyFileUrl(file.url) : ''
@@ -1184,6 +1226,12 @@ export default {
     },
     toggleSnExpand(woId) {
       this.$set(this.expandedSnWoIds, woId, !this.expandedSnWoIds[woId])
+    },
+    selectStage(value) {
+      if ((this.filters.stage_id || this.filters.type) === value) return
+      this.filters.stage_id = typeof value === 'number' ? value : null
+      this.filters.type = value === 'stock' ? 'stock' : 'all'
+      this.search()
     },
     changeFilter(field, value) {
       if (this.filters[field] === value) return
@@ -1218,6 +1266,15 @@ export default {
         const response = await listAssemblyWorkOrders(params)
         if (request !== this.listRequest || this.destroyed) return false
         const data = response.data.data
+        this.displayStages = data.display_stages || []
+        this.emptyMessage = data.empty_message || ''
+        // 轮询期间阶段可能被管理员关闭。清除已失效的选项并重新读取当前可见范围。
+        if (!this.categories.some(item => item.value === (this.filters.stage_id || this.filters.type))) {
+          this.filters.stage_id = null
+          this.filters.type = 'all'
+          this.page = 1
+          return this.loadList(refreshUrgentTimer)
+        }
         const list = data.list
         const lastPage = Math.max(1, Number(list.last_page) || 1)
         if (this.page > lastPage) {
@@ -1254,6 +1311,7 @@ export default {
     },
     async openDetail(orderRow, targetWo = null, preferredDrawing = null) {
       const id = (targetWo && targetWo.id) || orderRow.id
+      if (!id) return
       this.clearDrawingPreview()
       this.detailId = id
       this.detail = null
@@ -1299,8 +1357,9 @@ export default {
     selectModalWorkOrder(wo, preferredDrawing = null) {
       const drawings = this.modalDrawings
       // 订单图也会带主工单 ID，只有用户主动点了具体缩略图才按该订单来源打开。
+      // 列表和详情分别签发短时图纸链接，刷新后仍按同一附件及所属工单定位。
       const requested = preferredDrawing && drawings.find(d =>
-        d.url === preferredDrawing.url && d.scope_type === preferredDrawing.scope_type &&
+        (d.id ? d.id === preferredDrawing.id : d.url === preferredDrawing.url) && d.scope_type === preferredDrawing.scope_type &&
         String(d.work_order_id) === String(preferredDrawing.work_order_id)
       )
       const own = wo && drawings.find(d => ['main', 'sub'].includes(d.scope_type) && String(d.work_order_id) === String(wo.id))
@@ -1645,7 +1704,10 @@ export default {
 }
 
 .brand-logo {
-  width: 38px;
+  min-width: 38px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  white-space: nowrap;
   height: 38px;
   border-radius: 8px;
   background: linear-gradient(135deg, #10b981 0%, #008b4b 100%);
@@ -1690,6 +1752,9 @@ export default {
 
 .stage-tabs {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   border: 1px solid #e2e8f0;
   padding: 2px;
   border-radius: 18px;
@@ -1698,6 +1763,8 @@ export default {
 }
 
 .stage-tab {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: none;
   background: transparent;
   color: #475569;
@@ -2064,12 +2131,16 @@ export default {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.order-card-header.has-detail {
   cursor: pointer;
 }
 
 .order-head-left,
 .order-head-right {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
@@ -2576,24 +2647,25 @@ export default {
   border: 1px solid #cbd5e1;
 }
 
-.wo-state-badge.state-done {
+.wo-state-badge.completed {
   background: #ecfdf5;
   color: #047857;
   border-color: #a7f3d0;
 }
 
-.wo-state-badge.state-running {
+.wo-state-badge.in_progress {
   background: #f0fdf4;
   color: #008b4b;
   border-color: #bbf7d0;
 }
 
-.wo-state-badge.state-wait {
+.wo-state-badge.pending {
   background: #fffbeb;
   color: #b45309;
   border-color: #fde68a;
 }
 
+.wo-state-badge.rework,
 .wo-state-badge.blocked,
 .wo-state-badge.paused {
   background: #dc4747;
@@ -2633,8 +2705,34 @@ export default {
   flex-wrap: wrap;
 }
 
+.stage-groups,
+.shipment-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 6px;
+}
+
+.shipment-stage {
+  padding: 9px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.stage-name {
+  min-width: 0;
+  color: #334155;
+  font-size: 12px;
+}
+
+.modal-ops-section .ops-chain + .ops-chain {
+  margin-top: 6px;
+}
+
 .ops-chain {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
@@ -2642,6 +2740,8 @@ export default {
 
 .op-step {
   display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 5px;
   padding: 3px 9px;
@@ -2652,33 +2752,36 @@ export default {
   color: #475569;
 }
 
-.op-step.done {
+.op-step.completed {
   background: #ecfdf5;
   border-color: #6ee7b7;
   color: #065f46;
 }
 
-.op-step.timing {
+.op-step.rework,
+.op-step.blocked {
   background: #fff1f2;
   border-color: #f43f5e;
   color: #be123c;
   font-weight: 700;
 }
 
-.op-step.claimed {
+.op-step.in_progress {
   background: #f0fdf4;
   border-color: #bbf7d0;
   color: #008b4b;
   font-weight: 600;
 }
 
-.op-arrow {
-  color: #94a3b8;
-  font-size: 11px;
+.op-step.paused {
+  color: #92400e;
+  background: #fffbeb;
+  border-color: #fde68a;
 }
 
 .wo-meta-right {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;

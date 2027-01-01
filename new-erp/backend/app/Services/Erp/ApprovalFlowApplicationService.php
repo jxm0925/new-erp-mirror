@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use App\Models\Erp\ApprovalBusinessObject;
 use App\Models\Erp\ApprovalFlowTemplate;
 use App\Models\Erp\ApprovalFlowVersion;
 use Illuminate\Database\Eloquent\Builder;
@@ -31,9 +32,13 @@ class ApprovalFlowApplicationService
             ->withCount(['versions as node_version_count']);
         $page = $query->orderBy('id')->paginate(min(max((int) ($filters['per_page'] ?? 10), 1), 100));
         $taskCounts = DB::table('erp_approval_tasks')->selectRaw('flow_template_id, count(*) total')->whereNotNull('flow_template_id')->groupBy('flow_template_id')->pluck('total', 'flow_template_id');
-        $page->getCollection()->transform(function (ApprovalFlowTemplate $flow) use ($taskCounts) {
+        $objectNames = ApprovalBusinessObject::query()
+            ->whereIn('object_code', $page->getCollection()->map(fn ($flow) => $flow->business_object_code ?: $flow->business_type)->filter()->unique())
+            ->pluck('object_name', 'object_code');
+        $page->getCollection()->transform(function (ApprovalFlowTemplate $flow) use ($taskCounts, $objectNames) {
             $version = $flow->versions->first();
             $definition = (array) ($version?->definition_snapshot ?? []);
+            $flow->setAttribute('business_object_name', $objectNames[$flow->business_object_code ?: $flow->business_type] ?? null);
             $flow->setAttribute('node_count', count($definition['nodes'] ?? []));
             $flow->setAttribute('trigger_count', (int) ($taskCounts[$flow->id] ?? 0));
             $flow->setAttribute('latest_version_status', $version?->version_status);
@@ -187,6 +192,7 @@ class ApprovalFlowApplicationService
                     'flow_code' => $flow->flow_code,
                     'flow_name' => $flow->flow_name,
                     'business_type' => $flow->business_type,
+                    'business_object_code' => $objectCode,
                     'business_module' => $flow->business_module,
                     'business_scene' => $flow->business_scene,
                     'source_mode' => $sourceMode,
@@ -538,11 +544,16 @@ class ApprovalFlowApplicationService
                     if (DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $userIds)->where('status', 'normal')->count() !== count(array_unique($userIds))) $errors[] = $prefix.'指定处理人中存在无效或停用账号。';
                 }
                 if (in_array($ruleType, ['business_record_owner', 'business_record_department_manager', 'field_user', 'field_user_manager', 'field_department_manager'], true)) {
-                    $sourceField = (string) data_get($node, 'approver_rule.field', $ruleValue);
+                    $sourceField = data_get($node, 'approver_rule.field');
+                    if (blank($sourceField)) $sourceField = $ruleValue;
                     $allowedReferenceFields = isset($object)
                         ? collect($object['fields'] ?? [])->filter(fn ($field) => ($field['reference_enabled'] ?? false) || in_array($field['type'] ?? '', ['user', 'department'], true))->pluck('value')->all()
                         : $conditionFields;
-                    if (!$sourceField || !in_array($sourceField, $allowedReferenceFields, true)) $errors[] = $prefix.'处理人来源字段未在业务对象 Registry 中声明为可引用字段。';
+                    // 只有留空时才能采用登记的归属列，显式指定其他字段仍须通过可引用校验。
+                    $validSource = filled($sourceField)
+                        ? is_string($sourceField) && in_array(trim($sourceField), $allowedReferenceFields, true)
+                        : isset($registeredObject) && $this->assignees->configuredRuleField($ruleType, $registeredObject) !== null;
+                    if (!$validSource) $errors[] = $prefix.'请选择可引用的处理人来源字段，或为该来源配置有效的归属列。';
                 }
             }
             $processingStrategy = (string) ($node['processing_strategy'] ?? 'sequential');

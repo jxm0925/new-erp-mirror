@@ -2,28 +2,37 @@
 
 namespace App\Services\Erp\Crm;
 
+use App\Services\Erp\CachesRequestReads;
+use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
+#[Scoped]
 final class CrmSalesDelegationService
 {
+    use CachesRequestReads;
+
     private const TABLE = 'erp_crm_lead_delegations';
 
     public function __construct(private readonly CrmAssignmentAccessService $access, private readonly CrmSalesStaffService $staff) {}
 
+    /** @return int[] */
     public function activeOwnerIds(object $actor): array
     {
-        return $this->activeOwners($actor)->pluck('g.owner_legacy_id')->map(fn ($id) => (int) $id)->all();
+        return $this->rememberRead(__FUNCTION__.':'.$actor->legacy_id, fn () => $this->activeOwners($actor)
+            ->distinct()->pluck('g.owner_legacy_id')->map(fn ($id) => (int) $id)->all());
     }
 
     public function delegatesFor(object $actor, int $ownerId, bool $lock = false): bool
     {
         if (!$ownerId || $ownerId === (int) $actor->legacy_id) return false;
+        if (!$lock) return in_array($ownerId, $this->activeOwnerIds($actor), true);
+        // 最终办理仍按当前日期、双方在职状态和实际归属锁读，不能拿列表结果代替授权。
         return $this->activeOwners($actor)->where('g.owner_legacy_id', $ownerId)
-            ->when($lock, fn ($q) => $q->lockForUpdate())->first(['g.id']) !== null;
+            ->lockForUpdate()->first(['g.id']) !== null;
     }
 
-    public function activeOwners(object $actor): Builder
+    private function activeOwners(object $actor): Builder
     {
         return $this->activeDelegations()->where('g.delegate_legacy_id', $actor->legacy_id)->select('g.owner_legacy_id');
     }
@@ -77,6 +86,13 @@ final class CrmSalesDelegationService
         abort_unless($this->access->activeSales((int) $actor->legacy_id), 403, '仅在职销售可以安排本人的销售代班。');
     }
 
+    public function canSelfDelegate(object $actor): bool
+    {
+        // 在职销售能查看自己的历史安排，新增和结束代班还需要当前跟进或分配授权权限。
+        return $this->access->activeSales((int) $actor->legacy_id)
+            && ($this->access->hasPermission($actor, 'crm.lead.follow') || $this->access->hasPermission($actor, 'crm.team.grant'));
+    }
+
     public function listing(object $actor, array $filters, bool $self = false)
     {
         $today = today()->toDateString();
@@ -91,12 +107,12 @@ final class CrmSalesDelegationService
     public function create(object $actor, array $data, bool $self = false): int
     {
         if ($self) {
-            $this->assertSelfSales($actor);
+            abort_unless($this->canSelfDelegate($actor), 403, '无权安排本人的销售代班。');
             abort_if(isset($data['owner_legacy_id']) && (int) $data['owner_legacy_id'] !== (int) $actor->legacy_id, 403, '只能安排本人的销售代班。');
             $data['owner_legacy_id'] = (int) $actor->legacy_id;
         }
         $departments = $self ? null : $this->departments($actor);
-        return DB::transaction(function () use ($actor, $data, $departments) {
+        $id = DB::transaction(function () use ($actor, $data, $departments) {
             $owner = (int) $data['owner_legacy_id'];
             $delegate = (int) $data['delegate_legacy_id'];
             abort_if($owner === $delegate, 422, '请假销售和代班销售不能是同一人。');
@@ -117,13 +133,17 @@ final class CrmSalesDelegationService
                 'created_by_legacy_id' => $actor->legacy_id, 'created_by_name' => $actor->nickname ?: $actor->username,
             ]);
         }, 3);
+        $this->clearCache();
+        return $id;
     }
 
     public function end(object $actor, int $id, string $reason, bool $self = false): void
     {
+        if ($self) abort_unless($this->canSelfDelegate($actor), 403, '无权结束本人的销售代班。');
         $changed = $this->records($actor, $self)->where('id', $id)->whereNull('ended_at')->where('effective_to', '>=', today()->toDateString())
             ->update(['ended_at' => now(), 'ended_by_legacy_id' => $actor->legacy_id,
                 'ended_by_name' => $actor->nickname ?: $actor->username, 'end_reason' => $reason]);
         abort_unless($changed, 422, '该代班已结束、已到期或不在管理范围内。');
+        $this->clearCache();
     }
 }

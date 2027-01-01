@@ -107,50 +107,54 @@
         </div>
 
         <div class="table-wrap">
-          <el-table ref="table" v-loading="loading" :data="rows" border size="small" row-key="id" class="enterprise-table">
-            <el-table-column prop="unit_code" label="单位编码" min-width="110">
+          <el-table :key="compact ? 'compact' : 'full'" ref="table" v-loading="loading" :data="rows" border size="small" row-key="id" class="enterprise-table">
+            <el-table-column key="code" prop="unit_code" :label="compact ? '单位 / 编码' : '单位编码'" min-width="98">
               <template slot-scope="{ row }">
+                <div v-if="compact" class="unit-name-text">{{ row.unit_name }} · {{ row.symbol || '-' }}</div>
                 <span class="code-mono unit-code-chip">{{ row.unit_code }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="unit_name" label="单位名称" min-width="110">
+            <el-table-column key="name" v-if="!compact" prop="unit_name" label="单位名称" min-width="90">
               <template slot-scope="{ row }">
                 <span class="unit-name-text">{{ row.unit_name }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="symbol" label="单位符号" width="95" align="center">
+            <el-table-column key="symbol" v-if="!compact" prop="symbol" label="单位符号" width="78" align="center">
               <template slot-scope="{ row }">
                 <span class="symbol-badge code-mono">{{ row.symbol || row.unit_name || '-' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="单位类型" width="100" align="center">
+            <el-table-column key="type" :label="compact ? '类型 / 精度' : '单位类型'" width="82" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" type="info" effect="plain" class="type-tag">
                   {{ unitTypeText(row.unit_type) }}
                 </el-tag>
+                <div v-if="compact" class="unit-subtext">{{ row.allow_decimal ? row.decimal_places + ' 位小数' : '仅整数' }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="允许小数" width="95" align="center">
+            <el-table-column key="cutting" label="下料角色 / 折算因子" min-width="138">
               <template slot-scope="{ row }">
-                <el-tag v-if="row.allow_decimal" size="mini" type="success" effect="plain" class="decimal-tag">
-                  允许
-                </el-tag>
+                <span>{{ cuttingRoleLabels[row.cutting_measure_role] || '无' }}</span>
+                <i v-if="row.cutting_role_locked" class="el-icon-lock role-lock" :title="row.cutting_role_lock_reason" aria-label="下料角色已锁定" />
+                <div v-if="cuttingMetricName(row.cutting_measure_role)" class="unit-subtext">
+                  {{ factorText(row.cutting_metric_factor) || '—' }} {{ cuttingMetricName(row.cutting_measure_role) }}
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column key="precision" v-if="!compact" prop="decimal_places" label="数量精度" width="84" align="center">
+              <template slot-scope="{ row }">
+                <el-tag v-if="row.allow_decimal" size="mini" type="success" effect="plain" class="decimal-tag">{{ row.decimal_places }} 位小数</el-tag>
                 <span v-else class="text-muted text-xs">仅整数</span>
               </template>
             </el-table-column>
-            <el-table-column prop="decimal_places" label="小数位" width="80" align="center">
-              <template slot-scope="{ row }">
-                <span class="code-mono" :class="{ 'text-muted': !row.allow_decimal }">{{ row.allow_decimal ? row.decimal_places : 0 }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="使用对象数" width="105" align="right">
+            <el-table-column key="usage" :label="compact ? '使用数' : '使用对象数'" :width="compact ? 58 : 86" align="right">
               <template slot-scope="{ row }">
                 <span class="code-mono usage-badge" :class="{ 'has-usage': usageCount(row) > 0 }">
                   {{ usageCount(row).toLocaleString() }}
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="90" align="center">
+            <el-table-column key="status" label="状态" width="74" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'" effect="light" class="status-tag">
                   <i :class="row.status === 'enabled' ? 'el-icon-circle-check' : 'el-icon-circle-close'" />
@@ -158,17 +162,18 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="sort_order" label="排序" width="70" align="center">
+            <el-table-column key="sort" v-if="!compact" prop="sort_order" label="排序" width="54" align="center">
               <template slot-scope="{ row }">
                 <span class="code-mono sort-val">{{ row.sort_order }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="更新时间" min-width="140">
+            <el-table-column key="updated" :label="compact ? '排序 / 更新时间' : '更新时间'" :min-width="compact ? 104 : 132">
               <template slot-scope="{ row }">
+                <div v-if="compact" class="code-mono sort-val">{{ row.sort_order }}</div>
                 <span class="code-mono text-muted date-text">{{ formatDate(row.updated_at) }}</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="canManage || canDelete" label="操作" width="200" :fixed="compact ? false : 'right'" align="center">
+            <el-table-column key="actions" v-if="canManage || canDelete" label="操作" :width="actionWidth" :fixed="compact ? false : 'right'" align="center">
               <template slot-scope="{ row }">
                 <div class="row-actions">
                   <el-button v-if="canManage" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click="openEdit(row)">编辑</el-button>
@@ -230,10 +235,10 @@
       @closed="clearValidation"
     >
       <div class="dialog-header-banner">
-        <i class="el-icon-c-scale-to-original banner-icon" />
+        <i :class="form.cutting_role_locked ? 'el-icon-lock' : 'el-icon-c-scale-to-original'" class="banner-icon" />
         <div class="banner-text">
-          <p class="banner-title">{{ form.id ? '修改计量单位属性' : '创建全局通用计量单位' }}</p>
-          <p class="banner-sub">计量单位一经业务单据、商品规格或换算体系引用，部分关键编码将不可变更</p>
+          <p class="banner-title">{{ form.cutting_role_locked ? '下料物理角色与换算因子已锁定' : (form.id ? '修改计量单位属性' : '创建全局通用计量单位') }}</p>
+          <p class="banner-sub">{{ form.cutting_role_locked ? (form.cutting_role_lock_reason || '该单位已有业务引用，如需调整下料换算，请新建单位。') : '单位被业务引用后，下料物理角色与换算因子将锁定。' }}</p>
         </div>
       </div>
 
@@ -258,6 +263,23 @@
             <el-select v-model="form.unit_type" class="full">
               <el-option v-for="type in unitTypes" :key="type.value" :label="type.label" :value="type.value" />
             </el-select>
+          </el-form-item>
+        </div>
+
+        <div class="form-grid-2col">
+          <el-form-item label="下料物理角色" prop="cutting_measure_role">
+            <el-select v-model="form.cutting_measure_role" class="full" :disabled="form.cutting_role_locked" @change="changeRole">
+              <el-option v-for="(label, role) in cuttingRoleLabels" :key="role" :label="label" :value="role" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="metricName" label="折合基准因子" prop="cutting_metric_factor">
+            <el-input v-model.trim="form.cutting_metric_factor" inputmode="decimal" :disabled="form.cutting_role_locked" placeholder="正数，最多 8 位小数">
+              <template slot="append">{{ metricName }}</template>
+            </el-input>
+            <div class="field-help">{{ factorHint }}</div>
+          </el-form-item>
+          <el-form-item v-else-if="form.cutting_role_locked" label="折合基准因子">
+            <el-input disabled placeholder="该角色不使用换算因子" />
           </el-form-item>
         </div>
 
@@ -309,6 +331,10 @@
 <script>
 import { erpDateTime } from '../../../utils/dateTime'
 import { deleteEntity, disableEntity, enableEntity, listEntity, saveEntity } from '../../../api/erp/master'
+import { cuttingRoleLabels, cuttingMetricName } from './cuttingRoles'
+
+const validFactor = value => /^\d{1,10}(?:\.\d{1,8})?$/.test(value) && Number(value) > 0
+const factorText = value => String(value ?? '').replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')
 
 const emptyForm = () => ({
   id: null,
@@ -316,6 +342,10 @@ const emptyForm = () => ({
   unit_name: '',
   symbol: '',
   unit_type: 'quantity',
+  cutting_measure_role: 'none',
+  cutting_metric_factor: null,
+  cutting_role_locked: false,
+  cutting_role_lock_reason: '',
   allow_decimal: false,
   decimal_places: 0,
   sort_order: 1,
@@ -339,7 +369,8 @@ export default {
       total: null,
       loadSequence: 0,
       stats: {},
-      compact: window.innerWidth <= 900,
+      compact: window.innerWidth <= 1330,
+      cuttingRoleLabels,
       query: { keyword: '', unit_type: '', status: '', page: 1, per_page: 10 },
       form: emptyForm(),
       unitTypes: [
@@ -355,12 +386,35 @@ export default {
         unit_name: [{ required: true, message: '请输入单位名称', trigger: 'blur' }],
         symbol: [{ required: true, message: '请输入单位符号', trigger: 'blur' }],
         unit_type: [{ required: true, message: '请选择单位类型', trigger: 'change' }],
+        cutting_measure_role: [{ required: true, message: '请选择下料物理角色', trigger: 'change' }],
+        cutting_metric_factor: [{
+          required: true,
+          trigger: 'blur',
+          validator: (rule, value, callback) => {
+            if (!this.metricName || validFactor(value)) return callback()
+            callback(new Error('请输入正数，最多 10 位整数和 8 位小数'))
+          }
+        }],
         decimal_places: [{ required: true, message: '请设置小数位数', trigger: 'change' }],
         sort_order: [{ required: true, message: '请设置排序', trigger: 'change' }]
       }
     }
   },
   computed: {
+    actionWidth () {
+      return this.canDelete && this.rows.some(row => row.status !== 'enabled') ? 178 : 126
+    },
+    metricName () {
+      return cuttingMetricName(this.form.cutting_measure_role)
+    },
+    factorHint () {
+      if (this.form.unit_name && validFactor(this.form.cutting_metric_factor)) {
+        return '1 ' + this.form.unit_name + ' = ' + factorText(this.form.cutting_metric_factor) + ' ' + this.metricName
+      }
+      return this.form.cutting_measure_role === 'length_measure'
+        ? '例如，1 厘米 = 0.01 米'
+        : '例如，1 平方厘米 = 0.0001 平方米'
+    },
     canManage () {
       return this.$can('master.base_archive.create')
     },
@@ -381,6 +435,9 @@ export default {
     this.load()
   },
   watch: {
+    compact () {
+      this.layoutTable()
+    },
     active (value) {
       if (value) this.layoutTable()
     }
@@ -393,9 +450,16 @@ export default {
     window.removeEventListener('resize', this.resizeTable)
   },
   methods: {
+    cuttingMetricName,
+    factorText,
+    changeRole () {
+      this.form.cutting_metric_factor = null
+      this.$nextTick(() => this.$refs.form.clearValidate('cutting_metric_factor'))
+    },
     resizeTable () {
-      this.compact = window.innerWidth <= 900
-      if (this.active) this.layoutTable()
+      const compact = window.innerWidth <= 1330
+      if (compact !== this.compact) this.compact = compact
+      else if (this.active) this.layoutTable()
     },
     layoutTable () {
       this.$nextTick(() => {
@@ -460,6 +524,7 @@ export default {
       this.form = {
         ...emptyForm(),
         ...row,
+        cutting_metric_factor: factorText(row.cutting_metric_factor) || null,
         allow_decimal: !!row.allow_decimal,
         sort_order: Number(row.sort_order || 0)
       }
@@ -484,10 +549,11 @@ export default {
         if (!valid) return
         this.saving = true
         try {
-          await saveEntity('units', {
-            ...this.form,
-            decimal_places: this.form.allow_decimal ? this.form.decimal_places : 0
-          })
+          const payload = { ...this.form, decimal_places: this.form.allow_decimal ? this.form.decimal_places : 0 }
+          delete payload.cutting_role_locked
+          delete payload.cutting_role_lock_reason
+          if (!this.metricName) payload.cutting_metric_factor = null
+          await saveEntity('units', payload)
           this.$message.success('单位保存成功')
           this.drawerVisible = false
           await this.load()
@@ -807,6 +873,22 @@ export default {
   color: #1e293b;
 }
 
+.enterprise-table ::v-deep .cell {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+
+.unit-subtext,
+.role-lock {
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.role-lock {
+  margin-left: 4px;
+}
+
 .code-mono {
   font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, Courier, monospace;
   font-variant-numeric: tabular-nums;
@@ -855,6 +937,8 @@ export default {
 
 .date-text {
   font-size: 12px;
+  word-break: normal;
+  white-space: normal;
 }
 
 .text-muted {
@@ -885,6 +969,10 @@ export default {
   align-items: center;
   justify-content: center;
   gap: 10px;
+}
+
+.row-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .btn-action-edit {
@@ -987,8 +1075,12 @@ export default {
 
 .form-grid-2col {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.form-grid-2col > .el-form-item {
+  min-width: 0;
 }
 
 .full {
@@ -997,8 +1089,9 @@ export default {
 
 .field-help {
   margin-top: 3px;
-  color: #94a3b8;
-  font-size: 11px;
+  color: #64748b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
   line-height: 1.3;
 }
 

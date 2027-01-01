@@ -7,13 +7,30 @@ use Illuminate\Validation\ValidationException;
 
 class CustomerRegionService
 {
-    private ?array $retired = null;
+    public function defaultCountryId(): ?int
+    {
+        // 缓存属于当前请求，不能在常驻进程或后续请求里沿用旧的默认国家。
+        $attributes = app()->bound('request') ? request()->attributes : null;
+        $key = self::class.'.defaultCountryId';
+        if ($attributes?->has($key)) return $attributes->get($key);
+        $id = DB::table('erp_regions')->where('level', 0)->where('is_retired', 0)
+            ->where(fn ($query) => $query->where('is_default', 1)->orWhere('iso_code', 'CN'))
+            ->orderByDesc('is_default')->orderBy('id')->value('id');
+        $countryId = $id === null ? null : (int) $id;
+        $attributes?->set($key, $countryId);
+        return $countryId;
+    }
+
+    public function isRetired(int $regionId): bool
+    {
+        return (bool) DB::table('erp_regions')->where('id', $regionId)->value('is_retired');
+    }
 
     public function children(int $parentId): array
     {
         return DB::table('erp_regions')->where('parent_id', $parentId)
-            ->orderBy('id')->get(['id', 'parent_id', 'name', 'level'])
-            ->reject(fn ($row) => $this->isRetired((array) $row))->values()->all();
+            ->where('is_retired', 0)->orderBy('id')
+            ->get(['id', 'parent_id', 'name', 'level', 'iso_code', 'is_default', 'require_leaf_address'])->all();
     }
 
     public function path(int $id): array
@@ -38,7 +55,7 @@ class CustomerRegionService
         // 退役节点仍供历史回显；只有服务端查得的原记录可保留该地区，新增选择必须使用现行地区。
         if ($regionId !== $existingRegionId) {
             foreach ($path as $row) {
-                if ($this->isRetired($row)) {
+                if ($row['is_retired']) {
                     throw ValidationException::withMessages(['region_id' => '所选地区已调整，请重新选择现行地区。']);
                 }
             }
@@ -61,18 +78,23 @@ class CustomerRegionService
         $error = ['shipping_region_id' => '实物订单确认前请选择完整的收货省/市/区'];
         try {
             $path = $this->selectablePath($regionId, $existingRegionId);
-        } catch (ValidationException) {
+        } catch (ValidationException $exception) {
+            if (isset($exception->errors()['region_id'])) {
+                throw ValidationException::withMessages(['shipping_region_id' => $exception->errors()['region_id']]);
+            }
             throw ValidationException::withMessages($error);
         }
         // 国内部分城市的末级是镇或街道，也有二级节点已无下级，和选择器使用同一份现行子节点。
-        if ((int) $path[0]['id'] === 8 && $this->children($regionId)) {
+        if ($path[0]['require_leaf_address'] && $this->children($regionId)) {
             throw ValidationException::withMessages($error);
         }
         return $path;
     }
 
-    public function matchText(string $text, ?int $defaultCountryId = 8): array
+    public function matchText(string $text, ?int $defaultCountryId = null): array
     {
+        // 省略参数使用内贸默认值，外贸显式传 null 仍按地址中的国家前缀识别。
+        if (func_num_args() < 2) $defaultCountryId = $this->defaultCountryId();
         $remaining = trim(preg_replace('/\s+/u', ' ', $text));
         $remaining = preg_replace('/^中华人民共和国/u', '中国', $remaining);
         $countries = array_column($this->children(0), null, 'id');
@@ -84,7 +106,7 @@ class CustomerRegionService
         }
         $province = $country ? $this->takePrefix($remaining, $this->children($country->id)) : null;
         // 默认国家仅限定查找范围，不能将一段未识别的门牌自动认作中国地址。
-        if (!$country || (!$province && ($defaultCountryId !== null || (int) $country->id === 8))) {
+        if (!$country || (!$province && ($defaultCountryId !== null || $country->iso_code === 'CN' || $country->is_default))) {
             return ['matched' => false, 'path' => [], 'detail_address' => trim($text)]
                 + $this->addressFromPath([], trim($text));
         }
@@ -155,16 +177,6 @@ class CustomerRegionService
             'city' => $names[2] ?? null, 'district' => $names[3] ?? null,
             'full_address' => trim(implode(' ', [...$names, $detail])),
         ];
-    }
-
-    private function isRetired(array $row): bool
-    {
-        $this->retired ??= array_column(json_decode(file_get_contents(database_path('seeders/data/erp_regions_retired.json')),
-            true, 512, JSON_THROW_ON_ERROR), null, 'id');
-        $original = $this->retired[$row['id']] ?? null;
-        // 只屏蔽原始快照，不能因同 ID 就隐藏后来人工维护的节点。
-        return $original && (int) $row['parent_id'] === $original['parent_id']
-            && $row['name'] === $original['name'] && (int) $row['level'] === $original['level'];
     }
 
     private function invalid(): never

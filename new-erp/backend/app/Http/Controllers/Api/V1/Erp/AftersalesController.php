@@ -17,10 +17,12 @@ use App\Services\Erp\AftersalesReshipApplicationService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\MasterDataAccessService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class AftersalesController extends Controller
 {
@@ -28,13 +30,14 @@ class AftersalesController extends Controller
         private readonly AftersalesCaseApplicationService $cases,
         private readonly AftersalesActionApplicationService $actions,
         private readonly AftersalesClaimApplicationService $claims,
+        private readonly SystemSettingService $settings,
     ) {}
 
     public function index(Request $request)
     {
         $user = $this->authorizePermission($request, 'aftersales.view');
         $query = $this->visibleCases($request)->with(['order:id,sales_order_no,customer_name,customer_phone', 'items',
-            'actions.salesReturn:id,return_no,return_status', 'reships:id,case_id,status,inventory_transaction_id']);
+            'actions.salesReturn:id,return_no,return_status', 'reships:id,case_id,status,inventory_transaction_id,package_method']);
         if ($request->filled('keyword')) {
             $keyword = trim((string) $request->input('keyword'));
             $query->where(fn ($q) => $q->where('case_no', 'like', "%{$keyword}%")
@@ -48,8 +51,19 @@ class AftersalesController extends Controller
             $serial = trim((string) $request->input('serial_no'));
             $query->whereHas('items', fn ($i) => $i->where('serial_no', 'like', "%{$serial}%"));
         }
-        if ($request->filled('issue_type')) $query->where('issue_type', $request->input('issue_type'));
-        if ($request->filled('action_type')) $query->whereHas('actions', fn ($a) => $a->where('action_type', $request->input('action_type'))->where('status', '!=', 'cancelled'));
+        // 筛选与展示共用全量映射，停用不影响历史查询。多个处理条件应匹配同一条动作。
+        $labels = $this->optionLabels();
+        $filters = ['action_type' => ['nullable', 'string', Rule::in(AftersalesAction::TYPES)]];
+        foreach ($labels as $field => $map) {
+            $filters[$field] = ['nullable', 'string', Rule::in(array_keys($map))];
+        }
+        $criteria = array_filter($request->validate($filters), static fn ($value) => $value !== null && $value !== '');
+        $query->where(array_intersect_key($criteria, array_flip(['issue_type', 'warranty_status', 'responsibility'])));
+        $actions = array_intersect_key($criteria, array_flip(['action_type', 'return_method', 'freight_payer', 'compensation_method']));
+        if ($actions) $query->whereHas('actions', fn ($a) => $a->where($actions)->where('status', '!=', 'cancelled'));
+        if (isset($criteria['package_method'])) {
+            $query->whereHas('reships', fn ($r) => $r->where('package_method', $criteria['package_method']));
+        }
         if ($request->filled('owner')) $query->where(fn ($q) => $q->where('owner_name', 'like', '%'.trim((string) $request->input('owner')).'%')->orWhere('owner_legacy_id', (int) $request->input('owner')));
         if ($request->filled('date_from')) $query->whereDate('created_at', '>=', $request->input('date_from'));
         if ($request->filled('date_to')) $query->whereDate('created_at', '<=', $request->input('date_to'));
@@ -58,7 +72,7 @@ class AftersalesController extends Controller
         if ($request->filled('status') && $request->input('status') !== 'all') $query->where('status', $request->input('status'));
 
         $paginator = $query->latest('updated_at')->paginate($this->perPage($request));
-        $data = $this->presentCases($request, $user, $paginator->getCollection());
+        $data = $this->presentCases($request, $user, $paginator->getCollection(), labels: $labels);
         return response()->json([
             'data' => $data,
             'meta' => ['total' => $paginator->total(), 'current_page' => $paginator->currentPage(), 'per_page' => $paginator->perPage(),
@@ -73,7 +87,7 @@ class AftersalesController extends Controller
         $this->applySalesOrderVisibility($orderQuery, $request, true);
         abort_unless($orderQuery->exists(), 403, '无权查看该订单的售后记录。');
         $cases = AftersalesCase::query()->with(['order:id,sales_order_no,customer_name,customer_phone', 'items',
-            'actions.salesReturn:id,return_no,return_status', 'reships:id,case_id,status,inventory_transaction_id'])
+            'actions.salesReturn:id,return_no,return_status', 'reships:id,case_id,status,inventory_transaction_id,package_method'])
             ->where('sales_order_id', $orderId)->latest('id')->get();
         return response()->json(['data' => $this->presentCases($request, $user, $cases)]);
     }
@@ -94,7 +108,12 @@ class AftersalesController extends Controller
         foreach ($case->claims as $claim) {
             $claim->setRelation('attachments', $proofs->get($claim->id, collect()));
         }
-        return response()->json(['data' => $this->presentCases($request, $user, collect([$case]), true)[0]]);
+        $data = $this->presentCases($request, $user, collect([$case]), true)[0];
+        // 旧待出库单可能把客户名当成收件人。仅向有办理权限的用户提供原单默认值，不回写已登记单据。
+        if ($data['can_handle'] && $case->reships->contains('status', 'pending')) {
+            $data['reship_receiver'] = $this->cases->orderReceiver($case->order()->firstOrFail());
+        }
+        return response()->json(['data' => $data]);
     }
 
     public function orderSources(Request $request)
@@ -232,7 +251,9 @@ class AftersalesController extends Controller
     public function cancel(Request $request, int $id)
     {
         $user = $this->authorizePermission($request, 'aftersales.handle');
-        $payload = $request->validate(['cancel_reason' => 'required|string|max:255']);
+        $payload = $request->validate([
+            'cancel_reason' => 'required|string|max:255',
+        ], ['required' => ':attribute不能为空。'], ['cancel_reason' => '取消原因']);
         $this->assertOrderVisible($request, $this->caseOrderId($id));
         return $this->amountSafeJson($request, $this->cases->cancel($id, $payload, $this->actor($user)));
     }
@@ -243,6 +264,9 @@ class AftersalesController extends Controller
         $payload = $request->validate([
             'result' => 'required|string|max:60', 'responsibility' => 'required|string|max:30',
             'close_remark' => 'required|string|max:2000', 'customer_confirmed' => 'nullable|integer|in:0,1',
+        ], ['required' => ':attribute不能为空。'], [
+            'result' => '处理结果', 'responsibility' => '责任方',
+            'close_remark' => '关闭说明', 'customer_confirmed' => '客户确认',
         ]);
         $this->assertOrderVisible($request, $this->caseOrderId($id));
         return $this->amountSafeJson($request, $this->cases->close($id, $payload, $this->actor($user)));
@@ -253,7 +277,7 @@ class AftersalesController extends Controller
         $user = $this->authorizePermission($request, 'aftersales.handle');
         $type = $request->input('action_type');
         $rules = [
-            'action_type' => 'required|string|in:refund,exchange,record,reship,compensation',
+            'action_type' => ['required', 'string', Rule::in(AftersalesAction::TYPES)],
             'remark' => 'nullable|string|max:2000',
         ];
         // 旧客户端切换类型后仍可能携带隐藏字段，只有当前类型的规则参与校验并进入应用服务。
@@ -279,7 +303,7 @@ class AftersalesController extends Controller
             $rules['record_content'] = 'nullable|string|max:2000';
             if ($type === 'compensation') {
                 $rules += [
-                    'compensation_amount' => 'nullable|numeric', 'compensation_method' => 'nullable|string|in:cash,wechat,alipay,bank_transfer,other',
+                    'compensation_amount' => 'nullable|numeric', 'compensation_method' => 'required|string|max:60',
                     'compensated_at' => 'nullable|date', 'compensation_payee' => 'nullable|string|max:60',
                 ];
             }
@@ -409,7 +433,7 @@ class AftersalesController extends Controller
             || (! $request->filled('attachment_scope') && $request->filled('case_id') && $request->filled('draft_token'));
         $user = $this->authorizePermission($request, $isClaim ? 'aftersales.handle' : 'aftersales.create');
         $payload = $request->validate([
-            'file' => 'required|file|max:51200',
+            'file' => 'required|file',
             'case_id' => 'nullable|integer|min:1',
             'claim_id' => 'nullable|integer|min:1',
             'attachment_scope' => 'nullable|in:case,claim',
@@ -441,24 +465,30 @@ class AftersalesController extends Controller
 
     public function previewAttachment(Request $request, int $id)
     {
-        $user = $this->authorizePermission($request, ['aftersales.view', 'aftersales.create', 'aftersales.handle']);
-        $attachment = AftersalesAttachment::query()->where('status', 'active')->findOrFail($id);
-        // 新建岗位可预览本人未归并草稿；已归并历史附件仍须售后查看权。
-        $canView = $this->hasPermission($user, 'aftersales.view');
-        if (! $canView) {
-            abort_unless(! $attachment->claim_id && $attachment->draft_token
-                && $this->hasPermission($user, $this->attachmentPermission($attachment)), 403, '无权预览此售后附件。');
-        }
-        $this->assertAttachmentVisible($request, $attachment, $user, $canView);
-        return \Illuminate\Support\Facades\Storage::disk($attachment->storage_disk)->response($attachment->storage_path, $attachment->original_name);
+        return $this->serveAttachment($request, $id, true);
     }
 
     public function downloadAttachment(Request $request, int $id)
     {
-        $user = $this->authorizePermission($request, 'aftersales.view');
+        return $this->serveAttachment($request, $id, false);
+    }
+
+    private function serveAttachment(Request $request, int $id, bool $preview)
+    {
+        $user = $this->authorizePermission($request, $preview
+            ? ['aftersales.view', 'aftersales.create', 'aftersales.handle'] : 'aftersales.view');
         $attachment = AftersalesAttachment::query()->where('status', 'active')->findOrFail($id);
-        $this->assertAttachmentVisible($request, $attachment, $user);
-        return \Illuminate\Support\Facades\Storage::disk($attachment->storage_disk)->download($attachment->storage_path, $attachment->original_name);
+        $service = app(AftersalesAttachmentService::class);
+        // 文档即便从预览地址访问也要按下载权限和订单范围检查，不能借共享预览绕过下载鉴权。
+        $inline = $preview && $service->canPreview($attachment);
+        // 新建岗位可预览本人未归并草稿；已归并历史附件仍须售后查看权。
+        $canView = $this->hasPermission($user, 'aftersales.view');
+        if (! $canView) {
+            abort_unless($inline && ! $attachment->claim_id && $attachment->draft_token
+                && $this->hasPermission($user, $this->attachmentPermission($attachment)), 403, '无权预览此售后附件。');
+        }
+        $this->assertAttachmentVisible($request, $attachment, $user, $inline && $canView);
+        return $service->response($attachment, $inline);
     }
 
     public function deleteAttachment(Request $request, int $id)
@@ -493,10 +523,35 @@ class AftersalesController extends Controller
         if ($case) $this->assertOrderVisible($request, (int) $case->sales_order_id, $includeShared);
     }
 
+    private function optionLabels(): array
+    {
+        $rules = $this->settings->aftersalesRules();
+        $labels = [];
+        foreach (SystemSettingService::aftersalesOptionKeys() as $field => $key) {
+            $labels[$field] = array_column($rules[$key], 'label', 'code');
+        }
+        $labels['compensation_method'] = $this->settings->aftersalesCompensationMethods()['compensation_method_labels'];
+        return $labels;
+    }
+
+    /** 只投影售后字段，不改订单、退货、日志等关联快照。历史自由录入值未收录时保留原文。 */
+    private function appendOptionLabels(array &$row, array $labels): void
+    {
+        foreach ($labels as $field => $map) {
+            if (isset($row[$field])) $row[$field.'_label'] = $map[$row[$field]] ?? $row[$field];
+        }
+        foreach (['actions', 'actions_progress', 'reships'] as $relation) {
+            if (! isset($row[$relation])) continue;
+            foreach ($row[$relation] as &$child) $this->appendOptionLabels($child, $labels);
+            unset($child);
+        }
+    }
+
     /** 列表、订单关联列表和详情共用一套能力。一次批量复核可写订单，不能把共享可见当成可办理。 */
-    private function presentCases(Request $request, object $user, Collection $cases, bool $detail = false): array
+    private function presentCases(Request $request, object $user, Collection $cases, bool $detail = false, ?array $labels = null): array
     {
         if ($cases->isEmpty()) return [];
+        $labels ??= $this->optionLabels();
         $orders = SalesOrder::query()->whereKey($cases->pluck('sales_order_id')->unique()->all());
         $this->applySalesOrderVisibility($orders, $request);
         $writable = $orders->pluck('id')->flip();
@@ -510,7 +565,20 @@ class AftersalesController extends Controller
             $handle = $inScope && $can('aftersales.handle');
             // 添加处理沿用待受理时自动受理的规则；售后关闭后仍可登记和跟进索赔。
             $active = in_array($case->status, ['pending', 'processing', 'ready_to_close'], true);
-            $rows[] = ($detail ? $case->toArray() : $this->listRow($case)) + [
+            $row = $detail ? $case->toArray() : $this->listRow($case);
+            $this->appendOptionLabels($row, $labels);
+            if ($detail) {
+                // 共享订单可看详情和预览，但原件下载按非共享订单范围复核。
+                $download = $inScope && $can('aftersales.view');
+                foreach ($row['attachments'] as &$file) $file['can_download'] = $download;
+                unset($file);
+                foreach ($row['claims'] as &$claim) {
+                    foreach ($claim['attachments'] as &$file) $file['can_download'] = $download;
+                    unset($file);
+                }
+                unset($claim);
+            }
+            $rows[] = $row + [
                 'can_edit' => $inScope && $can('aftersales.create') && in_array($case->status, ['pending', 'processing'], true),
                 'can_accept' => $handle && $case->status === 'pending',
                 'can_handle' => $handle && $active,
@@ -533,13 +601,16 @@ class AftersalesController extends Controller
             'sales_order_no' => $case->order?->sales_order_no, 'customer_name' => $case->customer_snapshot['name'] ?? $case->order?->customer_name,
             'customer_phone' => $case->customer_snapshot['phone'] ?? $case->order?->customer_phone,
             'issue_type' => $case->issue_type, 'description' => $case->description, 'warranty_status' => $case->warranty_status,
+            'responsibility' => $case->responsibility,
             'status' => $case->status, 'result' => $case->result, 'owner_name' => $case->owner_name,
             'created_at' => $case->created_at, 'item_count' => $case->items->count(),
             'items_summary' => $case->items->map(fn ($i) => ($i->product_name ?: $i->item_name).($i->sku_name ? ' / '.$i->sku_name : '').' × '.(float) $i->qty)->unique()->implode('，'),
             'action_types' => $case->actions->where('status', '!=', 'cancelled')->pluck('action_type')->unique()->values()->all(),
             'actions_progress' => $case->actions->where('status', '!=', 'cancelled')->map(fn ($a) => [
                 'type' => $a->action_type, 'status' => $a->status, 'return_status' => $a->salesReturn?->return_status,
+                'return_method' => $a->return_method, 'freight_payer' => $a->freight_payer, 'compensation_method' => $a->compensation_method,
             ])->values()->all(),
+            'reships' => $case->reships->map(fn ($r) => $r->only(['id', 'status', 'package_method']))->values()->all(),
         ];
     }
 

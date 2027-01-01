@@ -33,7 +33,7 @@ final class PurchaseOrderDraftApplicationService
         $order->setRelation('items', $order->items()->orderBy('id')->lockForUpdate()->get());
         if (hash_equals(self::version($order), $expectedVersion)) return $order;
 
-        $difference = "最新订单共 {$order->items->count()} 行，合计 ¥{$order->total_amount}";
+        $difference = "最新订单共 {$order->items->count()} 行，合计 {$order->currency} {$order->total_amount}";
         if ($order->purchase_status !== 'draft') {
             $difference = '最新订单已不在草稿状态';
         } elseif ($submittedItems !== null) {
@@ -62,7 +62,7 @@ final class PurchaseOrderDraftApplicationService
                 'supplier_id' => $payload['supplier_id'],
                 'order_date' => $payload['order_date'] ?? now()->toDateString(),
                 'expected_arrival_date' => $payload['expected_arrival_date'] ?? null,
-                'currency' => $payload['currency'] ?? 'CNY',
+                'currency' => strtoupper($payload['currency'] ?? app(FinanceExchangeRateService::class)->baseCurrency()->currency_code),
                 'tax_mode' => $payload['tax_mode'] ?? 'tax_included',
                 'settlement_method' => $payload['settlement_method'] ?? null,
                 'delivery_method' => $payload['delivery_method'] ?? null,
@@ -97,7 +97,7 @@ final class PurchaseOrderDraftApplicationService
                 'supplier_id' => $payload['supplier_id'],
                 'order_date' => $payload['order_date'] ?? $order->order_date,
                 'expected_arrival_date' => $payload['expected_arrival_date'] ?? null,
-                'currency' => $payload['currency'] ?? 'CNY',
+                'currency' => strtoupper($payload['currency'] ?? $order->currency),
                 'tax_mode' => $payload['tax_mode'] ?? 'tax_included',
                 'settlement_method' => $payload['settlement_method'] ?? null,
                 'delivery_method' => $payload['delivery_method'] ?? null,

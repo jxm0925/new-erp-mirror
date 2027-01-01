@@ -10,6 +10,7 @@ use App\Models\Erp\InventorySerial;
 use App\Models\Erp\SalesOrder;
 use App\Models\Erp\SalesOrderLine;
 use App\Models\Erp\SalesReturnItem;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -21,13 +22,13 @@ use Illuminate\Validation\ValidationException;
  */
 final class AftersalesCaseApplicationService
 {
-    private const ISSUE_TYPES = ['quality', 'transport_damage', 'wrong_shipment', 'installation', 'consultation', 'other'];
     private const ACTIVE = ['pending', 'processing', 'ready_to_close'];
     public const SKIP_LINE_TYPES = ['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'];
 
     public function __construct(
         private readonly DocumentNumberService $numbers,
         private readonly AuthContextService $auth,
+        private readonly SystemSettingService $settings,
     ) {}
 
     /** 候选与保存共用数量、逐台占用口径；写入调用方须已锁订单。 */
@@ -87,31 +88,46 @@ final class AftersalesCaseApplicationService
         return $line->item_id && ! in_array($line->line_type, self::SKIP_LINE_TYPES, true) && (float) $line->shipped_qty > 0;
     }
 
+    /** 收货人以原单冻结的收货快照为准，历史订单缺字段时再取订单联系人，不取客户档案中的最新地址。 */
+    public function orderReceiver(SalesOrder $order): array
+    {
+        $shipping = $order->shipping_address_snapshot ?: [];
+        return [
+            'receiver_name' => ($shipping['receiver_name'] ?? null) ?: $order->contact_name_snapshot ?: $order->contact_name ?: $order->customer_name,
+            'receiver_phone' => ($shipping['receiver_phone'] ?? null) ?: $order->contact_phone_snapshot ?: $order->contact_phone ?: $order->customer_phone,
+            'receiver_address' => ($shipping['full_address'] ?? null) ?: $order->full_address ?: $order->address,
+        ];
+    }
+
     public function create(array $payload, object $actor): AftersalesCase
     {
         return DB::transaction(function () use ($payload, $actor): AftersalesCase {
+            // 配置删码时先锁配置再查引用。写单保持相同锁序，避免与历史引用检查互相等待。
+            $rules = $this->settings->aftersalesRules();
+            $payload['warranty_status'] ??= 'pending_inspection';
             $order = SalesOrder::query()->lockForUpdate()->findOrFail((int) $payload['sales_order_id']);
             $order->assertCurrentBusiness();
             $order->setRelation('lines', $order->lines()->orderBy('id')->lockForUpdate()->get());
-            $this->assertCaseFields($payload);
+            $this->assertCaseFields($payload, $rules);
             $items = $this->assertItems($order, $payload['items'] ?? []);
             $caseNo = ! empty($payload['reservation_token'])
                 ? $this->numbers->reservedNumber($payload['reservation_token'], 'aftersales_case', (int) $actor->legacy_id, $payload['creation_session_id'] ?? null)
                 : $this->numbers->next('aftersales_case', 'AS');
+            $receiver = $this->orderReceiver($order);
             $case = AftersalesCase::create([
                 'case_no' => $caseNo,
                 'sales_order_id' => $order->id,
                 'customer_id' => $order->customer_id,
                 'customer_snapshot' => [
                     'name' => $order->customer_name ?? $order->customer?->customer_name,
-                    'phone' => $order->customer?->contact_phone ?? $order->receiver_phone ?? null,
-                    'receiver' => $order->receiver_name ?? null,
-                    'address' => $order->receiver_address ?? null,
+                    'phone' => $order->customer_phone ?: $receiver['receiver_phone'] ?: $order->customer?->contact_phone,
+                    'receiver' => $receiver['receiver_name'],
+                    'address' => $receiver['receiver_address'],
                 ],
                 'owner_legacy_id' => (int) ($payload['owner_legacy_id'] ?? $actor->legacy_id),
                 'owner_name' => $payload['owner_name'] ?? (string) $actor->name,
                 'issue_type' => $payload['issue_type'],
-                'warranty_status' => $payload['warranty_status'] ?? 'in_warranty',
+                'warranty_status' => $payload['warranty_status'],
                 'responsibility' => $payload['responsibility'] ?? null,
                 'reported_at' => $payload['reported_at'],
                 'description' => $payload['description'],
@@ -144,9 +160,10 @@ final class AftersalesCaseApplicationService
     public function update(int $id, array $payload, object $actor): AftersalesCase
     {
         return DB::transaction(function () use ($id, $payload, $actor): AftersalesCase {
+            $rules = $this->settings->aftersalesRules();
             $case = $this->lockCase($id);
             $this->assertEditable($case);
-            $this->assertCaseFields($payload, true);
+            $this->assertCaseFields($payload, $rules, $case);
             if (array_key_exists('items', $payload)) {
                 // 拿到根锁后用当前读复查，避免先打开的编辑页覆盖并发登记的处理明细。
                 if ($case->actions()->where('status', '!=', 'cancelled')->lockForUpdate()->first(['id'])) {
@@ -215,6 +232,7 @@ final class AftersalesCaseApplicationService
     public function close(int $id, array $payload, object $actor): AftersalesCase
     {
         return DB::transaction(function () use ($id, $payload, $actor): AftersalesCase {
+            $rules = $this->settings->aftersalesRules();
             $case = $this->lockCase($id);
             if (! in_array($case->status, ['processing', 'ready_to_close'], true)) {
                 throw ValidationException::withMessages(['status' => '只有处理中或待关闭的售后单可以关闭。']);
@@ -232,6 +250,7 @@ final class AftersalesCaseApplicationService
             if ($closeRemark === '') $errors[] = '关闭说明必填';
             if ($responsibility === '') $errors[] = '责任方必填';
             if ($errors) throw ValidationException::withMessages(['close' => $errors]);
+            $this->assertOptions(['responsibility' => $responsibility], $rules, $case);
             $from = $case->status;
             $case->update(['status' => 'closed', 'result' => $result, 'responsibility' => $responsibility,
                 'customer_confirmed' => array_key_exists('customer_confirmed', $payload) ? (int) $payload['customer_confirmed'] : null,
@@ -260,16 +279,15 @@ final class AftersalesCaseApplicationService
     public function actionLabel(AftersalesAction $action): string
     {
         return match ($action->action_type) {
-            'refund' => '退货退款', 'exchange' => '换货', 'repair' => '返修', 'reship' => '补发', 'record' => '仅记录', 'compensation' => '赔付记录', default => $action->action_type,
+            'refund' => '退货退款', 'exchange' => '换货', 'reship' => '补发', 'record' => '仅记录', 'compensation' => '赔付记录', default => $action->action_type,
         };
     }
 
-    public function issueTypeLabel(string $type): string
+    public function issueTypeLabel(string $type, ?array $rules = null): string
     {
-        return match ($type) {
-            'quality' => '质量故障', 'transport_damage' => '运输破损', 'wrong_shipment' => '错发漏发',
-            'installation' => '安装问题', 'consultation' => '使用咨询', 'other' => '其他', default => $type,
-        };
+        // 历史问题类型即使停用，生成退货单时仍应快照其名称。
+        $rows = $rules['issue_types'] ?? $this->settings->aftersalesOptionRows('issue_types');
+        return array_column($rows, 'label', 'code')[$type] ?? $type;
     }
 
     public function log(AftersalesCase $case, string $event, ?string $from, ?string $to, string $content, object $actor, ?int $actionId = null, ?int $claimId = null): void
@@ -287,17 +305,32 @@ final class AftersalesCaseApplicationService
         return AftersalesCase::query()->whereKey($id)->lockForUpdate()->firstOrFail();
     }
 
-    private function assertCaseFields(array $payload, bool $partial = false): void
+    private function assertCaseFields(array $payload, array $rules, ?AftersalesCase $case = null): void
     {
-        $issueType = $payload['issue_type'] ?? null;
-        if (! $partial && ! in_array($issueType, self::ISSUE_TYPES, true)) throw ValidationException::withMessages(['issue_type' => '问题类型不正确。']);
-        if ($issueType !== null && ! in_array($issueType, self::ISSUE_TYPES, true)) throw ValidationException::withMessages(['issue_type' => '问题类型不正确。']);
-        if (! $partial) {
+        foreach (['issue_type' => '问题类型', 'warranty_status' => '质保状态'] as $field => $title) {
+            if ((! $case || array_key_exists($field, $payload)) && ! isset($payload[$field])) {
+                throw ValidationException::withMessages([$field => "{$title}必填。"]);
+            }
+        }
+        $this->assertOptions(Arr::only($payload, ['issue_type', 'warranty_status', 'responsibility']), $rules, $case);
+        if (! $case) {
             if (empty($payload['description'])) throw ValidationException::withMessages(['description' => '问题描述必填。']);
             if (empty($payload['reported_at'])) throw ValidationException::withMessages(['reported_at' => '客户反馈时间必填。']);
         }
-        if (isset($payload['warranty_status']) && ! in_array($payload['warranty_status'], ['in_warranty', 'out_of_warranty', 'pending_inspection'], true)) {
-            throw ValidationException::withMessages(['warranty_status' => '保修判断不正确。']);
+    }
+
+    /** 同一写事务内共享锁读取的规则。只允许保留已锁单据的原值，避免停用后从其他单据复制。 */
+    public function assertOptions(array $values, array $rules, ?Model $original = null): void
+    {
+        $keys = SystemSettingService::aftersalesOptionKeys();
+        $titles = array_column(SystemSettingService::aftersalesOptionGroups(), 'name', 'key');
+        foreach ($values as $field => $value) {
+            if ($value === null || ($original && $value === $original->getRawOriginal($field))) continue;
+            $key = $keys[$field];
+            $enabled = array_column($rules[$key], 'enabled', 'code');
+            if (! is_string($value) || ($enabled[$value] ?? false) !== true) {
+                throw ValidationException::withMessages([$field => "{$titles[$key]}不存在或已停用，请重新选择。"]);
+            }
         }
     }
 

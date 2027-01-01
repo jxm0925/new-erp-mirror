@@ -6,7 +6,7 @@
           <h1 class="page-title">{{ invoice.invoice_direction === 'sales' ? '销项发票详情' : '进项发票详情' }}</h1>
           <span class="doc-pill">{{ invoice.document_no || '—' }}</span>
           <el-tag size="small" :type="invoice.status === 'confirmed' ? 'success' : 'info'">{{ statusText(invoice.status) }}</el-tag>
-          <el-tag v-if="invoice.invoice_direction !== 'sales' && !invoice.red_invoice_of_id" size="small" :type="matchTagType">{{ matchText }}</el-tag>
+          <el-tag v-if="!invoice.red_invoice_of_id" size="small" :type="matchTagType">{{ matchText }}</el-tag>
         </div>
         <p class="page-desc">
           {{ invoice.party_name_snapshot || '—' }} · {{ invoiceType(invoice.invoice_type) }} · 开票日期 {{ invoice.invoice_date || '—' }}
@@ -16,7 +16,7 @@
         <el-button size="small" icon="el-icon-back" @click="$router.push({ path: '/finance/invoices', query: { tab: invoice.invoice_direction === 'sales' ? 'sales' : 'purchase' } })">返回发票列表</el-button>
         <el-button size="small" icon="el-icon-printer" @click="printPage">打印</el-button>
         <el-button
-          v-if="ordinaryDraft && $can('finance.invoice.edit_draft')"
+          v-if="ordinaryDraft && !isSales && $can('finance.invoice.edit_draft')"
           size="small"
           icon="el-icon-edit"
           @click="$router.push(`/finance/invoices/${invoice.id}/edit`)"
@@ -46,7 +46,7 @@
           @click="$router.push({ path: `/finance/invoices/${invoice.red_invoice_of_id}/red`, query: { draft_id: invoice.id } })"
         >继续红冲</el-button>
         <el-button
-          v-if="invoice.invoice_direction === 'purchase' && invoice.currency === 'CNY' && invoice.status === 'confirmed' && !invoice.red_invoice_of_id && $can('finance.invoice.create')"
+          v-if="invoice.status === 'confirmed' && !invoice.red_invoice_of_id && Number(invoice.red_remaining_amount) > 0 && $can('finance.invoice.create')"
           size="small"
           class="red-outline"
           icon="el-icon-refresh-left"
@@ -55,14 +55,21 @@
       </div>
     </header>
 
+    <el-alert v-if="confirmError" key="confirm-error" class="invoice-alert" :title="confirmError" type="error" show-icon @close="confirmError = ''" />
+    <el-alert v-if="missingInvoiceScan" key="missing-scan" class="invoice-alert" type="warning" show-icon :closable="false">
+      <template slot="title">
+        该采购进项发票尚未上传发票扫描件，无法确认匹配
+        <el-button v-if="invoice.red_invoice_of_id == null && $can('finance.invoice.edit_draft')" size="mini" type="text" icon="el-icon-upload2"
+          @click="$router.push(`/finance/invoices/${invoice.id}/edit`)">去上传扫描件</el-button>
+      </template>
+    </el-alert>
+
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span v-if="invoice.invoice_direction === 'sales'">
-        销项发票由销售订单开票申请登记生成，发票金额、税额与电子发票附件一并留档备查。
-      </span>
-      <span v-else-if="invoice.red_invoice_of_id">
+      <span v-if="invoice.red_invoice_of_id">
         {{ redDraft ? '红冲草稿须通过红冲页面处理，确认后才冲减原蓝票对应的结算金额。' : '红字发票保留原蓝票及匹配历史，按红冲金额冲减来源的开票覆盖金额。' }}
       </span>
+      <span v-else-if="isSales">销项发票按销售订单匹配，确认红冲后将冲减订单净开票额。</span>
       <span v-else-if="invoice.status === 'confirmed'">
         该进项发票已确认匹配，可用于进项税额抵扣勾选与应付结算核销；如需冲减请发起红冲发票。
       </span>
@@ -112,7 +119,7 @@
           </div>
           <div class="kv-item">
             <span class="kv-label">结算币种</span>
-            <span class="kv-val">{{ invoice.currency || 'CNY' }}</span>
+            <span class="kv-val">{{ invoice.currency || '—' }}</span>
           </div>
           <div class="kv-item">
             <span class="kv-label">票面税率</span>
@@ -129,19 +136,19 @@
         <article class="panel compact-panel tax-panel">
           <div class="panel-title compact">
             <h2>金额与税额</h2>
-            <span class="currency-pill">{{ invoice.currency || 'CNY' }}</span>
+            <span class="currency-pill">{{ invoice.currency || '—' }}</span>
           </div>
           <div class="amount-row">
             <span>金额（不含税）</span>
-            <b>¥{{ money(invoice.amount_excl_tax) }}</b>
+            <b>{{ invoice.currency }} {{ money(invoice.amount_excl_tax) }}</b>
           </div>
           <div class="amount-row">
             <span>税额</span>
-            <b>¥{{ money(invoice.tax_amount) }}</b>
+            <b>{{ invoice.currency }} {{ money(invoice.tax_amount) }}</b>
           </div>
           <div class="amount-row total">
             <span>价税合计</span>
-            <b class="total-num">¥{{ money(invoice.amount_incl_tax) }}</b>
+            <b class="total-num">{{ invoice.currency }} {{ money(invoice.amount_incl_tax) }}</b>
           </div>
           <el-table v-if="taxRows.length > 1" :data="taxRows" size="small" border class="detail-table" aria-label="票面税额明细">
             <el-table-column label="税率" width="70"><template slot-scope="{row}">{{ row.tax_rate == null ? '—' : row.tax_rate + '%' }}</template></el-table-column>
@@ -158,41 +165,41 @@
           </div>
           <div class="amount-row">
             <span>已匹配金额（价税合计）</span>
-            <b class="green">¥{{ money(invoice.matched_amount) }}</b>
+            <b class="green">{{ invoice.currency }} {{ money(invoice.matched_amount) }}</b>
           </div>
           <div class="amount-row">
             <span>未匹配金额（价税合计）</span>
-            <b :class="Number(invoice.unmatched_amount || 0) > 0 ? 'red' : 'muted'">¥{{ money(invoice.unmatched_amount) }}</b>
+            <b :class="Number(invoice.unmatched_amount || 0) > 0 ? 'red' : 'muted'">{{ invoice.currency }} {{ money(invoice.unmatched_amount) }}</b>
           </div>
           <div class="amount-row">
             <span>可用匹配余额</span>
-            <b>¥{{ money(invoice.unmatched_amount) }}</b>
+            <b>{{ invoice.currency }} {{ money(invoice.unmatched_amount) }}</b>
           </div>
         </article>
       </div>
     </section>
 
-    <section v-if="invoice.invoice_direction !== 'sales'" class="panel match-table-panel">
+    <section class="panel match-table-panel">
       <div class="panel-head-bar">
         <div class="panel-title">
           <h2>本票匹配明细</h2>
           <span>匹配历史完整保留，草稿状态才允许撤销有效匹配。</span>
         </div>
         <div class="match-summary-pills">
-          <span class="summary-chip">来源金额合计：<b>¥{{ money(matchSourceTotal) }}</b></span>
-          <span class="summary-chip active">本页匹配合计：<b>¥{{ money(matchAllocatedTotal) }}</b></span>
+          <span class="summary-chip">本页来源金额：<b>{{ invoice.currency }} {{ money(matchSourceTotal) }}</b></span>
+          <span class="summary-chip active">本页匹配合计：<b>{{ invoice.currency }} {{ money(matchAllocatedTotal) }}</b></span>
         </div>
       </div>
 
       <el-table :data="matchRows" border stripe fit size="small" class="detail-table" empty-text="暂无匹配记录">
-        <el-table-column type="index" label="#" width="34" align="center" />
-        <el-table-column prop="source_business_type_label" label="匹配来源" min-width="50" />
-        <el-table-column prop="source_document_no" label="结算来源单号" min-width="74">
+        <el-table-column prop="source_document_no" label="匹配来源 / 业务日期" min-width="118">
           <template slot-scope="{ row }">
-            <span class="mono-strong">{{ row.source_document_no || '—' }}</span>
+            <div>{{ row.source_business_type_label }}</div>
+            <div class="mono-strong">{{ row.source_document_no || '—' }}</div>
+            <span>{{ row.business_date || '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="收货单号 / 采购订单号" min-width="90">
+        <el-table-column v-if="!isSales" label="收货单号 / 采购订单号" min-width="103">
           <template slot-scope="{ row }">
             <div class="dual-doc">
               <span>{{ row.receipt_no || '—' }}</span>
@@ -200,21 +207,20 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="business_date" label="业务日期" min-width="52" />
-        <el-table-column label="来源金额 (CNY)" min-width="64" align="right">
-          <template slot-scope="{ row }">¥{{ money(row.source_amount_snapshot) }}</template>
+        <el-table-column :label="'来源金额 (' + invoice.currency + ')'" min-width="64" align="right">
+          <template slot-scope="{ row }">{{ money(row.source_amount_snapshot) }}</template>
         </el-table-column>
-        <el-table-column label="本次匹配金额 (CNY)" min-width="72" align="right">
+        <el-table-column :label="'本次匹配金额 (' + invoice.currency + ')'" min-width="72" align="right">
           <template slot-scope="{ row }">
-            <b class="green">¥{{ money(row.allocated_amount) }}</b>
+            <b class="green">{{ money(row.allocated_amount) }}</b>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="72" align="center">
+        <el-table-column label="状态 / 匹配时间" min-width="94" align="center">
           <template slot-scope="{ row }">
             <el-tag size="mini" :type="allocationTone(row.status)">{{ allocationText(row.status) }}</el-tag>
+            <div>{{ row.created_at }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="匹配时间" min-width="64" />
         <el-table-column label="操作" width="76" align="center">
           <template slot-scope="{ row }">
             <el-button v-if="canReverse(row)" type="text" class="danger-link" @click="openReverse(row)">撤销匹配</el-button>
@@ -279,14 +285,14 @@
           <span>按发生时间倒序记录</span>
         </div>
         <el-table :data="logRows" border stripe fit size="small" class="log-table" empty-text="暂无操作日志">
-          <el-table-column prop="created_at" label="操作时间" min-width="148" />
-          <el-table-column prop="operator_name" label="操作人" width="110" show-overflow-tooltip />
-          <el-table-column label="动作" width="116">
+          <el-table-column prop="created_at" label="操作时间" min-width="104" />
+          <el-table-column prop="operator_name" label="操作人" min-width="72" />
+          <el-table-column label="动作" min-width="98">
             <template slot-scope="{ row }">
               <span class="action-badge">{{ actionText(row.action) }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="content" label="操作说明" min-width="220" show-overflow-tooltip />
+          <el-table-column prop="content" label="操作说明" min-width="142" />
         </el-table>
         <div class="pager-bar">
           <el-pagination
@@ -333,6 +339,7 @@ export default {
   data: () => ({
     loading: false,
     confirming: false,
+    confirmError: '',
     invoice: {},
     attachments: [],
     matchRows: [],
@@ -349,11 +356,19 @@ export default {
     reversing: false
   }),
   computed: {
+    isSales() {
+      return this.invoice.invoice_direction === 'sales'
+    },
+    missingInvoiceScan() {
+      // 详情接口仅返回生效中的附件，投影不包含 status。
+      return this.invoice.invoice_direction === 'purchase' && this.invoice.status === 'draft' &&
+        !this.attachments.some(file => file.attachment_type === 'invoice_scan')
+    },
     redDraft() {
       return this.invoice.status === 'draft' && this.invoice.red_invoice_of_id != null
     },
     ordinaryDraft() {
-      return this.invoice.status === 'draft' && this.invoice.invoice_direction === 'purchase' && !this.redDraft
+      return this.invoice.status === 'draft' && !this.redDraft
     },
     canConfirm() {
       // 已足额匹配的草稿可直接交给确认岗，无需授予其匹配写权限。
@@ -392,6 +407,7 @@ export default {
   methods: {
     sumInvoiceAmounts,
     async load() {
+      this.confirmError = ''
       this.loading = true
       try {
         const r = await getFinanceInvoiceDetail(this.$route.params.id, {
@@ -472,7 +488,7 @@ export default {
       return ({ active: 'success', reversed: 'info', reversal: 'warning' })[v] || 'info'
     },
     actionText(v) {
-      return ({ create: '登记发票', update_draft: '修改草稿', match: '保存匹配', clear_match: '清空匹配', reverse_match: '撤销匹配', confirm: '确认发票' })[v] || v || '—'
+      return ({ create: '登记发票', update_draft: '修改草稿', match: '保存匹配', clear_match: '清空匹配', reverse_match: '撤销匹配', confirm: '确认发票', create_red_invoice: '直接红冲', create_red_draft: '保存红冲草稿', update_red_draft: '修改红冲草稿', confirm_red_invoice: '确认红冲', red_invoice_issued: '关联红字发票', issue_sales_invoice: '登记销项发票' })[v] || v || '—'
     },
     changeMatchPage(p) {
       this.matchPage = p
@@ -485,14 +501,17 @@ export default {
     },
     async confirmInvoice() {
       if (!this.canConfirm || this.confirming || this.loading) return
+      this.confirmError = ''
       this.confirming = true
       try {
-        await this.$confirm(`确认发票 ${this.invoice.document_no}，价税合计 ${this.money(this.invoice.amount_incl_tax)} CNY？`, '确认发票', { type: 'warning' })
+        await this.$confirm(`确认发票 ${this.invoice.document_no}，价税合计 ${this.money(this.invoice.amount_incl_tax)} ${this.invoice.currency}？`, '确认发票', { type: 'warning' })
         await confirmFinanceInvoice(this.invoice.id)
         this.$message.success('发票已确认')
         await this.load()
       } catch (e) {
-        if (e !== 'cancel' && e !== 'close') this.$message.error(e.userMessage || '发票确认失败')
+        if (e === 'cancel' || e === 'close') return
+        this.confirmError = e.userMessage || '发票确认失败'
+        this.$message.error({ message: this.confirmError, showClose: true, duration: 6000 })
       } finally {
         this.confirming = false
       }
@@ -554,6 +573,14 @@ export default {
   background: #f4f6f8;
   color: #17233b;
   box-sizing: border-box;
+}
+
+.invoice-alert {
+  margin-bottom: 12px;
+}
+.invoice-alert .el-button {
+  padding: 0;
+  color: #008b4b;
 }
 
 .page-head {

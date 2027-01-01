@@ -22,20 +22,20 @@
     <section class="top-grid">
       <!-- 左侧：原蓝票信息 -->
       <article class="panel original-panel">
-        <h2>原蓝票信息</h2>
+        <h2>原蓝票信息 · {{ isSales ? '销项' : '进项' }}</h2>
         <dl class="original-grid">
           <div class="info-row"><dt>发票记录号</dt><dd>{{ original.document_no || '—' }}</dd></div>
           <div class="info-row"><dt>发票号码</dt><dd>{{ original.invoice_no || '—' }}</dd></div>
           <div class="info-row"><dt>发票代码</dt><dd>{{ original.invoice_code || '—' }}</dd></div>
           <div class="info-row"><dt>发票类型</dt><dd>{{ invoiceType(original.invoice_type) }}</dd></div>
-          <div class="info-row"><dt>供应商</dt><dd>{{ original.party_name_snapshot || '—' }}</dd></div>
+          <div class="info-row"><dt>{{ isSales ? '客户' : '供应商' }}</dt><dd>{{ original.party_name_snapshot || '—' }}</dd></div>
           <div class="info-row"><dt>开票日期</dt><dd>{{ original.invoice_date || '—' }}</dd></div>
-          <div class="info-row"><dt>币种</dt><dd>CNY 人民币</dd></div>
-          <div class="info-row"><dt>原价税合计</dt><dd>{{ money(original.amount_incl_tax) }} CNY</dd></div>
-          <div class="info-row"><dt>原未税金额</dt><dd>{{ money(original.amount_excl_tax) }} CNY</dd></div>
-          <div class="info-row"><dt>原税额</dt><dd>{{ money(original.tax_amount) }} CNY</dd></div>
-          <div class="info-row"><dt>已匹配金额（含税）</dt><dd>{{ money(original.matched_amount) }} CNY</dd></div>
-          <div class="info-row red-highlight"><dt>可红冲剩余金额（不含税）</dt><dd>{{ money(preview.red_remaining_excl_tax) }} CNY</dd></div>
+          <div class="info-row"><dt>币种</dt><dd>{{ original.currency }}</dd></div>
+          <div class="info-row"><dt>原价税合计</dt><dd>{{ money(original.amount_incl_tax) }} {{ original.currency }}</dd></div>
+          <div class="info-row"><dt>原未税金额</dt><dd>{{ money(original.amount_excl_tax) }} {{ original.currency }}</dd></div>
+          <div class="info-row"><dt>原税额</dt><dd>{{ money(original.tax_amount) }} {{ original.currency }}</dd></div>
+          <div class="info-row"><dt>已匹配金额（含税）</dt><dd>{{ money(original.matched_amount) }} {{ original.currency }}</dd></div>
+          <div class="info-row red-highlight"><dt>可红冲剩余金额（不含税）</dt><dd>{{ money(preview.red_remaining_excl_tax) }} {{ original.currency }}</dd></div>
         </dl>
       </article>
 
@@ -73,7 +73,8 @@
           <el-form-item label="红冲原因" required>
             <el-select v-model="form.red_reason" :disabled="!editable" placeholder="请选择红冲原因" style="width: 100%;">
               <el-option label="开票有误" value="开票有误" />
-              <el-option label="采购退货" value="采购退货" />
+              <el-option v-if="isSales" label="销售退货" value="销售退货" />
+              <el-option v-else label="采购退货" value="采购退货" />
               <el-option label="折让或金额调整" value="折让或金额调整" />
               <el-option label="其他" value="其他" />
             </el-select>
@@ -108,12 +109,12 @@
           <thead>
             <tr>
               <th style="width: 9%;">税率</th>
-              <th>原未税金额（CNY）</th>
-              <th>原税额（CNY）</th>
-              <th>已红冲未税金额（CNY）</th>
-              <th style="width: 18%;">本次红冲未税金额（CNY）<span class="required-star">*</span></th>
-              <th style="width: 17%;">本次红冲税额（CNY）<span class="required-star">*</span></th>
-              <th>本次红冲价税合计（CNY）</th>
+              <th>原未税金额（{{ original.currency }}）</th>
+              <th>原税额（{{ original.currency }}）</th>
+              <th>已红冲未税金额（{{ original.currency }}）</th>
+              <th style="width: 18%;">本次红冲未税金额（{{ original.currency }}）<span class="required-star">*</span></th>
+              <th style="width: 17%;">本次红冲税额（{{ original.currency }}）<span class="required-star">*</span></th>
+              <th>本次红冲价税合计（{{ original.currency }}）</th>
             </tr>
           </thead>
           <tbody>
@@ -161,7 +162,7 @@
 
       <div v-if="savedTaxDetail.length > 1" class="draft-tax-detail">
         <span v-for="(row, index) in savedTaxDetail" :key="index">
-          税率 {{ row.tax_rate == null ? '—' : row.tax_rate + '%' }} · 未税 {{ money(row.amount_excl_tax) }} · 税额 {{ money(row.tax_amount) }} CNY
+          税率 {{ row.tax_rate == null ? '—' : row.tax_rate + '%' }} · 未税 {{ money(row.amount_excl_tax) }} · 税额 {{ money(row.tax_amount) }} {{ original.currency }}
         </span>
       </div>
 
@@ -206,25 +207,25 @@
       <!-- 左侧：原蓝票关联匹配处理 -->
       <article class="panel handling-panel">
         <h2>原蓝票关联匹配处理</h2>
-        <p class="handling-rule">保留原匹配历史，通过负向记录冲减结算来源的已开票金额。</p>
+        <p class="handling-rule">保留原匹配历史，通过负向记录冲减{{ isSales ? '销售订单' : '采购结算单' }}的已开票金额。</p>
 
         <h3>当前状态概览</h3>
         <div class="state-table">
           <div class="state-col">
             <span>已匹配金额（含税）</span>
-            <b>{{ money(original.matched_amount) }} CNY</b>
+            <b>{{ money(original.matched_amount) }} {{ original.currency }}</b>
           </div>
           <div class="state-col">
             <span>未匹配金额（含税）</span>
-            <b>{{ money(original.unmatched_amount) }} CNY</b>
+            <b>{{ money(original.unmatched_amount) }} {{ original.currency }}</b>
           </div>
           <div class="state-col">
             <span>本次红冲金额（含税）</span>
-            <b>{{ money(form.amount_incl_tax) }} CNY</b>
+            <b>{{ money(form.amount_incl_tax) }} {{ original.currency }}</b>
           </div>
           <div class="state-col">
             <span>可红冲余额（含税）</span>
-            <b>{{ money(preview.red_remaining_amount) }} CNY</b>
+            <b>{{ money(preview.red_remaining_amount) }} {{ original.currency }}</b>
           </div>
         </div>
       </article>
@@ -233,9 +234,9 @@
       <article class="panel log-panel">
         <h2>草稿操作日志</h2>
         <el-table :data="draft && draft.logs || []" size="small" border class="log-table" empty-text="暂无草稿操作记录">
-          <el-table-column prop="created_at" label="操作时间" width="150" align="center" />
+          <el-table-column prop="created_at" label="操作时间" min-width="98" align="center" />
           <el-table-column prop="operator_name" label="操作人" width="80" align="center" />
-          <el-table-column prop="content" label="操作内容" min-width="150" />
+          <el-table-column prop="content" label="操作内容" min-width="132" />
         </el-table>
       </article>
     </section>
@@ -256,7 +257,10 @@ import { reserveForCreatePage, clearCreatePageReservation } from '../../../utils
 import { getFinanceInvoiceRedPreview, createFinanceRedInvoice, createFinanceRedInvoiceDraft, confirmFinanceRedInvoiceDraft } from '../../../api/erp/finance'
 import { roundInvoiceAmount, sumInvoiceAmounts } from '../../../utils/financeInvoiceAmount'
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => {
+  const date = new Date()
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
 
 export default {
   mixins: [cachedPageRoute],
@@ -286,6 +290,9 @@ export default {
     }
   }),
   computed: {
+    isSales() {
+      return this.original.invoice_direction === 'sales'
+    },
     busy() {
       return this.loading || this.submitting || this.draftSaving
     },
@@ -434,6 +441,8 @@ export default {
       }]
       return {
         ...this.form,
+        currency: this.original.currency,
+        invoice_direction: this.original.invoice_direction,
         tax_detail: this.savedTaxDetail.length ? this.savedTaxDetail : taxDetail,
         ...(this.draftId
           ? { draft_id: this.draftId, draft_token: this.draft.draft_token }
@@ -471,7 +480,7 @@ export default {
       try {
         const dirty = this.draftId && this.canSave && Object.keys(this.savedForm).some(key => this.form[key] !== this.savedForm[key])
         await this.$confirm(
-          (dirty ? '将先保存草稿修改。' : '') + '确认以 ' + this.money(this.form.amount_incl_tax) + ' CNY 开具红字发票？该动作会生成不可修改的红冲事实。',
+          (dirty ? '将先保存草稿修改。' : '') + '确认以 ' + this.money(this.form.amount_incl_tax) + ' ' + this.original.currency + ' 开具红字发票？该动作会生成不可修改的红冲事实。',
           '确认红冲',
           { type: 'warning' }
         )

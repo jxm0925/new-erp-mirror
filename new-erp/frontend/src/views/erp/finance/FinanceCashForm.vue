@@ -61,6 +61,7 @@
 
         <el-form
           ref="form"
+          @submit.native.prevent
           :model="doc"
           :rules="rules"
           :disabled="saving || loading"
@@ -140,9 +141,8 @@
 
             <el-form-item label="手续费类型">
               <el-select v-model="doc.platform_fee_type" :disabled="!canEdit" class="full-width">
-                <el-option label="平台手续费" value="platform" />
-                <el-option label="银行手续费" value="bank" />
-                <el-option label="其他费用" value="other" />
+                <el-option v-for="type in feeTypes" :key="type.code" :value="type.code" :disabled="!type.enabled"
+                  :label="type.enabled ? type.label : type.label + '（已停用）'" />
               </el-select>
             </el-form-item>
 
@@ -213,11 +213,13 @@
           <template v-else>
             <div class="table-wrap">
               <el-table :data="doc.allocations || []" border stripe size="small" empty-text="暂无核销记录" class="enterprise-table">
-                <el-table-column label="来源类型" min-width="130">
-                  <template slot-scope="{ row }">{{ sourceLabel(row.source_business_type) }}</template>
+                <el-table-column label="来源类型 / 业务单号" min-width="138">
+                  <template slot-scope="{ row }">
+                    <div>{{ sourceLabel(row.source_business_type) }}</div>
+                    {{ row.source_document_no || row.source_document_id }}
+                  </template>
                 </el-table-column>
-                <el-table-column prop="source_document_no" label="业务单号" min-width="150" />
-                <el-table-column label="核销金额" min-width="110" align="right">
+                <el-table-column label="核销金额" min-width="90" align="right">
                   <template slot-scope="{ row }">
                     <span class="font-tabular font-bold">{{ money(row.allocated_amount) }}</span>
                   </template>
@@ -229,7 +231,7 @@
                     </el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="核销时间" min-width="155">
+                <el-table-column label="核销时间" min-width="106">
                   <template slot-scope="{ row }">
                     <span class="font-tabular">{{ formatDateTime(row.allocated_at) }}</span>
                   </template>
@@ -280,7 +282,7 @@
           :disabled="saving || loading"
         />
 
-        <el-form v-if="canEdit" label-position="top" size="small" class="purchase-allocation-reason">
+        <el-form v-if="canEdit" @submit.native.prevent label-position="top" size="small" class="purchase-allocation-reason">
           <el-form-item :label="direction === 'receipt' ? '退款用途说明' : '付款用途说明'">
             <el-input
               v-model.trim="doc.purchase_order_allocation_reason"
@@ -338,12 +340,12 @@
 
           <div class="table-wrap mt-8">
             <el-table :data="activeAttachments" border stripe size="mini" empty-text="暂无附件" class="enterprise-table">
-              <el-table-column prop="original_name" label="文件名" min-width="160" show-overflow-tooltip />
+              <el-table-column prop="original_name" label="文件名" min-width="115" />
               <el-table-column label="大小" width="85" align="center">
                 <template slot-scope="{ row }">{{ fileSize(row.file_size) }}</template>
               </el-table-column>
-              <el-table-column prop="uploaded_at" label="上传时间" min-width="140" align="center" />
-              <el-table-column label="操作" width="110" align="center">
+              <el-table-column prop="uploaded_at" label="上传时间" min-width="120" align="center" />
+              <el-table-column label="操作" width="122" align="center">
                 <template slot-scope="{ row }">
                   <el-button v-if="canPreviewAttachment(row)" type="text" size="mini" class="btn-action-view" @click="preview(row)">预览</el-button>
                   <span v-else class="preview-unavailable" title="仅图片和 PDF 支持在线预览">不可预览</span>
@@ -406,7 +408,7 @@
           <el-table-column label="操作时间" width="165" align="center">
             <template slot-scope="{ row }">{{ formatDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="operator_name" label="操作人" width="105" align="center">
+          <el-table-column prop="operator_name" label="操作人" width="82" align="center">
             <template slot-scope="{ row }">{{ row.operator_name || "系统" }}</template>
           </el-table-column>
           <el-table-column label="操作类型" width="115" align="center">
@@ -414,8 +416,8 @@
               <el-tag size="mini" type="info" effect="plain">{{ logLabel(row.action) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="content" label="操作内容" min-width="300" show-overflow-tooltip />
-          <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip />
+          <el-table-column prop="content" label="操作内容" min-width="160" />
+          <el-table-column prop="remark" label="备注" min-width="100" />
         </el-table>
       </div>
     </section>
@@ -436,6 +438,7 @@
 <script>
 import { formatMoney as displayMoney, settlementAmount } from '../../../utils/money.js'
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import financeRules from '@/mixins/financeRules'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listFinanceAccounts, listPaymentMethods, getCashDocument, createCashDocument, updateCashDocument, confirmCashDocument, resolveFinanceSource, uploadFinanceAttachment, previewFinanceAttachment, deleteFinanceAttachment } from '../../../api/erp/finance'
 import { listEntity } from '../../../api/erp/master'
@@ -472,7 +475,7 @@ const blank = () => ({
   currency: "CNY",
   amount: "",
   platform_fee_amount: "0.00",
-  platform_fee_type: "platform",
+  platform_fee_type: null,
   payment_method_id: null,
   payment_method: "",
   external_reference_no: "",
@@ -490,7 +493,7 @@ const blank = () => ({
 })
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, financeRules],
   components: { PagedRecordSelect,
     FinanceAllocation, FinanceSourcePicker, FinancePendingAllocations,
     PurchasePaymentLinks: () => import('../../../components/finance/PurchasePaymentLinks.vue'),
@@ -543,6 +546,9 @@ export default {
     },
   }),
   computed: {
+    feeTypes() {
+      return this.financeRules.finance_fee_types.filter(row => row.enabled || row.code === this.doc.platform_fee_type)
+    },
     id() {
       return Number(this.pageRoute.params.id || 0)
     },
@@ -693,18 +699,22 @@ export default {
         const [accounts, methods] = await Promise.all([
           listFinanceAccounts({ status: 'enabled', page: 1, per_page: 10 }),
           listPaymentMethods({ status: 'enabled', usage: this.direction, page: 1, per_page: 10 }),
+          this.loadFinanceRules(),
         ])
         if (revision !== this.initRevision) return
         this.accounts = accounts.data.data || []
         this.methods = methods.data.data || []
+        const defaultFeeType = this.feeTypes.find(type => type.enabled)?.code
         if (id) {
           const response = await getCashDocument(id)
           if (revision !== this.initRevision) return
           if (response.data.data.direction !== this.direction) throw new Error('资金单方向与当前页面不一致，请从对应列表打开')
           this.doc = cashForm({ ...blank(), ...response.data.data })
+          if (this.canEdit && !this.doc.platform_fee_type) this.doc.platform_fee_type = defaultFeeType
           this.ensureParty()
           await this.restorePending(revision)
         } else {
+          this.doc.platform_fee_type = defaultFeeType
           this.doc.payment_method_id = this.methods.length ? this.methods[0].id : null
           const reservation = await reserveForCreatePage(this.direction === 'receipt' ? 'finance_receipt' : 'finance_payment', `${this.basePath}/create`)
           if (revision !== this.initRevision) return
@@ -852,6 +862,9 @@ export default {
       if (!valid) return false
       if (!(amountUnits(this.doc.amount) > 0)) throw new Error('收付款金额必须大于 0')
       if (amountUnits(this.doc.platform_fee_amount || 0) === null) throw new Error('手续费必须是有效的非负金额')
+      if (amountUnits(this.doc.platform_fee_amount) > 0 && !this.feeTypes.some(row => row.enabled && row.code === this.doc.platform_fee_type)) {
+        throw new Error('请重新选择已启用的手续费类型')
+      }
       if (this.pendingError) throw new Error(this.pendingError)
       if (this.purchaseLinksError) throw new Error(this.purchaseLinksError)
       const purchaseError = this.$refs.purchaseLinks?.validate()
@@ -865,6 +878,7 @@ export default {
         ...this.doc,
         amount: settlementAmount(this.doc.amount),
         platform_fee_amount: settlementAmount(this.doc.platform_fee_amount || 0),
+        platform_fee_type: amountUnits(this.doc.platform_fee_amount) > 0 ? this.doc.platform_fee_type : null,
         draft_allocation_items: serializeAllocationItems(this.pending),
         purchase_order_allocations: serializePurchaseOrderAllocations(this.doc.purchase_order_allocations || []),
         purchase_order_allocation_reason: String(this.doc.purchase_order_allocation_reason || '').trim(),
@@ -948,7 +962,7 @@ export default {
                 this.$message.warning('资金单已确认，已刷新实际状态，请核对核销记录')
                 return
               }
-            } catch {}
+            } catch { /* 状态回查失败时仍提示原确认错误，避免误报已确认。 */ }
           }
           this.$message.error(error.userMessage || error.message || '确认失败')
         }
@@ -1189,6 +1203,7 @@ export default {
 
 /* 主数据标准卡片架构 (form-card master-card) */
 .form-card {
+  min-width: 0;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   background: #ffffff;
@@ -1548,6 +1563,11 @@ export default {
   padding: 7px 0;
   font-size: 12.5px;
   color: #1e293b;
+}
+
+.enterprise-table ::v-deep .cell {
+  padding-inline: 7px;
+  overflow-wrap: anywhere;
 }
 
 .btn-action-view {

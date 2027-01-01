@@ -4,11 +4,13 @@
       <div class="sun-badge"><i class="el-icon-sunny" /></div>
       <div class="hero-copy">
         <h1>{{ greeting }}，{{ currentUserName }}</h1>
-        <p>今天是 {{ todayText }}　当前有 <b>{{ dashboard ? totalTodo : '—' }}</b> 项待办、<b>{{ dashboard ? warningRows.length : '—' }}</b> 类异常需要处理</p>
+        <p>今天是 {{ todayText }}&emsp;当前有 <b>{{ dashboard ? totalTodo : '—' }}</b> 项待办、<b>{{ dashboard ? warningRows.length : '—' }}</b> 类异常需要处理</p>
         <small v-if="dashboard" class="data-time">数据更新：{{ shortTime(dashboard.as_of) }} <button @click="load()">刷新</button></small>
       </div>
       <div class="hero-art"><i class="el-icon-document-checked" /></div>
       <div class="quick-actions">
+        <el-button v-if="canOpen('/sales/orders')" size="small" icon="el-icon-notebook-2" @click="$router.push('/sales/orders')">销售订单</el-button>
+        <el-button v-if="canOpen('/production/work-orders')" size="small" icon="el-icon-s-operation" @click="$router.push('/production/work-orders')">工单管理</el-button>
         <el-button v-if="$can('purchase.request.create')" size="small" icon="el-icon-document-add" @click="$router.push('/purchase/requests/create')">新建采购需求</el-button>
         <el-button v-if="$can(['purchase.receipt.create', 'purchase.receipt.confirm'])" size="small" icon="el-icon-truck" @click="$router.push('/purchase/receipts')">采购到货验收</el-button>
         <el-button v-if="$can('finance.payment.create') && $can('finance.view')" size="small" icon="el-icon-wallet" @click="$router.push('/finance/payments/create')">新增付款</el-button>
@@ -40,7 +42,7 @@
             <el-tab-pane label="优先处理" name="soon" />
           </el-tabs>
         </div>
-        <el-table v-if="visibleTodos.length" :data="visibleTodos" size="mini" class="console-table" height="230">
+        <el-table v-if="visibleTodos.length" :data="visibleTodos" size="mini" class="console-table erp-scroll-columns" height="230">
           <el-table-column label="优先级" width="76"><template slot-scope="{ row }"><el-tag size="mini" :type="priorityType(row.priority)">{{ row.priority }}</el-tag></template></el-table-column>
           <el-table-column prop="type" label="业务类型" width="90" />
           <el-table-column label="单据编号" min-width="138"><template slot-scope="{ row }"><router-link :to="row.to" class="todo-number">{{ row.no }}</router-link></template></el-table-column>
@@ -90,31 +92,30 @@
 
 
     <div class="bottom-grid">
-      <section v-if="dashboard.trends.purchase !== null" class="console-panel chart-panel">
-        <div class="panel-head"><h2>最近30天已审核采购单</h2></div>
-        <div v-if="purchaseTrendTotal > 0" class="mini-chart">
-          <span v-for="(bar,index) in purchaseTrend" :key="index" :style="{ height: `${bar.height}%` }" :title="`${bar.date}：${bar.count}笔`" />
+      <section v-for="chart in trendPanels" :key="chart.to" class="console-panel chart-panel">
+        <div class="panel-head">
+          <h2>{{ chart.title }}</h2>
+          <span class="trend-total">合计 {{ chart.total }} 笔</span>
         </div>
-        <div v-else class="console-empty chart-empty"><span>{{ dashboard.trends.purchase === null ? '无查看权限' : '暂无可展示趋势数据' }}</span></div>
-        <button class="panel-link" @click="$router.push('/purchase/orders')">查看明细 <i class="el-icon-arrow-right" /></button>
-      </section>
-      <section v-if="dashboard.trends.inventory !== null" class="console-panel chart-panel">
-        <div class="panel-head"><h2>最近30天库存事务趋势</h2></div>
-        <div v-if="inventoryTrendTotal > 0" class="line-chart">
-          <span v-for="(bar,index) in inventoryTrend" :key="index" :style="{ height: `${bar.height}%` }" :title="`${bar.date}：${bar.count}笔`" />
-        </div>
-        <div v-else class="console-empty chart-empty"><span>{{ dashboard.trends.inventory === null ? '无查看权限' : '暂无可展示趋势数据' }}</span></div>
-        <button class="panel-link" @click="$router.push('/inventory/transactions')">查看库存流水明细 <i class="el-icon-arrow-right" /></button>
+        <finance-chart :option="chart.option" :height="216" :label="chart.title" :empty="!chart.total" empty-text="暂无可展示趋势数据" />
+        <button v-if="canOpen(chart.to)" class="panel-link" @click="$router.push(chart.to)">{{ chart.link }} <i class="el-icon-arrow-right" /></button>
       </section>
       <section class="console-panel ops-panel">
         <div class="panel-head"><h2>最近业务更新</h2></div>
-        <el-table v-if="recentOps.length" :data="recentOps" size="mini" height="215">
-          <el-table-column label="操作时间" width="145"><template slot-scope="{ row }">{{ shortTime(row.time) }}</template></el-table-column>
-          <el-table-column prop="operator" label="操作人" width="70" />
-          <el-table-column prop="module" label="业务模块" width="80" />
-          <el-table-column prop="object" label="业务对象" min-width="120" />
-          <el-table-column prop="content" label="更新内容" min-width="130" show-overflow-tooltip />
-        </el-table>
+        <div v-if="recentOps.length" class="ops-scroll">
+          <table class="ops-table" aria-label="最近业务更新">
+            <thead><tr><th>操作时间</th><th>操作人</th><th>业务模块</th><th>业务对象</th><th>更新内容</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, index) in recentOps" :key="index">
+                <td class="ops-identifier">{{ shortTime(row.time) }}</td>
+                <td>{{ row.operator || '系统' }}</td>
+                <td>{{ row.module }}</td>
+                <td class="ops-identifier">{{ row.object }}</td>
+                <td class="ops-content">{{ row.content || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-else class="console-empty chart-empty"><span>暂无最近操作记录</span></div>
       </section>
     </div>
@@ -125,10 +126,41 @@
 <script>
 import { canAccessRoute, sessionAccess } from '../../../utils/routeAccess'
 import { getConsoleDashboard } from '@/api/erp/console'
-import { consoleTime, consoleWait, consoleTrend, consoleAmounts, consoleQuantities } from '@/utils/consoleDashboard'
+import { consoleTime, consoleWait, consoleAmounts, consoleQuantities } from '@/utils/consoleDashboard'
+import FinanceChart from '@/components/finance/FinanceChart.vue'
+import { use } from 'echarts/core'
+import { LabelLayout } from 'echarts/features'
+
+use([LabelLayout])
+
+function trendOption(rows, name, color) {
+  const axisLine = { show: true, lineStyle: { color: '#94a3b8' } }
+  return {
+    animation: false,
+    aria: { enabled: true },
+    grid: { left: 14, right: 26, top: 36, bottom: 16, containLabel: true },
+    tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'shadow' }, valueFormatter: value => `${value} 笔` },
+    xAxis: {
+      type: 'category', data: rows.map(row => row.date), axisLine,
+      axisTick: { alignWithLabel: true },
+      axisLabel: { color: '#475569', showMinLabel: true, showMaxLabel: true, hideOverlap: true, formatter: date => date.slice(5).replace('-', '/') }
+    },
+    yAxis: {
+      type: 'value', name: '笔', min: 0, minInterval: 1, splitNumber: 4, axisLine,
+      axisLabel: { color: '#475569' }, splitLine: { lineStyle: { color: '#e2e8f0', type: 'dashed' } }
+    },
+    series: [{
+      name, type: 'bar', barMaxWidth: 22, itemStyle: { color, borderRadius: [3, 3, 0, 0] },
+      data: rows.map(row => row.count),
+      label: { show: true, position: 'top', color: '#334155', fontSize: 11, formatter: point => point.value ? String(point.value) : '' },
+      labelLayout: { hideOverlap: true }
+    }]
+  }
+}
 
 export default {
   name: 'ConsoleDashboard',
+  components: { FinanceChart },
   data: () => ({ loading: false, loadError: '', dashboard: null, appliedFilters: null, todoTab: 'todo', todoType: '', todoPage: 1, warningTab: '全部', loadVersion: 0, resumeOnActivation: false }),
   computed: {
     todayText() { return new Intl.DateTimeFormat('zh-CN', { timeZone: this.timezone, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()) },
@@ -153,16 +185,40 @@ export default {
     warningTabs() { return ['全部', ...new Set(this.warningRows.map(row => row.module).filter(Boolean))] },
     filteredWarnings() { return this.warningTab === '全部' ? this.warningRows : this.warningRows.filter(r => r.module === this.warningTab) },
     recentOps() { return this.dashboard?.recent || [] },
-    purchaseTrend() { return consoleTrend(this.dashboard?.trends.purchase) },
-    inventoryTrend() { return consoleTrend(this.dashboard?.trends.inventory) },
-    purchaseTrendTotal() { return (this.dashboard?.trends.purchase || []).reduce((n, r) => n + r.count, 0) },
-    inventoryTrendTotal() { return (this.dashboard?.trends.inventory || []).reduce((n, r) => n + r.count, 0) },
+    trendPanels() {
+      const trends = this.dashboard?.trends || {}
+      return [
+        { rows: trends.purchase, title: '最近30天已审核采购单', name: '已审核采购单', color: '#008b4b', to: '/purchase/orders', link: '查看采购订单' },
+        { rows: trends.inventory, title: '最近30天库存事务趋势', name: '库存事务', color: '#7c5ce6', to: '/inventory/transactions', link: '查看库存流水明细' }
+      ].filter(chart => Array.isArray(chart.rows)).map(chart => ({
+        ...chart,
+        total: chart.rows.reduce((sum, row) => sum + row.count, 0),
+        option: trendOption(chart.rows, chart.name, chart.color)
+      }))
+    },
     modules() {
       const d = this.dashboard || {}, m = d.master || {}, p = d.purchase || {}, i = d.inventory || {}, b = d.bom || {}, f = d.finance || {}
+      const sales = d.sales || {}, production = d.production || {}
       const metric = (label, value) => ({ label, value })
       const link = (text, to) => ({ text, to })
       return [
         { title: '主数据中心', icon: 'el-icon-menu', metrics: [metric('商品总数', m.products), metric('SKU总数', m.skus), metric('物料总数', m.items), metric('SKU-物料关联率', m.relation_rate), metric('停用物料', m.disabled_items), metric('未关联物料的SKU', m.missing_skus)], links: [link('商品管理', '/master/products'), link('SKU管理', '/master/skus'), link('物料管理', '/master/items'), link('SKU-物料关系', '/master/sku-item-relations')] },
+        {
+          title: '销售管理', icon: 'el-icon-notebook-2',
+          metrics: [
+            metric('销售订单总数', sales.total), metric('草稿', sales.draft), metric('已确认', sales.confirmed),
+            metric('已完成', sales.closed), metric('已取消', sales.cancelled)
+          ],
+          links: [link('销售订单', '/sales/orders'), link('销售发货单', '/sales/shipments'), link('销售工作台', '/sales/workbench'), link('商机中心', '/sales/opportunities')]
+        },
+        {
+          title: '生产管理', icon: 'el-icon-s-operation',
+          metrics: [
+            metric('工单总数', production.total), metric('计划', production.planned), metric('已下达', production.released),
+            metric('生产中', production.in_progress), metric('暂停', production.paused), metric('已完工', production.completed), metric('已关闭', production.closed)
+          ],
+          links: [link('工单管理', '/production/work-orders'), link('生产作业看板', '/production/board'), link('订单生产确认', '/production/order-confirmations'), link('序列号查询', '/production/serials')]
+        },
         { title: '采购管理', icon: 'el-icon-shopping-cart-2', metrics: [metric('本月采购需求', p.requests_month), metric('本月采购订单', p.orders_month), metric('待到货', p.awaiting_delivery), metric('待过账', p.receipts_to_post), metric('本月已审核金额', consoleAmounts(p.approved_amounts_month)), metric('不合格到货待处理', p.defects)], links: [link('采购需求', '/purchase/requests'), link('采购计划', '/purchase/plans'), link('采购订单', '/purchase/orders'), link('到货验收', '/purchase/receipts'), link('不合格品处理', '/purchase/defects')] },
         { title: '库存管理', icon: 'el-icon-house', metrics: [metric('有库存物料', i.stock_items), metric('库存数量（按单位）', consoleQuantities(i.quantity_by_unit)), metric('今日入库事务', i.today_in), metric('今日库存流水', i.today_transactions), metric('待处理库存调整', i.adjustments), metric('库存预警', i.alerts)], links: [link('库存余额', '/inventory/balances'), link('库存流水', '/inventory/transactions'), link('到货过账', '/inventory/posting'), link('库存调整', '/inventory/adjustments'), link('仓库库位', '/master/warehouse-locations')] },
         { title: 'BOM管理', icon: 'el-icon-share', metrics: [metric('BOM总数', b.total), metric('已启用且有效', b.active), metric('待审核', b.pending), metric('有效默认BOM', b.defaults), metric('7天内到期', b.expiring), metric('缺少默认BOM的SKU', b.missing_defaults)], links: [link('BOM列表', '/bom/boms'), link('新建BOM', '/bom/create'), link('BOM展开', '/bom/expand')] },
@@ -300,7 +356,7 @@ export default {
   white-space: nowrap;
 }
 .console-grid { display: grid; grid-template-columns: minmax(0,1.35fr) minmax(0,.95fr); gap: 10px; }
-.console-panel,.module-card,.migration-strip { border: 1px solid #e2e6ea; border-radius: 5px; background: #fff; }
+.console-panel,.module-card { border: 1px solid #e2e6ea; border-radius: 5px; background: #fff; }
 .panel-head { height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-bottom: 1px solid #edf0f2; }
 .panel-head h2 { margin: 0; font-size: 14px; }
 .panel-head .el-tabs {
@@ -382,22 +438,97 @@ export default {
   color: #64717d;
   margin: 0;
 }
-.module-overview { display: grid; grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); gap: 10px; margin-top: 10px; }
-.module-card { padding: 12px; }
+.module-overview,
+.bottom-grid {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 10px;
+  margin-top: 10px;
+}
+.module-card {
+  flex: 1 1 calc((100% - 30px) / 4);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+}
 .module-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 14px; }
 .module-card h3 i { color: #10a464; }
-.module-card dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px 10px; margin: 0; }
-.module-card dt { color: #64717d; }.module-card dd { margin: 0; text-align: right; font-weight: 700; }
-.module-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.module-card dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 8px 10px;
+  margin: 0 0 12px;
+}
+.module-card dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #64717d;
+}
+.module-card dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 700;
+}
+.module-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
 .module-links button { height: 24px; padding: 0 8px; border: 1px solid #dce2e8; border-radius: 3px; background: #f9fafb; color: #35404b; cursor: pointer; font-size: 11px; }
-.migration-strip { height: 42px; display: flex; align-items: center; gap: 32px; margin-top: 10px; padding: 0 14px; }
-.migration-strip h3 { margin: 0; font-size: 13px; }.migration-strip small,.migration-strip span { color: #64717d; }.migration-strip button { margin-left: auto; border: 0; background: transparent; color: #9aa3ac; cursor: pointer; }
-.green-dot { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: #12b76a; }
-.bottom-grid { display: grid; grid-template-columns: 1fr 1fr .95fr; gap: 10px; margin-top: 10px; }
-.chart-panel,.ops-panel { min-height: 262px; }
-.mini-chart,.line-chart { height: 176px; display: flex; align-items: end; gap: 5px; padding: 22px 24px 12px; }
-.mini-chart span,.line-chart span { flex: 1; min-width: 4px; border-radius: 4px 4px 0 0; background: linear-gradient(180deg,#2fc889,#d5f5e4); }
-.line-chart span { background: linear-gradient(180deg,#7c5ce6,#dcd7ff); }
+.chart-panel {
+  flex: 1 1 calc((100% - 10px) / 2);
+}
+.chart-panel .panel-head {
+  flex-wrap: wrap;
+  min-height: 48px;
+  height: auto;
+  gap: 4px 10px;
+}
+.trend-total {
+  color: #475569;
+  font-size: 12px;
+}
+.ops-panel {
+  flex: 1 1 100%;
+}
+.ops-scroll {
+  max-height: 300px;
+  overflow: auto;
+}
+.ops-table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+}
+.ops-table th,
+.ops-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid #edf0f2;
+  overflow-wrap: anywhere;
+}
+.ops-table th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+  color: #475569;
+  white-space: nowrap;
+}
+.ops-identifier {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ops-content {
+  min-width: 12em;
+  width: 48%;
+  white-space: pre-wrap;
+}
+.ops-table tr:hover td {
+  background: #f8fafc;
+}
 .console-empty { min-height: 210px; display: grid; place-content: center; justify-items: center; color: #8a95a0; text-align: center; }
 .console-empty i { font-size: 30px; color: #19a463; }.console-empty strong { margin-top: 8px; color: #46515c; }.console-empty span { margin-top: 4px; }
 .console-empty.small { min-height: 210px; }.chart-empty { min-height: 176px; }
@@ -405,14 +536,27 @@ export default {
   .console-page { padding: 12px; }
   .console-hero { grid-template-columns: 64px minmax(0, 1fr) 300px; }
   .hero-art { display: none; }
-  .module-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .bottom-grid,
   .console-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .console-page,.console-page * { box-sizing: border-box; }
+@media (max-width: 1280px) {
+  .module-card {
+    flex-basis: calc((100% - 20px) / 3);
+  }
+}
 @media (max-width: 1180px) {
   .todo-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .module-card {
+    flex-basis: calc((100% - 10px) / 2);
+  }
+  .chart-panel {
+    flex-basis: 100%;
+  }
+  .ops-table th,
+  .ops-table td {
+    padding: 8px;
   }
 }
 .console-hero>*,.console-grid>*,.module-card,.module-card dd,.todo-card>* { min-width: 0; }
@@ -438,6 +582,38 @@ export default {
 }
 .todo-pagination { padding: 8px 12px; overflow: auto; }
 .console-panel { min-width: 0; overflow: hidden; }
-@media(max-width:780px){.quick-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.quick-actions .el-button{width:100%;min-width:0;padding:0 4px;font-size:11px;white-space:normal}}
-@media(max-width:780px){.console-hero{grid-template-columns:48px minmax(0,1fr)}.quick-actions{grid-column:1/-1}.sun-badge{width:42px;height:42px;font-size:26px}.hero-copy h1{font-size:18px}.todo-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.todo-card{grid-template-columns:28px minmax(0,1fr);padding:8px;gap:6px}.todo-card em{grid-column:2}.todo-card>i{width:26px;height:26px;font-size:14px}.module-overview{grid-template-columns:1fr}.warning-head{height:auto;min-height:48px;flex-wrap:wrap;gap:8px;padding:8px}.warning-head nav{gap:10px;flex-wrap:wrap}.warning-list article{grid-template-columns:46px minmax(0,1fr);gap:6px}.warning-list article p,.warning-list article time,.warning-list article a{grid-column:2}.mini-chart,.line-chart{gap:2px;padding-left:12px;padding-right:12px}.mini-chart span,.line-chart span{min-width:0}.console-page{padding:8px}.panel-head{padding:0 8px}.panel-head .el-tabs{margin-left:8px}.console-empty{padding:12px}}
+@media (max-width: 780px) {
+  .console-page { padding: 8px; }
+  .console-hero { grid-template-columns: 48px minmax(0, 1fr); }
+  .quick-actions {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-actions .el-button {
+    width: 100%;
+    min-width: 0;
+    padding: 0 4px;
+    font-size: 11px;
+    white-space: normal;
+  }
+  .sun-badge { width: 42px; height: 42px; font-size: 26px; }
+  .hero-copy h1 { font-size: 18px; }
+  .todo-card {
+    grid-template-columns: 28px minmax(0, 1fr);
+    padding: 8px;
+    gap: 6px;
+  }
+  .todo-card em { grid-column: 2; }
+  .todo-card > i { width: 26px; height: 26px; font-size: 14px; }
+  .module-card { flex-basis: 100%; }
+  .panel-head { padding: 0 8px; }
+  .panel-head .el-tabs { margin-left: 8px; }
+  .warning-head { padding: 8px; }
+  .warning-head nav { gap: 10px; }
+  .warning-list article { grid-template-columns: 46px minmax(0, 1fr); gap: 6px; }
+  .warning-list article p,
+  .warning-list article time,
+  .warning-list article a { grid-column: 2; }
+  .console-empty { padding: 12px; }
+}
 </style>

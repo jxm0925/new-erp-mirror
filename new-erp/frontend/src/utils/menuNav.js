@@ -12,33 +12,77 @@ function leaves(nodes) {
   return (nodes || []).reduce((list, node) => list.concat(node.children && node.children.length ? leaves(node.children) : (menuPath(node) ? [node] : [])), [])
 }
 
-// 菜单路径解析成真实页面（已合并的旧入口跟着跳转、带上查询参数）；可见与否和路由守卫同一规则，路由没声明权限时看后台菜单授权。
-function entry(node, router, access) {
-  const path = menuPath(node)
-  if (!path) return null
+export function menuGroupName(node) {
+  // 新接口显式返回 null 时按默认分组处理，只有旧接口完全缺少字段才用备注。
+  return String((node.group_name === undefined ? node.remark : node.group_name) || '').trim()
+}
+
+export function menuPathType(path) {
+  if (!path || /[\p{Cc}\s\\]/u.test(path)) return ''
+  if (/^\/(?!\/)/.test(path)) return 'internal'
+  if (!/^https?:\/\/[^/?#@]/i.test(path)) return ''
+  try {
+    const url = new URL(path)
+    return url.hostname && !url.username && !url.password ? 'external' : ''
+  } catch {
+    return ''
+  }
+}
+
+export function resolveMenuTarget(path, router) {
+  const type = menuPathType(path)
+  if (!type) return null
+  if (type === 'external') return { path, to: path, direct: true, isExternal: true }
   const route = router.resolve(path).route
   if (!route.matched.length || route.path === '/console') return null
-  const visible = routeDeclaresPermission(route) ? canAccessRoute(route, access) : (!!access.profile.is_super_admin || node.granted !== false)
+  // Vue Router 已解析编码、空值与重复参数，只归一化键顺序，保留同名参数的值顺序。
+  const query = Object.fromEntries(Object.keys(route.query).sort().map(key => [key, route.query[key]]))
+  const to = router.resolve({ path: route.path, query, hash: route.hash }).route.fullPath
+  return { path: route.path, to, query, direct: !route.redirectedFrom, isExternal: false, route }
+}
+
+export function uniqueMenuTargets(items) {
+  // 旧别名常附带额外参数（例如物料类目）。先剔除已有直接入口的重定向，再区分直接入口的 query。
+  const directPaths = new Set(items.filter(item => item.direct).map(item => item.path))
+  const seen = new Map()
+  items.forEach(item => {
+    if (!item.direct && directPaths.has(item.path)) return
+    const previous = seen.get(item.to)
+    if (!previous || (item.enabled && !previous.enabled)) seen.set(item.to, item)
+  })
+  return new Set(seen.values())
+}
+
+// 站内路由与路由守卫共用权限校验。外链没有路由元数据，必须有明确的菜单授权。
+function entry(node, router, access) {
+  const resolved = resolveMenuTarget(menuPath(node), router)
+  if (!resolved) return null
+  const { route, ...target } = resolved
+  const visible = route && routeDeclaresPermission(route)
+    ? canAccessRoute(route, access)
+    : access.profile.is_super_admin || (target.isExternal ? node.granted === true : node.granted !== false)
   if (!visible) return null
-  const rawGroupName = typeof node.group_name === 'string'
-    ? node.group_name.trim()
-    : (typeof node.remark === 'string' ? node.remark.trim() : '')
-  return {
-    name: node.name,
-    icon: node.icon,
-    path: route.path,
-    to: route.fullPath,
-    direct: route.path === path,
-    rawGroupName
-  }
+  return { ...target, name: node.name, icon: node.icon, rawGroupName: menuGroupName(node) }
+}
+
+export function matchingMenuItem(items, route) {
+  const candidates = items.filter(item => !item.isExternal && item.path === route.path)
+  const exact = candidates.find(item => item.to === route.fullPath)
+  if (exact) return exact
+  // 跳转时可能附加业务筛选条件，选择包含全部菜单参数、且命中参数最多的一项。
+  return candidates.reduce((best, item) => {
+    const keys = Object.keys(item.query)
+    if (best && keys.length <= Object.keys(best.query).length) return best
+    return keys.every(key => JSON.stringify(item.query[key]) === JSON.stringify(route.query[key])) ? item : best
+  }, null)
 }
 
 /**
  * 全模块左侧导航默认二级业务分组定义：
  * - 优先使用后台「系统管理 -> 菜单管理」中配置的 group_name（自定义或修改后的分组名）；
- * - 未单独配置时自动回退到此默认业务分组与排序，未列入此映射的自定义菜单归入「其他功能」。
+ * - 仅提供默认分组名，组顺序与组内顺序均以后台 sort 为准。
  */
-export const SECTION_GROUPS = {
+export const SECTION_GROUPS = Object.assign(Object.create(null), {
   ai: [{ name: '智能体对话', paths: Array.from(aiMenuPaths.values()) }],
   production: [
     { name: '工单与车间执行', paths: ['/production/order-confirmations', '/production/work-orders', '/production/board', '/production/serials'] },
@@ -76,12 +120,12 @@ export const SECTION_GROUPS = {
     { name: '组织与账号权限', paths: ['/system/departments', '/system/business-staff', '/system/admins', '/system/roles'] },
     { name: '系统与菜单配置', paths: ['/system/menus', '/system/document-number-rules', '/system/third-party-services', '/system/storage-files'] }
   ]
-}
+})
 
 export function defaultGroupNameForMenu(sectionCode, path) {
   if (!sectionCode || !path) return ''
   const groups = SECTION_GROUPS[sectionCode] || []
-  const matched = groups.find(group => Array.isArray(group.paths) && group.paths.includes(path))
+  const matched = groups.find(group => group.paths.includes(path.split(/[?#]/, 1)[0]))
   return matched ? matched.name : ''
 }
 
@@ -99,42 +143,12 @@ function groupSectionItems(sectionCode, dedupedFlat, raw, keep) {
   const groupDefs = SECTION_GROUPS[sectionCode]
   const hasExplicitGroupConfig = dedupedFlat.some(item => !!item.rawGroupName)
 
-  // 当后台尚未配置任何自定义分组时，若模块没有默认分组，沿用原生目录层级；有默认分组则按默认业务分阶段排序展示。
-  if (!hasExplicitGroupConfig) {
-    if (!groupDefs) {
-      return raw.map(item => item.children ? { ...item, children: item.children.filter(keep) } : item)
-        .filter(item => item.children ? item.children.length : keep(item))
-    }
-
-    const byPath = new Map()
-    dedupedFlat.forEach(item => {
-      if (!byPath.has(item.path)) byPath.set(item.path, item)
-    })
-    const usedPaths = new Set()
-
-    const groups = groupDefs.map(group => {
-      const children = group.paths.map(path => {
-        const item = byPath.get(path)
-        if (!item || usedPaths.has(path)) return null
-        usedPaths.add(path)
-        return item
-      }).filter(Boolean)
-      return { name: group.name, children }
-    }).filter(group => group.children.length)
-
-    const leftover = dedupedFlat.filter(item => !usedPaths.has(item.path))
-    if (leftover.length) {
-      groups.push({ name: '其他功能', children: leftover })
-    }
-
-    // 权限受限角色仅剩单个极短分组时直接平铺，避免仅 1~2 个入口仍显示分组标题。
-    if (groups.length === 1 && groups[0].children.length <= 2) {
-      return groups[0].children
-    }
-    return groups
+  if (!hasExplicitGroupConfig && !groupDefs) {
+    return raw.map(item => item.children ? { ...item, children: item.children.filter(keep) } : item)
+      .filter(item => item.children ? item.children.length : keep(item))
   }
 
-  // 后台已在菜单管理配置了分组名称：按菜单排序权重（dedupedFlat 顺序）与分组名称聚合展示。
+  // 接口按 sort、id 输出。按首次出现的组名聚合，组内保持同一顺序。
   const buckets = []
   const groupMap = new Map()
   dedupedFlat.forEach(item => {
@@ -164,18 +178,20 @@ function groupSectionItems(sectionCode, dedupedFlat, raw, keep) {
 
 /**
  * 左侧导航：后台菜单树（一级是模块）→ 分区、条目、分组。
- * 已合并的旧入口（物料类目、供应商往来、开票申请等）解析到合并后的页面；同一页面只留一个入口，优先保留页面本身的菜单。
+ * 对所有可见模块统一排除旧重定向别名，允许同一路由配置多个不同参数的业务入口。
  */
 export function buildMenuSections(menus, router, access) {
-  return (menus || []).map(node => {
+  const sections = (menus || []).map(node => {
     const nodes = node.children && node.children.length ? node.children : [node]
     const raw = nodes.map(child => child.children && child.children.length
       ? { name: child.name, children: leaves(child.children).map(leaf => entry(leaf, router, access)).filter(Boolean) }
       : entry(child, router, access)).filter(Boolean)
     const flat = raw.flatMap(item => item.children || [item])
-    const seen = {}
-    flat.forEach(item => { if (!seen[item.path] || (item.direct && !seen[item.path].direct)) seen[item.path] = item })
-    const keep = item => seen[item.path] === item
+    return { node, raw, flat }
+  })
+  const visible = uniqueMenuTargets(sections.flatMap(section => section.flat))
+  const keep = item => visible.has(item)
+  return sections.map(({ node, raw, flat }) => {
     const dedupedFlat = flat.filter(keep)
     const items = groupSectionItems(node.code, dedupedFlat, raw, keep)
     return { key: node.code, title: node.name, icon: node.icon || 'el-icon-menu', items }

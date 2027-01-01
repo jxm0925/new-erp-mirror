@@ -2,6 +2,8 @@
 
 namespace Database\Seeders;
 
+use App\Services\Erp\ApprovalInstalledCapabilityCatalog;
+use App\Services\Erp\ApprovalProviders\DatabaseBusinessObjectProvider;
 use Illuminate\Database\Seeder;
 use Database\Seeders\Support\RunsSafeSeed;
 use Database\Seeders\Support\SeedSafety;
@@ -28,7 +30,8 @@ class ErpApprovalConfigurationSeeder extends Seeder
     {
         foreach ($this->businessObjects() as $code => $config) {
             $columns = Schema::getColumnListing($config['table']);
-            foreach (array_unique(array_merge($config['display_fields'], $config['search_fields'], $config['display'], $config['condition'], $config['reference'], $config['writable'])) as $field) {
+            $scope = array_filter([$config['owner_column'] ?? null, $config['department_column'] ?? null]);
+            foreach (array_unique(array_merge($config['display_fields'], $config['search_fields'], $config['display'], $config['condition'], $config['reference'], $config['writable'], $scope)) as $field) {
                 if (!in_array($field, $columns, true)) throw new \RuntimeException("审批来源字段缺失：{$code}.{$field}");
             }
             if (!class_exists($config['provider'])) throw new \RuntimeException("审批来源Provider不存在：{$code}");
@@ -76,9 +79,16 @@ class ErpApprovalConfigurationSeeder extends Seeder
         }
     }
 
+    /** 仅安装明确列出的业务对象。登记页和安装共用适配器，避免字段、事件与处理器分叉。 */
+    private function submissionAdapters(): array
+    {
+        return collect(app(ApprovalInstalledCapabilityCatalog::class)->adapters())
+            ->keyBy('defaults.object_code')->only(['PURCHASE_DEFECT_HANDLING', 'PAYMENT_REQUEST'])->all();
+    }
+
     private function businessObjects(): array
     {
-        return [
+        $objects = [
             'BOM' => [
                 'name' => '物料清单(BOM)',
                 'view_permission' => 'bom.manage.view',
@@ -177,6 +187,24 @@ class ErpApprovalConfigurationSeeder extends Seeder
                 'writable' => [],
             ],
         ];
+        foreach ($this->submissionAdapters() as $code => $adapter) {
+            $defaults = $adapter['defaults'];
+            $fields = collect($adapter['field_defaults']);
+            $objects[$code] = [
+                'name' => $defaults['object_name'], 'module' => $defaults['business_module'],
+                'table' => $adapter['source_table'], 'route' => $defaults['route_pattern'],
+                'view_permission' => $defaults['view_permission_code'], 'provider' => DatabaseBusinessObjectProvider::class,
+                'owner_column' => $defaults['owner_column'], 'owner_column_type' => $defaults['owner_column_type'],
+                'department_column' => $defaults['department_column'],
+                'display_fields' => $fields->where('display_enabled', true)->keys()->take(5)->all(),
+                'search_fields' => $fields->where('search_enabled', true)->keys()->all(),
+                'display' => $fields->where('display_enabled', true)->keys()->all(),
+                'condition' => $fields->where('condition_enabled', true)->keys()->all(),
+                'reference' => $fields->where('reference_enabled', true)->keys()->all(),
+                'writable' => [], 'field_labels' => $adapter['field_labels'],
+            ];
+        }
+        return $objects;
     }
 
     private function seedBusinessObjects(): void
@@ -205,6 +233,9 @@ class ErpApprovalConfigurationSeeder extends Seeder
                 'context_provider_class' => $config['provider'],
                 'enabled' => true,
                 'view_permission_code' => $config['view_permission'] ?? null,
+                'owner_column' => $config['owner_column'] ?? null,
+                'owner_column_type' => $config['owner_column_type'] ?? null,
+                'department_column' => $config['department_column'] ?? null,
             ]);
 
             $objectId = (int) DB::table('erp_approval_business_objects')->where('object_code', $code)->value('id');
@@ -257,7 +288,7 @@ class ErpApprovalConfigurationSeeder extends Seeder
 
     private function businessActions(): array
     {
-        return [
+        $actions = [
             ['BOM', 'bom.approve', '审批通过后生效 BOM 并按提交选择设为默认', 'approved', 'App\\Services\\Erp\\ApprovalActions\\BomAction'],
             ['BOM', 'bom.reject', '驳回 BOM 生效申请并返回草稿', 'rejected', 'App\\Services\\Erp\\ApprovalActions\\BomAction'],
             [null, 'approval.complete', '完成审核并保留申请结果', 'approved', 'App\\Services\\Erp\\ApprovalActions\\CompleteApplicationAction'],
@@ -274,6 +305,12 @@ class ErpApprovalConfigurationSeeder extends Seeder
             ['INVENTORY_ADJUSTMENT', 'inventory_adjustment.reject', '驳回库存调整', 'rejected', 'App\\Services\\Erp\\ApprovalActions\\InventoryAdjustmentAction'],
             ['SALES_ORDER_CHANGE', 'sales_order_change.decide', '执行销售订单变更节点决策', 'node_decision', 'App\\Services\\Erp\\ApprovalActions\\SalesOrderChangeAction'],
         ];
+        foreach ($this->submissionAdapters() as $code => $adapter) {
+            foreach ($adapter['actions'] as $action) {
+                $actions[] = [$code, $action['action_code'], $action['action_name'], $action['result_event'], $action['handler_class']];
+            }
+        }
+        return $actions;
     }
 
     private function seedBusinessEventsAndActions(): void
@@ -286,7 +323,7 @@ class ErpApprovalConfigurationSeeder extends Seeder
             ->whereIn('object_code', array_keys($this->businessObjects()))
             ->pluck('id', 'object_code');
 
-        foreach ([
+        $events = [
             ['BOM', 'submit_approval', '提交 BOM 生效审批', false, true],
             ['PURCHASE_ORDER', 'submit_approval', '提交采购订单审核', true, true],
             ['PURCHASE_PLAN', 'submit_approval', '提交采购计划审核', false, true],
@@ -294,7 +331,12 @@ class ErpApprovalConfigurationSeeder extends Seeder
             ['INVENTORY_ADJUSTMENT', 'submit_approval', '提交库存调整审核', false, true],
             ['SALES_ORDER_CHANGE', 'submit_change', '提交订单变更审核', false, true],
             ['CUSTOM_FORM_SUBMISSION', 'submit_form', '提交自定义表单', true, true],
-        ] as [$objectCode, $eventCode, $eventName, $manualStart, $eventTrigger]) {
+        ];
+        foreach ($this->submissionAdapters() as $code => $adapter) {
+            $defaults = $adapter['defaults'];
+            $events[] = [$code, $defaults['event_code'], $defaults['event_name'], $defaults['manual_start_allowed'], $defaults['event_trigger_allowed']];
+        }
+        foreach ($events as [$objectCode, $eventCode, $eventName, $manualStart, $eventTrigger]) {
             if (!isset($objectIds[$objectCode])) {
                 continue;
             }

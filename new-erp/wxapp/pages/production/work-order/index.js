@@ -152,6 +152,7 @@ Page({
       this.setData({
         wo: Object.assign(display.orderCard(wo, wo.order_info, buildSpecText(wo)), {
           salesOrderNo,
+          stockOnly: wo.source_type === 'stock' && !salesOrderNo,
           actual_material_records: (wo.actual_material_records || []).map(row => Object.assign({}, row, {
             qtyText: view.quantity(row.qty), timeText: view.dateTime(row.created_at).slice(0, 16),
           })),

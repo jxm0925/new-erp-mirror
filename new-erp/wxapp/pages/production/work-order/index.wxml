@@ -9,10 +9,15 @@
     <view class="wo-main-card">
       <template is="production-product" data="{{wo}}" />
       <view class="wo-meta-box">
-        <view class="wo-meta-grid">
+        <view wx:if="{{wo.stockBadge}}" class="f-row">
+          <text class="f-key">备货原因</text>
+          <text class="f-value">{{wo.stock_reason_text || wo.stock_reason_label}}</text>
+          <text wx:if="{{wo.stockOnly && wo.dueText}}" class="f-red f-bold">截止 {{wo.dueText}}</text>
+        </view>
+        <view wx:if="{{!wo.stockOnly}}" class="wo-meta-grid">
           <view class="wo-meta-cell">
             <text class="wo-meta-lbl">销售订单</text>
-            <text class="wo-meta-val mono">{{wo.salesOrderNo || '备货生产'}}</text>
+            <text class="wo-meta-val mono">{{wo.salesOrderNo || '-'}}</text>
           </view>
           <view class="wo-meta-cell">
             <text class="wo-meta-lbl">客户 / 销售</text>

@@ -20,17 +20,21 @@ class ApprovalTriggerEngine
         private readonly AuthContextService $auth,
     ) {}
 
-    public function submitIfRegistered(string $objectCode, int $businessId, object $initiator, string $subject): ?ApprovalTask
+    public function submitIfRegistered(
+        string $objectCode, int $businessId, object $initiator, string $subject,
+        string $eventCode = 'submit_approval', array $metadata = [],
+    ): ?ApprovalTask
     {
         // 尚未安装事件时沿用免审路径。已注册但停用或执行失败时，保留引擎异常以回滚业务提交。
         $registered = ApprovalBusinessEvent::query()
             ->whereHas('businessObject', fn ($query) => $query->where('object_code', $objectCode))
-            ->where('event_code', 'submit_approval')->exists();
+            ->where('event_code', $eventCode)->exists();
         if (!$registered) return null;
 
-        $result = $this->dispatch($objectCode, $businessId, 'submit_approval', $initiator, [
-            'integration_source' => strtolower($objectCode).'_submit',
+        $result = $this->dispatch($objectCode, $businessId, $eventCode, $initiator, [
+            'integration_source' => strtolower($objectCode).'_'.$eventCode,
             'subject' => $subject,
+            ...$metadata,
         ]);
         if ($result['result'] === 'BYPASS') return null;
         $task = $result['task'] ?? null;

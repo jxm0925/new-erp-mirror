@@ -11,6 +11,7 @@ function pendingTransfers() {
 
 Page({
   data: { loading: true, saving: false, error: '', formError: '', physicalMode: false, status: 'in_transit', keyword: '', rows: [], page: 1, lastPage: 1, total: 0,
+    sourcePurposes: [], targetPurposes: [], opening: false,
     canCreate: false, canPhysical: false, canPost: false, canReadQuantity: false, canReadPhysical: false, formOpen: false, source: {}, target: {}, physical: null, lines: [], quantity: '', selectedBalance: null, serials: [], reason: '', targetBatch: '',
     locatorOpen: false, locatorSide: 'source', locatorValue: {}, balanceOpen: false, balanceKeyword: '', balanceRows: [], balancePage: 1, balanceLast: 1, balanceTotal: 0, balanceLoading: false,
     balanceCategories: [{ id: 0, name: '全部分类' }], balanceCategory: 0, selectionOpen: false, selectionMode: 'physical', selectionContext: {}, selectionValue: [], serialMaximum: 500, pendingJobs: [], sourceBlocked: false, recovered: null },
@@ -40,7 +41,23 @@ Page({
   switchStatus(event) { this.setData({ status: event.currentTarget.dataset.status, page: 1 }); this.load(); },
   turn(event) { const target = this.data.page + Number(event.currentTarget.dataset.delta); if (target > 0 && target <= this.data.lastPage && !this.data.loading) { this.setData({ page: target }); this.load(); } },
   open(event) { const row = this.data.rows.find(row => Number(row.id) === Number(event.currentTarget.dataset.id)); if (row) page.openDocument({ kind: this.data.physicalMode ? 'material_physical_transfer' : 'inventory_transfer', id: row.id }); },
-  newTransfer() { if (this.data.saving) return; this.setData({ formOpen: true, source: {}, target: {}, physical: null, lines: [], selectedBalance: null, serials: [], quantity: '', reason: '', targetBatch: '', formError: '', selectionOpen: false, balanceOpen: false, sourceBlocked: false, recovered: null }); },
+  async newTransfer() {
+    if (this.data.saving || this.data.opening) return;
+    this.setData({ opening: true, error: '' });
+    const mode = this.data.physicalMode;
+    try {
+      const { data } = await warehouse.get('inventory/dictionaries');
+      if (mode !== this.data.physicalMode) return;
+      // 已停用常规用途仍可调出既有库存，调入另须启用且明确放行。
+      const regular = data.location_purposes.filter(row => !row.is_blocking && !['shipping_staging', 'repair'].includes(row.code));
+      const sourcePurposes = mode ? [] : regular.map(row => row.code);
+      const targetPurposes = regular.filter(row => row.enabled && row.allow_transfer_target).map(row => row.code);
+      if (!targetPurposes.length) throw new Error('没有允许调入的库位用途，请检查库存字典配置');
+      this.setData({ formOpen: true, sourcePurposes, targetPurposes, source: {}, target: {}, physical: null, lines: [], selectedBalance: null, serials: [], quantity: '', reason: '', targetBatch: '', formError: '', selectionOpen: false, balanceOpen: false, sourceBlocked: false, recovered: null });
+    } catch (error) {
+      this.setData({ error: page.errorText(error) });
+    } finally { this.setData({ opening: false }); }
+  },
   closeForm() { if (!this.data.saving) this.setData({ formOpen: false, selectionOpen: false, balanceOpen: false }); },
   openLocator(event) { const side = event.currentTarget.dataset.side; this.setData({ locatorOpen: true, locatorSide: side, locatorValue: this.data[side] }); },
   closeLocator() { this.setData({ locatorOpen: false }); },
@@ -77,7 +94,11 @@ Page({
     if (this.data.sourceBlocked) return;
     this.setData({ balanceKeyword: result.item_code || result.code || '', balancePage: 1, balanceOpen: true }); this.loadBalances();
   },
-  scanTarget(event) { const result = event.detail.result; this.setData({ target: { warehouse_id: result.warehouse_id, warehouse_name: result.warehouse_name, location_id: result.location_id, location_code: result.location_code, location_name: result.location_name } }); },
+  scanTarget(event) {
+    const result = event.detail.result;
+    if (!this.data.targetPurposes.includes(result.location_purpose)) return this.setData({ target: {}, formError: '该库位用途不允许调入，请重新选择' });
+    this.setData({ formError: '', target: { warehouse_id: result.warehouse_id, warehouse_name: result.warehouse_name, location_id: result.location_id, location_code: result.location_code, location_name: result.location_name } });
+  },
   openBalances() { if (!this.data.source.warehouse_id) return this.setData({ formError: '请先选择调出仓库与库位' }); this.setData({ balanceOpen: true, balancePage: 1, balanceCategory: 0, balanceKeyword: '' }); this.loadBalances(); },
   closeBalances() { this.setData({ balanceOpen: false }); },
   loadBalances() { const sequence = this.balanceSequence = (this.balanceSequence || 0) + 1; const source = JSON.stringify(this.data.source); this.setData({ balanceLoading: true, formError: '' }); return warehouse.transferBalances({ warehouse_id: this.data.source.warehouse_id, location_id: this.data.source.location_id || undefined, keyword: this.data.balanceKeyword, category_id: (this.data.balanceCategories[this.data.balanceCategory] || {}).id || undefined, page: this.data.balancePage, per_page: 10 }).then(response => { if (sequence !== this.balanceSequence || source !== JSON.stringify(this.data.source) || !this.data.balanceOpen) return; const result = page.rows(response); this.setData({ balanceRows: result.rows, balanceLast: result.lastPage, balanceTotal: result.total, balanceCategories: [{ id: 0, name: '全部分类' }].concat(response.categories || []) }); }).catch(error => { if (sequence === this.balanceSequence) this.setData({ balanceRows: [], formError: page.errorText(error) }); }).finally(() => { if (sequence === this.balanceSequence) this.setData({ balanceLoading: false }); }); },

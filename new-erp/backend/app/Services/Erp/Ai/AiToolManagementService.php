@@ -361,7 +361,13 @@ final class AiToolManagementService
             // 编辑器可能回传系统权限，此权限不能写进支持角色并集的普通自定义授权。
             unset($data['required_permissions'], $data['allowed_roles']);
         } elseif (AiToolRegistry::fixedAccess($code)) {
-            abort_if(!empty($data['allowed_roles']) || !empty($data['required_permissions']), 422, '此工具的访问范围由系统固定。');
+            // 即使同时请求恢复默认，也不接受向外部开放考勤的指令。
+            abort_if(in_array($code, AiToolRegistry::ATTENDANCE_TOOLS, true) && !empty($data['allow_external_mcp']),
+                422, '考勤工具禁止对外开放。');
+            $sameAttendanceAccess = in_array($code, AiToolRegistry::ATTENDANCE_TOOLS, true)
+                && ($data['required_permissions'] ?? []) === $default['required_permissions'];
+            abort_if(!empty($data['allowed_roles']) || (!empty($data['required_permissions']) && !$sameAttendanceAccess),
+                422, '此工具的访问范围由系统固定。');
             unset($data['required_permissions'], $data['allowed_roles']);
         }
         $this->requireTable();
@@ -372,7 +378,7 @@ final class AiToolManagementService
             if (!$tool && $reset) return;
             $base = $reset || !$tool ? $default : $this->registry->builtinOverrides()[$code];
             $values = $reset ? $default : array_replace($base, $data);
-            abort_if($code === 'erp.dingtalk.attendance' && $values['allow_external_mcp'], 422, '考勤工具禁止对外开放。');
+            abort_if(in_array($code, AiToolRegistry::ATTENDANCE_TOOLS, true) && $values['allow_external_mcp'], 422, '考勤工具禁止对外开放。');
             $config = ['max_limit' => (int) $values['max_limit']];
             // 仅改名称、开关时不能丢掉原范围，也不能把系统默认冻结成自定义授权。
             if (!$reset && (isset($data['allowed_roles']) || isset($data['required_permissions']) || $base['access_custom'])) {
@@ -464,6 +470,7 @@ final class AiToolManagementService
         $status = $trace['ok'] ? 'ok' : ($trace['denied'] ? 'denied' : 'failed');
         $this->audit->record('tool_test', $status, $actor, null, $ip, $trace['ms'],
             $trace['tool'] === 'unknown' ? null : $code, $data->error ?? null, $costTool ? 'L3' : $trace['security_level']);
+        abort_if($trace['denied'] && in_array($code, AiToolRegistry::ATTENDANCE_TOOLS, true), 403, '没有相应的考勤工具或数据权限。');
         return ['ok' => $trace['ok'], 'latency_ms' => $trace['ms'], 'status' => $status, 'result' => $data];
     }
 
@@ -505,6 +512,8 @@ final class AiToolManagementService
         $source = $data['source_type'] ?? $tool->source_type;
         $code = $data['code'] ?? $tool->code;
         abort_if(preg_match('/^ext[._]/', $code), 422, 'ext 前缀保留给 MCP 连接器。');
+        abort_if(in_array(str_replace('.', '_', $code), str_replace('.', '_', AiToolRegistry::ATTENDANCE_TOOLS), true),
+            422, '考勤内置工具编码不允许用作自定义工具。');
         $previous = $tool->config_json ?? [];
         $changes = $data['config'] ?? [];
         // 新旧客户端可能只提交一种 ID。改选时不合并历史 ID，清空选择也必须明确传 all 才能扩大到整个工作区。
@@ -624,7 +633,8 @@ final class AiToolManagementService
 
     private function builtinDetail(array $definition): array
     {
-        return $definition + ['id' => null, 'config' => ['max_limit' => $definition['max_limit']], 'secret_masks' => []];
+        return $definition + ['id' => null, 'config' => ['max_limit' => $definition['max_limit']], 'secret_masks' => [],
+            'external_mcp_locked' => in_array($definition['code'], AiToolRegistry::ATTENDANCE_TOOLS, true) || $definition['security_level'] === 'L3'];
     }
 
     private function customDetail(AiTool $tool): array

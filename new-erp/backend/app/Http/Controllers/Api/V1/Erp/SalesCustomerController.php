@@ -32,7 +32,10 @@ class SalesCustomerController extends Controller
     {
         $this->authorizeRegionAccess($request);
         $data = $request->validate(['parent_id' => 'required|integer|min:0']);
-        return response()->json($regions->children((int) $data['parent_id']));
+        return response()->json([
+            'data' => $regions->children((int) $data['parent_id']),
+            'default_country_id' => $regions->defaultCountryId(),
+        ]);
     }
 
     public function regionPath(Request $request, int $id, CustomerRegionService $regions)
@@ -48,7 +51,7 @@ class SalesCustomerController extends Controller
             'text' => 'required|string|max:500',
             'trade_type' => 'nullable|in:domestic,foreign',
         ], [], ['text' => '收货地址', 'trade_type' => '贸易类型']);
-        $countryId = ($data['trade_type'] ?? 'domestic') === 'foreign' ? null : 8;
+        $countryId = ($data['trade_type'] ?? 'domestic') === 'foreign' ? null : $regions->defaultCountryId();
         return response()->json(['data' => $regions->matchText($data['text'], $countryId)]);
     }
 
@@ -79,20 +82,20 @@ class SalesCustomerController extends Controller
         ] + CrmListViewQueryService::rules('customers'));
         $picker = !empty($filters['picker']);
         $opportunityPicker = $picker && ($filters['scene'] ?? null) === 'opportunity_create';
-        $base = SalesCustomer::query();
-        $this->access->applyVisible($base, $user);
+        $visible = SalesCustomer::query();
+        $this->access->applyVisible($visible, $user);
+        $base = clone $visible;
         $tab = $filters['tab'] ?? 'all';
         if ($tab === 'mine') $base->where('owner_legacy_id', (int) $user->legacy_id);
         if ($tab === 'collab') $this->access->applyCollaborating($base, $user);
 
-        $summary = [
-            'total' => (clone $base)->count(),
-            'enabled' => (clone $base)->where('status', 'enabled')->count(),
-            'potential' => (clone $base)->where('status', 'potential')->count(),
-            'disabled' => (clone $base)->where('status', 'disabled')->count(),
-            'blacklisted' => (clone $base)->where('status', 'blacklisted')->count(),
-        ];
-        $tabs = $picker ? null : $this->tabCounts($user);
+        // 汇总按当前页签，搜索条件只影响明细。总计保留历史状态未落入四个分类的记录。
+        $counts = (clone $base)->selectRaw('status, COUNT(*) AS qty')->groupBy('status')->pluck('qty', 'status');
+        $summary = ['total' => (int) $counts->sum()];
+        foreach (['enabled', 'potential', 'disabled', 'blacklisted'] as $status) {
+            $summary[$status] = (int) $counts->get($status, 0);
+        }
+        $tabs = $picker ? null : $this->tabCounts($user, $visible, $tab, $summary['total']);
         $query = (clone $base)->with([
             'contacts' => fn ($q) => $q->where('status', 'enabled')->orderByDesc('is_default')->orderBy('id'),
             'addresses' => fn ($q) => $q->where('status', 'enabled')->orderByDesc('is_default')->orderBy('id'),
@@ -112,7 +115,9 @@ class SalesCustomerController extends Controller
         if ($phone = trim((string) ($filters['phone'] ?? ''))) $query->where('contact_phone', 'like', "%{$phone}%");
 
         CrmListViewQueryService::apply($query, $filters);
-        $page = $query->paginate(isset($filters['ids']) ? max(1, count($filters['ids'])) : min(100, max(5, (int) ($filters['per_page'] ?? 10))));
+        $search = array_diff_key($filters, array_flip(['tab', 'picker', 'scene', 'page', 'per_page', 'sort_field', 'sort_direction', 'group_by']));
+        $page = $query->paginate(isset($filters['ids']) ? max(1, count($filters['ids'])) : min(100, max(5, (int) ($filters['per_page'] ?? 10))),
+            total: $search ? null : $summary['total']);
         $pools = $tags = [];
         if (!$picker && $this->access->can($user, 'crm.lead.view')) {
             $leads = CrmLead::query()->whereIn('customer_id', $page->getCollection()->pluck('id'));
@@ -124,7 +129,8 @@ class SalesCustomerController extends Controller
         }
         $money = $picker ? [] : app(CrmOrderAmountQueryService::class)->forCustomers($page->getCollection(), $user);
         $opportunities = $picker ? [] : app(\App\Services\Erp\Crm\CrmCustomerLifecycleQueryService::class)->opportunitySummaries($page->getCollection()->pluck('id')->all(), $user);
-        $page->through(fn (SalesCustomer $customer) => $this->row($customer, $user, $picker, $opportunityPicker)
+        $abilities = $this->access->abilitiesForMany($page->getCollection(), $user);
+        $page->through(fn (SalesCustomer $customer) => $this->row($customer, $user, $picker, $opportunityPicker, $abilities[$customer->id])
             + ['customer_pools' => array_values($pools[$customer->id] ?? []),
                 'customer_tags' => array_values($tags[$customer->id] ?? []),
                 'opportunity_summary' => $opportunities[$customer->id] ?? null]
@@ -132,9 +138,7 @@ class SalesCustomerController extends Controller
         $payload = $page->toArray();
         $payload['summary'] = $summary;
         $payload['tabs'] = $tabs;
-        $ownerBase = SalesCustomer::query();
-        $this->access->applyVisible($ownerBase, $user);
-        $payload['owner_options'] = $ownerBase->whereNotNull('owner_name')->where('owner_name', '<>', '')
+        $payload['owner_options'] = $visible->whereNotNull('owner_name')->where('owner_name', '<>', '')
             ->distinct()->orderBy('owner_name')->pluck('owner_name')->values();
         return response()->json($payload);
     }
@@ -184,11 +188,10 @@ class SalesCustomerController extends Controller
         return response()->json(['message' => '未被业务引用的客户档案已删除。']);
     }
 
-    private function row(SalesCustomer $customer, object $user, bool $picker, bool $opportunityPicker): array
+    private function row(SalesCustomer $customer, object $user, bool $picker, bool $opportunityPicker, array $abilities): array
     {
-        $relation = $this->access->relation($customer, $user);
+        $relation = $abilities['relation'];
         if ($relation === null) return $this->access->masked($customer) + ['selectable' => false];
-        $abilities = $this->access->abilities($customer, $user);
         if ($opportunityPicker) {
             $abilities['opportunity_create_relation'] = $this->access->directOpportunityRelation($customer, $user, $relation);
             $abilities['select'] = $abilities['opportunity_create_relation'] !== null;
@@ -199,21 +202,31 @@ class SalesCustomerController extends Controller
             'selectable' => $abilities['select'] && in_array($customer->status, ['enabled', 'potential'], true),
             'owner_department_name' => $this->access->departmentName($customer->owner_department_legacy_id),
         ];
-        $row['customer_pool'] = app(\App\Services\Erp\Crm\CrmCustomerPoolService::class)->normalize($customer->customer_pool);
-        if ($picker && !$row['selectable']) unset($row['customer_grade'], $row['industry'], $row['purchasing_power'], $row['business_lines']);
+        $row['customer_pool'] = app(CrmCustomerPoolService::class)->normalize($customer->customer_pool);
+        if ($picker && !$row['selectable']) {
+            unset($row['customer_grade'], $row['industry'], $row['purchasing_power'], $row['business_lines']);
+            // 只解释已判定的选客资格，不向仅能查看客户的账号透露具体线索、待接收人或商机。
+            $row['selection_disabled_reason'] = match (true) {
+                $customer->status === 'disabled' => '客户已停用',
+                $customer->status === 'blacklisted' => '客户已列入黑名单',
+                !in_array($customer->status, ['enabled', 'potential'], true) => '当前客户状态不可选',
+                $opportunityPicker && $relation === 'collaborator' => '仅有协作权限，不能直接新建商机',
+                $opportunityPicker && $relation !== 'lead' => '无权为该客户新建商机',
+                !$customer->owner_legacy_id => '客户尚无负责人，请先由销售在「线索中心」接收或领取关联线索',
+                default => '仅有线索查看权限，请联系客户负责人',
+            };
+        }
         return $row;
     }
 
-    private function tabCounts(object $user): array
+    private function tabCounts(object $user, Builder $visible, string $tab, int $total): array
     {
-        $visible = SalesCustomer::query();
-        $this->access->applyVisible($visible, $user);
         $collab = SalesCustomer::query();
         $this->access->applyCollaborating($collab, $user);
         return [
-            'mine' => SalesCustomer::query()->where('owner_legacy_id', (int) $user->legacy_id)->count(),
-            'collab' => $collab->count(),
-            'all' => $visible->count(),
+            'mine' => $tab === 'mine' ? $total : SalesCustomer::query()->where('owner_legacy_id', (int) $user->legacy_id)->count(),
+            'collab' => $tab === 'collab' ? $total : $collab->count(),
+            'all' => $tab === 'all' ? $total : (clone $visible)->count(),
         ];
     }
 
@@ -234,7 +247,7 @@ class SalesCustomerController extends Controller
             'invoice_type' => 'nullable|in:vat_normal,vat_special', 'invoice_title' => 'nullable|string|max:200', 'invoice_tax_no' => 'nullable|string|max:60',
             'invoice_address_phone' => 'nullable|string|max:300', 'invoice_bank_account' => 'nullable|string|max:300', 'invoice_email' => 'nullable|email|max:160',
             'contacts' => 'nullable|array', 'contacts.*.id' => 'nullable|integer', 'contacts.*.contact_name' => 'required|string|max:80', 'contacts.*.mobile' => 'nullable|string|max:80', 'contacts.*.phone' => 'nullable|string|max:80', 'contacts.*.email' => 'nullable|email|max:160', 'contacts.*.wechat' => 'nullable|string|max:80', 'contacts.*.position' => 'nullable|string|max:80', 'contacts.*.is_default' => 'boolean', 'contacts.*.status' => 'nullable|in:enabled,disabled', 'contacts.*.remark' => 'nullable|string',
-            'addresses' => 'nullable|array', 'addresses.*.id' => 'nullable|integer', 'addresses.*.receiver_name' => 'required|string|max:80', 'addresses.*.receiver_phone' => 'nullable|string|max:80', 'addresses.*.country' => 'nullable|string|max:80', 'addresses.*.region_id' => 'nullable|integer|min:1', 'addresses.*.province' => 'nullable|string|max:80', 'addresses.*.city' => 'nullable|string|max:80', 'addresses.*.district' => 'nullable|string|max:80', 'addresses.*.detail_address' => 'required|string|max:500', 'addresses.*.is_default' => 'boolean', 'addresses.*.status' => 'nullable|in:enabled,disabled', 'addresses.*.remark' => 'nullable|string',
+            'addresses' => 'nullable|array', 'addresses.*.id' => 'nullable|integer', 'addresses.*.receiver_name' => 'required|string|max:80', 'addresses.*.receiver_phone' => 'nullable|string|max:80', 'addresses.*.country' => 'nullable|string|max:80', 'addresses.*.region_id' => 'nullable|integer|min:1', 'addresses.*.province' => 'nullable|string|max:80', 'addresses.*.city' => 'nullable|string|max:80', 'addresses.*.district' => 'nullable|string|max:80', 'addresses.*.detail_address' => 'nullable|string|max:500', 'addresses.*.is_default' => 'boolean', 'addresses.*.status' => 'nullable|in:enabled,disabled', 'addresses.*.remark' => 'nullable|string',
         ], [], [
             'customer_name' => '客户名称', 'customer_short_name' => '客户简称', 'credit_code' => '统一社会信用代码', 'duplicate_reason' => '新建原因',
             'invoice_title' => '发票抬头', 'invoice_tax_no' => '纳税人识别号', 'invoice_address_phone' => '开票地址电话', 'invoice_bank_account' => '开户行及账号', 'invoice_email' => '收票邮箱',
@@ -245,6 +258,10 @@ class SalesCustomerController extends Controller
         foreach ($data['addresses'] ?? [] as $index => $address) {
             $old = $id && !empty($address['id'])
                 ? SalesCustomerAddress::where('customer_id', $id)->find($address['id']) : null;
+            // 客户档案允许只录地区。显式清空用空串写入非空列，不能在子表同步时回退到旧街道。
+            $address['detail_address'] = trim((string) (array_key_exists('detail_address', $address)
+                ? $address['detail_address'] : $old?->detail_address));
+            $data['addresses'][$index]['detail_address'] = $address['detail_address'];
             if (!empty($address['region_id'])) {
                 $data['addresses'][$index] = array_merge($address, app(CustomerRegionService::class)->address(
                     (int) $address['region_id'], $address['detail_address'], $old ? (int) $old->region_id : null));

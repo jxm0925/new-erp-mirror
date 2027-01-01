@@ -25,10 +25,15 @@ final class CrmStageTemplateService
     public function departments(): array
     {
         return $this->departmentRows ??= DB::table('erp_departments')->whereNotNull('legacy_id')->orderBy('sort')->orderBy('legacy_id')
-            ->get(['legacy_id', 'parent_legacy_id', 'name', 'status', 'deleted_at'])->map(fn ($row) => [
+            ->get(['legacy_id', 'parent_legacy_id', 'name', 'status', 'deleted_at', 'trade_type'])->map(fn ($row) => [
                 'legacy_id' => (int) $row->legacy_id, 'parent_legacy_id' => (int) $row->parent_legacy_id, 'name' => $row->name, 'status' => $row->status,
-                'selectable' => $row->status === 'normal' && $row->deleted_at === null,
+                'trade_type' => $row->trade_type, 'selectable' => $row->status === 'normal' && $row->deleted_at === null,
             ])->all();
+    }
+
+    public function clearDepartmentCache(): void
+    {
+        $this->departmentRows = null;
     }
 
     public function defaultTemplate(): array
@@ -72,7 +77,11 @@ final class CrmStageTemplateService
 
     public function stageCatalogPayload(): array
     {
-        return ['stage_templates' => $this->enabledTemplates(), 'default_stage_template' => $this->defaultTemplate(), 'stage_template_departments' => $this->departments()];
+        $departments = array_map(fn ($row) => $row + [
+            'effective_trade_type' => CrmNineStepCatalog::tradeType($row['legacy_id']),
+        ], $this->departments());
+
+        return ['stage_templates' => $this->enabledTemplates(), 'default_stage_template' => $this->defaultTemplate(), 'stage_template_departments' => $departments];
     }
 
     public function stages(string $scope, ?int $departmentLegacyId = null, bool $includeDisabled = false): array

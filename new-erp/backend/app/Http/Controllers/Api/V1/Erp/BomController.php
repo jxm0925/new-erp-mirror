@@ -10,6 +10,7 @@ use App\Services\Erp\BomExplosionEngine;
 use App\Services\Erp\BomLifecycleApplicationService;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\Manufacturing\WorkOrderService;
+use App\Services\Erp\ProductionFinancialProjectionService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -107,15 +108,19 @@ class BomController extends Controller
 
     public function previewRules(Request $request, BomConditionRuleService $rules)
     {
-        $this->authorizePermission($request, ['bom.manage.view', 'bom.manage']);
+        $user = $this->authorizePermission($request, ['bom.manage.view', 'bom.manage']);
         $data = $request->validate([
             'bom_id' => 'nullable|integer|min:1',
+            'deleted' => 'sometimes|in:only',
+            'product_id' => 'nullable|integer|exists:erp_products,id',
             'output_item_id' => 'nullable|integer|exists:erp_items,id',
             'routing_id' => 'nullable|integer|min:1',
+            ...$this->operationStandardRules(),
             'items' => 'required_without:bom_id|array|list',
             'items.*.position_uid' => 'nullable|string|max:64',
             'items.*.line_no' => 'nullable|integer|min:1',
             'items.*.component_item_id' => 'required|integer|min:1',
+            'items.*.child_bom_id' => 'nullable|integer|min:1',
             'items.*.qty' => 'required|numeric|min:0',
             'items.*.fixed_qty' => 'nullable|numeric|min:0',
             'items.*.loss_rate' => 'nullable|numeric|between:0,100',
@@ -125,7 +130,8 @@ class BomController extends Controller
             'condition_rules' => 'sometimes|array|list',
             'selected_options' => 'sometimes|array',
         ]);
-        return response()->json(['data' => $rules->preview($data)]);
+        return response()->json(['data' => $rules->preview($data, $this->canPerformance($request, 'view'), $this->canPerformance($request, 'edit'),
+            app(ProductionFinancialProjectionService::class)->canViewPiecePrices($user))]);
     }
 
     public function update(Request $request, int $id)
@@ -189,6 +195,7 @@ class BomController extends Controller
             'version' => 'nullable|string|max:40',
             'bom_name' => 'nullable|string|max:160',
             'output_item_id' => 'nullable|integer|exists:erp_items,id',
+            'routing_id' => 'nullable|integer|exists:erp_production_routings,id',
         ]);
         return DB::transaction(function () use ($id, $data, $operator, $request) {
             $source = Bom::with('items.operationBinding')->lockForUpdate()->findOrFail($id);
@@ -205,14 +212,19 @@ class BomController extends Controller
                     'child_bom_id' => $line->child_bom_id ? (int) $line->child_bom_id : null])->all());
                 $targetItem = Item::query()->findOrFail($targetItemId);
             }
+            // 跨产出物料默认不带路线。明确选择新路线时，条件规则仍须逐项核对原节点归属。
+            $routingId = $crossItem ? null : $source->routing_id;
+            if (array_key_exists('routing_id', $data)) {
+                $routingId = $data['routing_id'];
+                $this->standards()->assertRouting($routingId, $targetItemId);
+            }
             $copy = Bom::create([
                 'bom_no' => $this->nextNo('BOM'),
                 'bom_name' => $data['bom_name'] ?? ($crossItem ? $targetItem->item_name : $source->bom_name . ' - 新版本'),
                 'product_id' => $crossItem ? null : $source->product_id,
                 'sku_id' => $crossItem ? null : $source->sku_id,
                 'output_item_id' => $targetItemId,
-                // 复制到其他物料时路线可能不适用，不带路线和工时提成，需重新选择。
-                'routing_id' => $crossItem ? null : $source->routing_id,
+                'routing_id' => $routingId,
                 'bom_type' => $source->bom_type,
                 'version' => $data['version'] ?? ($crossItem ? 'V1.0' : $this->nextVersion($source->version)),
                 'is_default' => false,
@@ -342,8 +354,9 @@ class BomController extends Controller
         })->values();
         $shortageItems = $lines->groupBy('component_item_id')->filter(fn ($itemLines) => $itemLines->first()['item_shortage_qty'] > 0);
 
+        // 展开过程会加载原始规则，不能通过算量接口序列化其中的工序提成配置。
         return response()->json([
-            'bom' => $bom,
+            'bom' => $bom->makeHidden('conditionRules'),
             'planned_qty' => $plannedQty,
             'business_date' => $businessDate->toDateString(),
             'lines' => $lines,
@@ -378,10 +391,10 @@ class BomController extends Controller
 
     public function batchOperationStandardsPreview(Request $request)
     {
-        $this->authorizePermission($request, 'bom.manage.edit');
+        $user = $this->authorizePermission($request, 'bom.manage.edit');
         $data = $this->validateBatchStandards($request);
         $this->checkBatchRatePermission($request, $data);
-        return response()->json($this->batchStandards()->preview($data));
+        return response()->json($this->batchStandards()->preview($data, app(ProductionFinancialProjectionService::class)->canViewPiecePrices($user)));
     }
 
     public function batchOperationStandardsApply(Request $request)
@@ -394,9 +407,10 @@ class BomController extends Controller
 
     public function importOperationStandardsPreview(Request $request)
     {
-        $this->authorizePermission($request, 'bom.manage.edit');
+        $user = $this->authorizePermission($request, 'bom.manage.edit');
         $rows = $this->validateImportStandards($request);
-        return response()->json($this->batchStandards()->importPreview($rows, $this->canPerformance($request, 'edit')));
+        return response()->json($this->batchStandards()->importPreview($rows, $this->canPerformance($request, 'edit'),
+            app(ProductionFinancialProjectionService::class)->canViewPiecePrices($user)));
     }
 
     public function importOperationStandardsApply(Request $request)
@@ -438,12 +452,28 @@ class BomController extends Controller
             'rows.*.routing_operation_id' => 'required|integer|min:1',
             'rows.*.setup_minutes' => 'nullable|numeric|min:0|max:999999', 'rows.*.unit_minutes' => 'nullable|numeric|min:0|max:999999',
             'rows.*.performance_mode' => 'nullable|string|max:20', 'rows.*.performance_rate' => 'nullable|numeric|min:0|max:1',
+            'rows.*.pricing_mode' => 'nullable|in:sales_ratio,fixed_piece_rate',
+            'rows.*.fixed_unit_price' => 'nullable|numeric|gt:0|max:99999999.9999',
         ])['rows'];
     }
 
     private function batchStandards(): \App\Services\Erp\BomOperationStandardBatchService
     {
         return app(\App\Services\Erp\BomOperationStandardBatchService::class);
+    }
+
+    private function operationStandardRules(): array
+    {
+        return [
+            'operation_standards' => 'sometimes|array|max:200',
+            'operation_standards.*.routing_operation_id' => 'required|integer|min:1|distinct',
+            'operation_standards.*.setup_minutes' => 'nullable|numeric|min:0|max:999999',
+            'operation_standards.*.unit_minutes' => 'nullable|numeric|min:0|max:999999',
+            'operation_standards.*.performance_mode' => 'sometimes|nullable|in:inherit,override,zero',
+            'operation_standards.*.performance_rate' => 'sometimes|nullable|numeric|min:0|max:1',
+            'operation_standards.*.pricing_mode' => 'nullable|in:sales_ratio,fixed_piece_rate',
+            'operation_standards.*.fixed_unit_price' => 'nullable|numeric|gt:0|max:99999999.9999',
+        ];
     }
 
     private function validateBom(Request $request, ?int $id = null): array
@@ -461,18 +491,15 @@ class BomController extends Controller
             'sku_id' => 'nullable|required_with:product_id|exists:erp_skus,id',
             'output_item_id' => 'required|exists:erp_items,id',
             'routing_id' => 'nullable|integer|exists:erp_production_routings,id',
-            'operation_standards' => 'sometimes|array|max:200',
-            'operation_standards.*.routing_operation_id' => 'required|integer|min:1',
-            'operation_standards.*.setup_minutes' => 'nullable|numeric|min:0|max:999999',
-            'operation_standards.*.unit_minutes' => 'nullable|numeric|min:0|max:999999',
-            'operation_standards.*.performance_mode' => 'sometimes|nullable|in:inherit,override,zero',
-            'operation_standards.*.performance_rate' => 'sometimes|nullable|numeric|min:0|max:1',
+            ...$this->operationStandardRules(),
             'position_performance' => 'sometimes|array|max:2000',
             'position_performance.*.position_path' => 'required|string|max:512',
             'position_performance.*.operation_id' => 'required|integer',
             'position_performance.*.occurrence' => 'required|integer|min:1',
             'position_performance.*.performance_mode' => 'required|in:inherit,override,zero',
             'position_performance.*.performance_rate' => 'nullable|numeric|min:0|max:1',
+            'position_performance.*.pricing_mode' => 'nullable|in:sales_ratio,fixed_piece_rate',
+            'position_performance.*.fixed_unit_price' => 'nullable|numeric|gt:0|max:99999999.9999',
             'bom_type' => 'required|in:standard,custom,trial,temporary',
             'version' => 'required|string|max:40',
             'effective_date' => 'nullable|date',
@@ -499,8 +526,8 @@ class BomController extends Controller
             'items.*.stock_dimensions' => 'nullable|array:length_mm,width_mm,thickness_mm,nominal_thickness_mm',
             'items.*.stock_dimensions.length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
             'items.*.stock_dimensions.width_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
-            'items.*.stock_dimensions.thickness_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
-            'items.*.stock_dimensions.nominal_thickness_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
+            'items.*.stock_dimensions.thickness_mm' => 'nullable|numeric|decimal:0,3|min:0.001|max:9999999999.999',
+            'items.*.stock_dimensions.nominal_thickness_mm' => 'nullable|numeric|decimal:0,3|min:0.001|max:9999999999.999',
             'items.*.qty' => 'required|numeric|min:0',
             'items.*.unit_id' => 'nullable|exists:erp_units,id',
             'items.*.loss_rate' => 'nullable|numeric|min:0|max:100',
@@ -571,16 +598,17 @@ class BomController extends Controller
 
     private function withStandards(Request $request, Bom $bom): Bom
     {
-        app(BomConditionRuleService::class)->describe($bom);
+        $canViewRate = $this->canPerformance($request, 'view');
+        app(BomConditionRuleService::class)->describe($bom, $canViewRate);
         // 子 BOM 仅投影编号/版本；一次读取全部显式引用，避免逐物料行查询。
         $childBoms = Bom::withTrashed()->whereIn('id', $bom->items->pluck('child_bom_id')->filter()->unique())
             ->get(['id', 'bom_no', 'version'])->keyBy('id');
         foreach ($bom->items as $item) {
             $item->setRelation('childBom', $childBoms->get($item->child_bom_id));
         }
-        $bom->setAttribute('operation_standards', $this->standards()->describe($bom, $this->canPerformance($request, 'view')));
-        $bom->setAttribute('performance_permissions', ['view' => $this->canPerformance($request, 'view'), 'edit' => $this->canPerformance($request, 'edit')]);
-        $bom->setAttribute('position_performance', $this->positionPerformance()->tree($bom, $this->canPerformance($request, 'view')));
+        $bom->setAttribute('operation_standards', $this->standards()->describe($bom, $canViewRate));
+        $bom->setAttribute('performance_permissions', ['view' => $canViewRate, 'edit' => $this->canPerformance($request, 'edit')]);
+        $bom->setAttribute('position_performance', $this->positionPerformance()->tree($bom, $canViewRate));
         $bom->setAttribute('technical_drawings', app(\App\Services\Erp\TechnicalDrawingSourceService::class)->forSource('bom', $bom->id));
         return app(\App\Services\Erp\BomApplicationService::class)->withApprovalState($bom);
     }

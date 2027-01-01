@@ -20,6 +20,6 @@ class ConsoleDashboardController extends Controller
             'type' => ['nullable', Rule::in(array_keys(ConsoleDashboardQueryService::TODO_TYPES))],
             'priority' => 'nullable|in:high',
         ]);
-        return response()->json(['data' => $query->dashboard($filters, $auth->permissionCodes($user), $auth->isSuperAdmin($user), (int) $user->legacy_id)]);
+        return response()->json(['data' => $query->dashboard($filters, $auth->permissionCodes($user), $auth->isSuperAdmin($user), $user)]);
     }
 }

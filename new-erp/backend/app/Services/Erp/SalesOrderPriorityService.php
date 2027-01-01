@@ -39,7 +39,16 @@ final class SalesOrderPriorityService
 
     public static function label(?int $priority): string
     {
-        return self::LABELS[(int) $priority] ?? self::LABELS[self::NORMAL];
+        return self::definition($priority)['label'];
+    }
+
+    public static function definition(?int $priority): array
+    {
+        // UI 的名称、说明、标签色共用一行配置；不允许文案变更影响排序或加急阈值。
+        $level = self::normalize($priority);
+        $rows = app(SystemSettingService::class)->salesRules()['order_priorities'];
+        return array_column($rows, null, 'level')[$level]
+            ?? ['level' => $level, 'label' => self::LABELS[$level], 'description' => '', 'tag_type' => 'info'];
     }
 
     public static function normalize(mixed $priority): int

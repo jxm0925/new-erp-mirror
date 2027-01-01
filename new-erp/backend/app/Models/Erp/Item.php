@@ -3,6 +3,7 @@
 namespace App\Models\Erp;
 
 use Illuminate\Database\Eloquent\Builder;
+use App\Services\Erp\UnitConversionDomainService;
 
 class Item extends MasterModel
 {
@@ -13,6 +14,10 @@ class Item extends MasterModel
         'is_serial_managed' => 'boolean', 'is_custom_item' => 'boolean',
         'is_length_cut_material' => 'boolean',
         'standard_stock_length_mm' => 'decimal:2',
+        'standard_sheet_length_mm' => 'decimal:2',
+        'standard_sheet_width_mm' => 'decimal:2',
+        'standard_thickness_mm' => 'decimal:3',
+        'unit_weight_kg' => 'decimal:4',
         'serial_generation_routing_operation_id' => 'integer',
     ];
     /**
@@ -46,6 +51,41 @@ class Item extends MasterModel
     }
     public function materialManagementMode(): string { return $this->material_management_mode ?: 'quantity'; }
     public function cuttingMode(): string { return $this->cutting_mode ?: ($this->is_length_cut_material ? 'length' : 'none'); }
+
+    public function cuttingSpec(?Unit $unit = null): array
+    {
+        $unit = app(UnitConversionDomainService::class)->canonicalUnit($unit ?? $this->unit);
+        $spec = ($unit ?? new Unit())->cuttingSpec();
+        $length = $this->standard_sheet_length_mm;
+        $width = $this->standard_sheet_width_mm;
+        $thickness = $this->standard_thickness_mm;
+        // 只推断完全没有结构化长宽的旧板材，半组数据必须由人核实，不能从规格补另一边。
+        if ($length === null && $width === null && $this->managementScope() === 'factory'
+            && ($this->cuttingMode() === 'sheet' || in_array($spec['cutting_measure_role'], ['area_piece', 'area_measure'], true))) {
+            [$length, $width, $legacyThickness] = $this->legacySheetDimensions();
+            $thickness ??= $legacyThickness;
+        }
+        return $spec + [
+            'standard_sheet_length_mm' => $length, 'standard_sheet_width_mm' => $width,
+            'standard_thickness_mm' => $thickness, 'unit_weight_kg' => $this->unit_weight_kg,
+        ];
+    }
+
+    private function legacySheetDimensions(): array
+    {
+        $unknown = [null, null, null];
+        if (!preg_match('/^\s*(\d{1,10}(?:\.\d{1,3})?)\s*[*×x]\s*(\d{1,10}(?:\.\d{1,2})?)(?:\s*[*×x]\s*(\d{1,10}(?:\.\d{1,3})?))?\s*(?:mm|毫米)?\s*$/iuD', (string) $this->spec, $matches)) return $unknown;
+        $parts = array_slice($matches, 1);
+        sort($parts, SORT_NUMERIC);
+        if ($parts[0] <= 0) return $unknown;
+        $thickness = count($parts) === 3 ? array_shift($parts) : null;
+        // 与 PC、小程序一致。仅接受首尾厚度，且比短边至少小一个数量级，避免误读箱体长宽高。
+        if ($thickness !== null && ($thickness == $matches[2] || $thickness * 10 > $parts[0]
+            || !preg_match('/^\d{1,7}(?:\.\d{1,3})?$/D', $thickness))) return $unknown;
+        if (preg_match('/\.\d{3}$/D', $parts[0]) || preg_match('/\.\d{3}$/D', $parts[1])) return $unknown;
+        return [$parts[1], $parts[0], $thickness];
+    }
+
     public function isPurchaseFulfilledItem(): bool
     {
         // A purchased assembly may retain a BOM or production-use flag. Its explicit

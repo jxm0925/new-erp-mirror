@@ -43,7 +43,12 @@ class LengthCutRequirementService
             $normalized[] = [
                 'component_item_id' => (int) $item->id, 'component_item_code' => $item->item_code,
                 'component_item_name' => $item->item_name, 'material_grade' => $item->material_grade,
-                'standard_stock_length_mm' => $snapshot['stock_dimensions']['length_mm'] ?? null,
+                'standard_stock_length_mm' => $snapshot['mode'] === 'length' ? ($snapshot['stock_dimensions']['length_mm'] ?? null) : null,
+                'standard_sheet_length_mm' => $snapshot['mode'] === 'sheet' ? ($snapshot['stock_dimensions']['length_mm'] ?? null) : null,
+                'standard_sheet_width_mm' => $snapshot['stock_dimensions']['width_mm'] ?? null,
+                'standard_thickness_mm' => $snapshot['stock_dimensions']['thickness_mm'] ?? null,
+                'unit_name' => $snapshot['unit']['name'], 'unit_code' => $snapshot['unit']['code'],
+                'cutting_measure_role' => $snapshot['cutting_measure_role'], 'cutting_metric_factor' => $snapshot['unit_metric_factor'],
                 'cut_length_mm' => $dimensions['length_mm'], 'cut_width_mm' => $dimensions['width_mm'],
                 'cut_thickness_mm' => $dimensions['thickness_mm'], 'piece_qty' => $dimensions['piece_qty'],
                 'allow_cut_rotation' => $dimensions['allow_rotation'], 'cutting_quantity_snapshot' => $snapshot,

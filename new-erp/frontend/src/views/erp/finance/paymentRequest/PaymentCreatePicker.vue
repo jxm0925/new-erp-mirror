@@ -26,7 +26,7 @@
       </table>
       <table v-else class="create-lines">
         <thead>
-          <tr><th class="check-col">选</th><th>手机号 / 宽带号</th><th>归属与用途</th><th>运营商</th><th class="amount-col">充值金额</th></tr>
+          <tr><th class="check-col">选</th><th>手机号 / 宽带号</th><th>归属与用途</th><th>运营商</th><th class="amount-col">充值金额 ({{ currency }})</th></tr>
         </thead>
         <tbody>
           <tr v-for="item in rows" :key="item.phone_number">
@@ -36,9 +36,9 @@
             <td data-label="手机号 / 宽带号"><strong>{{ item.phone_number }}</strong></td>
             <td data-label="归属与用途">{{ item.usage_label }}（{{ item.owner_name }}）</td>
             <td data-label="运营商">{{ item.carrier || '—' }}</td>
-            <td data-label="充值金额">
+            <td :data-label="'充值金额 (' + currency + ')'">
               <el-input v-if="selected[item.phone_number]" v-model.trim="selected[item.phone_number].amount" size="small" maxlength="19" inputmode="decimal" />
-              <el-input v-else :value="item.default_amount" disabled size="small" />
+              <el-input v-else :value="currency === baseCurrency ? item.default_amount : ''" disabled size="small" />
             </td>
           </tr>
         </tbody>
@@ -58,6 +58,8 @@ import { getPaymentRequestMeta } from '@/api/erp/paymentRequests'
 export default {
   name: 'PaymentCreatePicker',
   props: {
+    currency: String,
+    baseCurrency: String,
     suppliers: Boolean,
     value: { type: Array, default: () => [] }
   },
@@ -133,7 +135,7 @@ export default {
         return
       }
       if (this.value.length >= 200) return this.$message.warning('单次充值最多选择 200 个号码')
-      if (!this.selected[item.phone_number]) this.$emit('input', [...this.value, { ...item, amount: item.default_amount }])
+      if (!this.selected[item.phone_number]) this.$emit('input', [...this.value, { ...item, amount: this.currency === this.baseCurrency ? item.default_amount : '' }])
     }
   }
 }

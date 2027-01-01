@@ -9,6 +9,13 @@ page ,.container{
 .steps-class{
     float: left;
 }
+.order-option {
+  margin-top: 8rpx;
+  text-align: left;
+  color: #d81e06;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .col-class{
     text-align: left;
     color: #000;

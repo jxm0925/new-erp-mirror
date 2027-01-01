@@ -11,8 +11,8 @@
       <div class="pr-cash-summary pr-wide">
         单号 <strong>{{ row.request_no }}</strong> · 付款主体 <strong>{{ row.payment_entity }}</strong><br />
         付款事项 {{ row.title }} ·
-        <template v-if="row.paid_amount != null">净付金额 <b>{{ money(subtractMoney(row.paid_amount, row.refunded_amount)) }}</b></template>
-        <template v-else>申请金额 <b>{{ money(row.amount) }}</b></template>
+        <template v-if="row.paid_amount != null">净付金额 <b>{{ money(subtractMoney(row.paid_amount, row.refunded_amount), row.currency) }}</b></template>
+        <template v-else>申请金额 <b>{{ money(row.amount, row.currency) }}</b></template>
       </div>
       <div class="pr-field">
         <label>发票抬头归属（财务可改）<span class="pr-cash-required">*</span></label>
@@ -74,7 +74,7 @@ export default {
     return {
       saving: false, uploading: false, ids: [],
       form: {
-        invoice_entity: row.invoice_entity || row.payment_entity, invoice_type: row.invoice_type,
+        invoice_entity: row.invoice_entity || row.payment_entity || this.meta.default_payment_entity || '', invoice_type: row.invoice_type,
         invoice_status: row.invoice_status, invoice_no: row.invoice_no || '', invoice_remark: row.invoice_remark || ''
       }
     }
@@ -82,7 +82,8 @@ export default {
   computed: {
     existing() { return this.row.attachments.invoice },
     entities() {
-      return Array.from(new Set([...this.meta.payment_entities, this.row.payment_entity, this.row.invoice_entity].filter(Boolean)))
+      // 旧抬头保留在原单中，即使付款主体已停用，财务也能继续收票。
+      return [...new Set([...(this.meta.payment_entities || []), this.row.payment_entity, this.row.invoice_entity].filter(Boolean))]
     },
     exempt() { return this.form.invoice_type === '无需开票' },
     statuses() { return this.meta.invoice_statuses.filter(name => (name === '无需开票') === this.exempt) },

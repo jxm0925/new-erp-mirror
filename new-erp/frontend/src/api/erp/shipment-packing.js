@@ -36,8 +36,13 @@ export const listShipmentSourceSerials = (id, params) => api.get(`/v1/erp/sales/
 export const getShipmentPacking = (id, params) => api.get(`/v1/erp/sales/shipments/${id}/packing`, { params })
 export const saveShipmentSupervisorNotes = (shipmentId, data) => api.put(`/v1/erp/sales/shipments/${shipmentId}/packing/supervisor-notes`, data)
 export const configureShipmentPacking = (id, data) => packingCommand('configure', id, `/v1/erp/sales/shipments/${id}/packing`, data)
+export const listShipmentWorkstations = params => api.get('/v1/erp/production/shipment-packing/workstations', { params })
 export const listPackingOperations = params => api.get('/v1/erp/production/shipment-packing/operations', { params })
 export const getPackingOperation = (id, params) => api.get(`/v1/erp/production/shipment-packing/operations/${id}`, { params })
+// 实耗登记以用料快照中的 client_command_id 防重，不能通过通用包装命令查询或重放。
+export const listPackingActualMaterialCandidates = (id, params) => api.get(`/v1/erp/production/shipment-packing/operations/${id}/actual-materials/candidates`, { params })
+export const recordPackingActualMaterial = (id, data) => api.post(`/v1/erp/production/shipment-packing/operations/${id}/actual-materials`, data)
+export const revokePackingActualMaterial = (id, materialId) => api.delete(`/v1/erp/production/shipment-packing/operations/${id}/actual-materials/${materialId}`)
 export const listPackingRoutings = (id, params) => api.get(`/v1/erp/sales/shipments/${id}/packing/routings`, { params })
 export const actPackingOperation = (id, data) => packingCommand('operation', id, `/v1/erp/production/shipment-packing/operations/${id}/actions`, data)
 export const listPackingPeople = (id, params) => api.get(`/v1/erp/production/shipment-packing/operations/${id}/people`, { params })

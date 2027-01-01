@@ -11,9 +11,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * 提成模板：按标准工序设一套比例（如 下料 0.5%、焊接 1.5%）。
+ * 提成模板：每道标准工序独立选择销售比例或固定计件单价。
  * 适用范围：一套设为默认模板，可再按商品分类指定其他模板；BOM 节点上的指定比例/不计优先于模板。
- * 已生成的工单和包装作业沿用生成时的比例快照，模板之后再改不追溯。
+ * 已生成的工单和包装作业沿用生成时的计酬快照，模板之后再改不追溯。
  */
 final class ProductionPerformanceTemplateService
 {
@@ -45,16 +45,25 @@ final class ProductionPerformanceTemplateService
         return $this->present(ProductionPerformanceTemplate::query()->with('lines.operation:id,operation_no,operation_name')->findOrFail($id), true);
     }
 
-    public function save(?int $id, array $data, int $actor): array
+    public function save(?int $id, array $data, int $actor, bool $canEditPiecePrice = true): array
     {
-        return DB::transaction(function () use ($id, $data, $actor): array {
+        return DB::transaction(function () use ($id, $data, $actor, $canEditPiecePrice): array {
             $template = $id ? ProductionPerformanceTemplate::query()->lockForUpdate()->findOrFail($id) : new ProductionPerformanceTemplate();
             if ($id && (int) ($data['expected_version'] ?? 0) !== (int) $template->business_version)
                 $this->fail('performance_template_version_conflict', '模板已被其他人修改，请刷新后再保存。', 409);
             $name = trim((string) $data['template_name']);
             if (ProductionPerformanceTemplate::query()->where('template_name', $name)->when($id, fn ($q) => $q->whereKeyNot($id))->exists())
                 $this->fail('performance_template_name_duplicate', '已有同名模板，请换一个名称。', 422);
-            $lines = $this->lines($data['lines'] ?? []);
+            $rows = $data['lines'] ?? [];
+            if (! $canEditPiecePrice) {
+                $projection = app(ProductionFinancialProjectionService::class);
+                $fixed = $id ? $template->lines()->where('pricing_mode', 'fixed_piece_rate')->lockForUpdate()->get()->keyBy('operation_id') : collect();
+                foreach ($rows as $i => $row) {
+                    $rows[$i] = $projection->preservePiecePrice($row, $fixed->pull((int) $row['operation_id'])?->toArray());
+                }
+                if ($fixed->isNotEmpty()) $this->fail('permission_denied', '没有金额权限，不能移除已有的固定计件工序。', 403);
+            }
+            $lines = $this->lines($rows);
             if ($id && ($data['status'] ?? $template->status) === 'disabled' && $template->status === 'enabled') $this->assertUnused($template, '停用');
             $template->fill(['template_name' => $name, 'remark' => trim((string) ($data['remark'] ?? '')) ?: null,
                 'status' => $data['status'] ?? ($template->status ?: 'enabled'), 'updated_by_legacy_id' => $actor]);
@@ -67,10 +76,13 @@ final class ProductionPerformanceTemplateService
         });
     }
 
-    public function destroy(int $id): void
+    public function destroy(int $id, bool $canManagePiecePrices = true): void
     {
-        DB::transaction(function () use ($id): void {
+        DB::transaction(function () use ($id, $canManagePiecePrices): void {
             $template = ProductionPerformanceTemplate::query()->lockForUpdate()->findOrFail($id);
+            if (! $canManagePiecePrices && $template->lines()->where('pricing_mode', 'fixed_piece_rate')->exists()) {
+                $this->fail('permission_denied', '没有金额权限，不能删除包含固定计件单价的提成模板。', 403);
+            }
             $this->assertUnused($template, '删除');
             $template->delete();
         });
@@ -183,16 +195,17 @@ final class ProductionPerformanceTemplateService
 
     private function lines(array $rows): array
     {
-        if ($rows === [] || count($rows) > 100) $this->fail('performance_template_lines_invalid', '请至少设置一道工序的比例（最多 100 道）。', 422);
+        if ($rows === [] || count($rows) > 100) $this->fail('performance_template_lines_invalid', '请至少设置一道工序的计酬方式（最多 100 道）。', 422);
         $ids = array_map(fn ($row) => (int) ($row['operation_id'] ?? 0), $rows);
         if (in_array(0, $ids, true) || count($ids) !== count(array_unique($ids))) $this->fail('performance_template_operation_invalid', '每道工序只能出现一次。', 422);
         if (ProductionOperation::query()->whereIn('id', $ids)->count() !== count($ids)) $this->fail('performance_template_operation_invalid', '部分工序不存在，请重新选择。', 422);
-        $calculator = app(ProductionPerformanceCalculator::class);
-        return array_map(function ($row) use ($calculator): array {
-            $rate = $calculator->ratio($row['performance_rate'] ?? null);
-            if (bccomp($rate, bcadd($rate, '0', 6), 8) !== 0) $this->fail('performance_ratio_precision', '比例最多保留 4 位小数的百分比。', 422);
-            return ['operation_id' => (int) $row['operation_id'], 'performance_rate' => bcadd($rate, '0', 6)];
-        }, $rows);
+        $lines = [];
+        foreach (array_values($rows) as $i => $row) {
+            $lines[] = ['operation_id' => (int) $row['operation_id']]
+                + ProductionPerformanceRateResolver::normalizePricing(['performance_mode' => 'override'] + $row,
+                    "lines.$i", '第 '.($i + 1).' 道工序', true);
+        }
+        return $lines;
     }
 
     private function present(ProductionPerformanceTemplate $template, bool $withCategories = false): array
@@ -201,11 +214,15 @@ final class ProductionPerformanceTemplateService
         $categoryIds = $bindings->whereNotNull('category_id')->pluck('category_id')->all();
         $categories = $withCategories && $categoryIds ? ItemCategory::query()->whereIn('id', $categoryIds)->orderBy('sort_order')->orderBy('id')
             ->get(['id', 'category_code', 'category_name'])->map(fn ($c) => ['id' => (int) $c->id, 'category_code' => $c->category_code, 'category_name' => $c->category_name])->values()->all() : [];
-        $lines = $template->lines->map(fn ($line) => ['operation_id' => (int) $line->operation_id, 'performance_rate' => (string) $line->performance_rate,
+        $lines = $template->lines->map(fn ($line) => ['operation_id' => (int) $line->operation_id,
+            'pricing_mode' => $line->pricing_mode ?? 'sales_ratio', 'performance_rate' => $line->performance_rate,
+            'fixed_unit_price' => $line->fixed_unit_price,
             'operation_no' => $line->operation?->operation_no, 'operation_name' => $line->operation?->operation_name])->values()->all();
         return ['id' => (int) $template->id, 'template_name' => $template->template_name, 'remark' => $template->remark,
             'status' => $template->status, 'business_version' => (int) $template->business_version, 'lines' => $lines,
-            'total_rate' => array_reduce($lines, fn ($sum, $line) => bcadd($sum, $line['performance_rate'], 6), '0'),
+            'total_rate' => array_reduce($lines, fn ($sum, $line) => bcadd($sum, $line['performance_rate'] ?? '0', 6), '0'),
+            'fixed_count' => count(array_filter($lines, fn ($line) => $line['pricing_mode'] === 'fixed_piece_rate')),
+            'total_fixed_unit_price' => array_reduce($lines, fn ($sum, $line) => bcadd($sum, $line['fixed_unit_price'] ?? '0', 4), '0'),
             'is_default' => $bindings->contains(fn ($row) => $row->binding_key === ProductionPerformanceBinding::DEFAULT_KEY),
             'category_count' => count($categoryIds), 'categories' => $categories,
             'last_applied_at' => optional($template->last_applied_at)->toDateTimeString(), 'updated_at' => optional($template->updated_at)->toDateTimeString()];

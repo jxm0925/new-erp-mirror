@@ -219,7 +219,7 @@
                         </details>
                         <span v-else-if="row.required_permissions.length" class="sub-text">ERP 权限 · {{ row.required_permissions.join('、') }}</span>
                         <span v-else-if="row.code.startsWith('erp.personal.')" class="sub-text">工作台员工 · 仅本人</span>
-                        <span v-else-if="row.code === 'erp.dingtalk.attendance'" class="sub-text">按本人数据范围</span>
+                        <span v-else-if="row.external_mcp_locked" class="sub-text">按授权数据范围</span>
                         <span v-else-if="!row.allowed_roles.length" class="sub-text">{{ row.source_type === 'dify_kb' ? '未配置开放范围' : '登录员工' }}</span>
                       </td>
                       <td v-for="(label, field) in toggles" :key="field" :data-label="label">
@@ -681,8 +681,7 @@ export default {
       return this.roleNames.get(code) || code
     },
     roleSummary(codes) {
-      const roles = codes.filter(code => code !== 'admin' && code !== 'department_principal')
-      return (roles.length ? roles : codes).slice(0, 2).map(this.roleName).join('、')
+      return codes.slice(0, 2).map(this.roleName).join('、')
     },
     channels(row) {
       return row.channels.map(c => c === 'mcp' ? 'MCP' : 'OpenAPI').join(' + ')
@@ -899,7 +898,7 @@ export default {
     externalLock(row, field) {
       if (field !== 'allow_external_mcp') return ''
       if (row.security_level === 'L3') return 'L3 禁止外放'
-      return row.code === 'erp.dingtalk.attendance' ? '仅限工作台' : ''
+      return row.external_mcp_locked ? '仅限工作台' : ''
     },
     switchDisabled(row, field) {
       return !!this.externalLock(row, field) || row.source_type === 'mcp_remote' ||

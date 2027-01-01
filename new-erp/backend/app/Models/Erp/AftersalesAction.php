@@ -9,7 +9,7 @@ class AftersalesAction extends MasterModel
         'compensation_amount' => 'decimal:4', 'compensated_at' => 'datetime',
         'completed_at' => 'datetime', 'cancelled_at' => 'datetime'];
 
-    public const TYPES = ['refund', 'exchange', 'repair', 'reship', 'record'];
+    public const TYPES = ['refund', 'exchange', 'record', 'reship', 'compensation'];
 
     public function case() { return $this->belongsTo(AftersalesCase::class, 'case_id'); }
     public function items() { return $this->hasMany(AftersalesActionItem::class, 'action_id')->orderBy('id'); }

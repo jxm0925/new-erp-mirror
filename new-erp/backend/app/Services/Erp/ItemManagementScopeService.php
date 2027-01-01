@@ -90,7 +90,7 @@ final class ItemManagementScopeService
                 throw ValidationException::withMessages(['default_warehouse_id' => '默认仓库必须与物料管理范围一致。']);
             }
         }
-        return $data;
+        return ItemDimensionRules::prepare($data, $existing);
     }
 
     public function prepareCategory(array $data, ?ItemCategory $existing = null): array

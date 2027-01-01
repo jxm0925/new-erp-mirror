@@ -1,42 +1,52 @@
 <import src="../final-info.wxml" />
 <import src="../progress-list.wxml" />
+<template name="station-tab-items">
+  <view wx:for="{{stations}}" wx:key="key" class="station-tab {{activeKey === item.key ? 'on' : ''}} {{item.tabLabel.length > 4 ? 'long' : ''}}" data-station="{{item.key}}" bindtap="pickStation">
+    <text class="station-tab-label">{{item.tabLabel}}</text>
+    <text wx:if="{{item.count != null}}" class="station-tab-count {{item.count > 99 ? 'wide' : item.count > 9 ? 'double' : ''}}">{{item.count > 99 ? '99+' : item.count}}</text>
+  </view>
+</template>
 <view class="station-page f-page">
   <view class="wo-top-bg"></view>
   <view class="station-search">
     <van-icon name="search" size="36rpx" color="#475569" />
-    <input class="station-search-input" value="{{keyword}}" bindinput="keywordInput" maxlength="100" placeholder="{{station === 'progress' ? '订单号、客户、产品、规格' : station === 'water_test' ? '发货单号、订单号、序列号' : station === 'pick' ? '发货单号、订单号、客户、商品' : '发货单号、订单号、客户'}}" placeholder-class="search-placeholder" confirm-type="search" bindconfirm="search" />
+    <input class="station-search-input" value="{{keyword}}" bindinput="keywordInput" maxlength="100" placeholder="{{station === 'progress' ? '订单号、客户、产品、规格' : station === 'quality' ? '发货单号、订单号、工序、商品' : station === 'water_test' ? '发货单号、订单号、序列号' : station === 'pick' ? '发货单号、订单号、客户、商品' : '发货单号、订单号、客户'}}" placeholder-class="search-placeholder" confirm-type="search" bindconfirm="search" />
     <view wx:if="{{keyword}}" class="station-search-clear" bindtap="clearKeyword"><van-icon name="clear" size="36rpx" color="#94a3b8" /></view>
     <button class="station-button search-button" bindtap="search">查询</button>
   </view>
-  <view wx:if="{{stations.length}}" class="station-tabs">
-    <scroll-view scroll-x enable-flex enhanced show-scrollbar="{{false}}" scroll-into-view="tab-{{station}}" class="tabs-scroll">
+  <view wx:if="{{stations.length <= 4}}" class="station-tabs tabs-fixed">
+    <template is="station-tab-items" data="{{stations, activeKey}}" />
+  </view>
+  <view wx:else class="station-tabs">
+    <scroll-view scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{tabsLeft}}" class="tabs-scroll">
       <view class="tabs-strip">
-        <view wx:for="{{stations}}" wx:key="key" id="tab-{{item.key}}" class="station-tab {{station === item.key ? 'on' : ''}}" data-station="{{item.key}}" bindtap="pickStation">
-          <text>{{item.label}}</text>
-          <text wx:if="{{item.key !== 'progress' && counts[item.key] != null}}" class="station-tab-count">{{counts[item.key]}}</text>
-        </view>
+        <template is="station-tab-items" data="{{stations, activeKey}}" />
       </view>
     </scroll-view>
   </view>
-  <template wx:if="{{station === 'progress'}}" is="progress-scope" data="{{progressScope, loading, error, total, page, lastPage}}" />
-  <view wx:if="{{canInspect && (station === 'pack' || station === 'water_test')}}" class="station-quality" bindtap="openQualityTasks">
-    <text>我的待办 · 试水与打包质检</text><text>›</text>
-  </view>
+  <template wx:if="{{station === 'progress'}}" is="progress-scope" data="{{progressScopes, progressScope, loading, error, total, page, lastPage}}" />
 
   <view wx:if="{{error}}" class="mt-error" bindtap="load">{{error}}</view>
   <view wx:elif="{{loading}}" class="mt-empty">{{station === 'progress' ? '正在读取…' : '正在读取工位…'}}</view>
   <view wx:elif="{{!rows.length && !progressRows.length}}" class="mt-empty">
-    <view>{{station === 'progress' ? '暂无记录' : '本工位暂无待办'}}</view>
-    <button wx:if="{{shortcut}}" class="station-button station-shortcut" data-station="{{shortcut.key}}" data-shortcut="{{true}}" bindtap="pickStation">{{shortcut.label}}还有 {{counts[shortcut.key]}} 单，去处理 ›</button>
+    <view>{{station === 'progress' ? '暂无记录' : station === 'quality' ? '暂无待质检作业' : '本工位暂无待办'}}</view>
+    <button wx:if="{{shortcut}}" class="station-button station-shortcut" data-station="{{shortcut.key}}" data-shortcut="{{true}}" bindtap="pickStation">{{shortcut.tabLabel}}还有 {{shortcut.count}} 项，去处理 ›</button>
   </view>
-  <template wx:if="{{station === 'progress'}}" is="progress-cards" data="{{progressScope, progressRows}}" />
+  <template wx:if="{{station === 'progress'}}" is="progress-cards" data="{{progressRows}}" />
   <view wx:for="{{rows}}" wx:key="key" class="wo-main-card" data-id="{{item.key}}" bindtap="open">
     <view class="wo-mc-head">
       <view class="wo-mc-head-left">
         <text class="wo-mc-wo-no mono">{{item.shipmentNo}}</text>
+        <template is="shipment-funding-tag" data="{{funding: item.funding}}" />
+        <text class="f-tag {{item.statusTone}}">{{item.statusText}}</text>
         <text wx:for="{{item.badges}}" wx:for-item="badge" wx:key="text" class="f-tag {{badge.tone}}">{{badge.text}}</text>
       </view>
       <text class="detail-pill">作业详情 ›</text>
+    </view>
+    <template is="shipment-funding-alert" data="{{funding: item.funding}}" />
+    <view class="station-flow">
+      <text class="station-operation">{{item.meta}}</text>
+      <text wx:if="{{item.next}}" class="station-next">{{item.next.text}}</text>
     </view>
     <view wx:if="{{item.products.length}}" class="wo-mc-product">
       <view wx:if="{{item.summary}}" class="station-summary">{{item.summary}}</view>
@@ -57,20 +67,20 @@
         <view class="order-copy"><text class="mono">{{item.orderNo}}</text><text wx:if="{{item.customer}}" class="customer"> · {{item.customer}}</text>{{item.salesperson ? ' · 销售 ' + item.salesperson : ''}}</view>
         <text class="deadline">交期 {{item.due}}</text>
       </view>
-      <view wx:if="{{station === 'pick'}}">取货 · {{item.source}}</view>
-      <block wx:if="{{station === 'dispatch'}}">
+      <view wx:if="{{item.station === 'pick'}}">取货 · {{item.source}}</view>
+      <block wx:if="{{item.station === 'dispatch'}}">
         <view wx:if="{{item.receiver}}">收货人 · <text class="customer">{{item.receiver}}</text></view>
         <view wx:if="{{item.address}}">地址 · {{item.address}}</view>
       </block>
     </view>
-    <template is="pending-order-change-line" data="{{pendingChange: item.pendingChange}}" />
-    <template is="applied-order-change-line" data="{{appliedChange: item.appliedChange}}" />
+    <template wx:if="{{item.pendingChange}}" is="pending-order-change-line" data="{{pendingChange: item.pendingChange}}" />
+    <template wx:if="{{item.appliedChange}}" is="applied-order-change-line" data="{{appliedChange: item.appliedChange}}" />
     <view wx:for="{{item.routeBlockers}}" wx:for-item="blocker" wx:key="shipment_line_id" class="station-blocker">{{blocker.item_name}}：{{blocker.message}}</view>
-    <template is="operation-note" data="{{notice: item.notice}}" />
+    <template wx:if="{{item.notice.sales_note || item.notice.supervisor_note}}" is="operation-note" data="{{notice: item.notice}}" />
     <view class="station-action">
       <view class="station-labor">
         <view wx:if="{{item.timing}}" class="status-dot pulse"></view>
-        <text>工时 · {{item.laborText}}</text>
+        <text>{{item.laborText}}</text>
       </view>
       <button class="station-button" data-id="{{item.key}}" catchtap="open">{{item.buttonText}}</button>
     </view>

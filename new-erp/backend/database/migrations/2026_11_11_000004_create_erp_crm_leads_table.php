@@ -87,6 +87,8 @@ CREATE TABLE `erp_crm_leads` (
   `customer_promise` text COLLATE utf8mb4_unicode_ci,
   `latest_followup_summary` text COLLATE utf8mb4_unicode_ci,
   PRIMARY KEY (`id`),
+  KEY `erp_crm_leads_status_created_index` (`status`,`created_at`),
+  KEY `erp_crm_leads_customer_pool_index` (`customer_pool`),
   UNIQUE KEY `erp_crm_leads_no_unique` (`lead_no`),
   UNIQUE KEY `erp_crm_leads_legacy_unique` (`legacy_id`),
   KEY `erp_crm_leads_customer_index` (`customer_id`,`status`),

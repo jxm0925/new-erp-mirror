@@ -29,18 +29,19 @@
       <div class="head-actions">
         <el-button size="small" plain icon="el-icon-refresh" class="btn-Head-refresh" :loading="loading || monthLoading || prodLoading || woLoading || batchLoading" @click="reload">刷新数据</el-button>
         <el-button
+          v-if="$can(['production.performance.view', 'production.performance.edit', 'production.performance.manage'])"
           size="small"
           type="success"
           icon="el-icon-s-operation"
           class="btn-theme-create"
           @click="$router.push('/production/performance/templates')"
-        >提成比例模板</el-button>
+        >工序提成模板</el-button>
       </div>
     </header>
 
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>按订单与出库实绩统计工序提成和工时：工时挂在生产出的产品上，随产品出库（或装进整机出库）按比例结算，未出库部分自动结转下月；领用备货半成品或集中开料按实际领用占比核算。</span>
+      <span><b v-if="policy.settlement_trigger_label">{{ policy.settlement_trigger_label }} · </b>{{ policy.rule || '按销售比例或固定计件单价计算工序提成，实际工时独立记录。' }}</span>
     </div>
 
     <div class="perf-main-card">
@@ -66,6 +67,10 @@
                 style="width: 145px"
                 @change="loadMonth"
               />
+              <el-select v-model="monthStage" class="perf-stage-filter" size="small" clearable placeholder="全部阶段" aria-label="所属阶段" @change="loadMonth">
+                <el-option label="全部阶段" value="" />
+                <el-option v-for="stage in stages" :key="stage.id" :value="stage.id" :label="stage.stage_name" />
+              </el-select>
               <el-input
                 v-model="monthKeyword"
                 size="small"
@@ -88,11 +93,20 @@
             </div>
           </div>
 
-          <template v-if="monthData">
+          <div v-if="monthLoading && !monthData" class="month-state" role="status">
+            <i class="el-icon-loading" />
+            <span>正在加载 {{ month }} 月度结算数据…</span>
+          </div>
+          <div v-else-if="monthError" class="month-state" role="alert">
+            <i class="el-icon-warning-outline warn-text" />
+            <span>{{ monthError }}</span>
+            <el-button type="success" size="small" class="btn-theme-create" icon="el-icon-refresh" @click="loadMonth">重新加载</el-button>
+          </div>
+          <template v-else-if="monthData">
             <!-- 月度结转公式总览卡 -->
             <div class="formula-overview-grid">
               <div class="formula-card">
-                <div class="formula-label">上月结转（月初未结）</div>
+                <div class="formula-label">上月结转工时</div>
                 <div class="formula-val">{{ hours(monthData.totals.opening) }} <small>小时</small></div>
                 <div class="formula-sub">往月已完工尚未出库</div>
               </div>
@@ -136,7 +150,7 @@
               <div class="formula-card is-money">
                 <div class="formula-label">本月结算提成合计</div>
                 <div class="formula-val">{{ moneySymbol(monthData.totals.commission) }}</div>
-                <div class="formula-sub">按出库订单折后金额×比例核算</div>
+                <div class="formula-sub">{{ monthData.settlement_trigger_label || '按工序计酬规则核算' }}</div>
               </div>
             </div>
 
@@ -145,37 +159,44 @@
                 <i class="el-icon-warning-outline" />
                 本月客户退货记录（仅记录备查，不自动倒扣工时和提成；售后按责任人手动处理）
               </div>
-              <el-table :data="monthData.returns" size="mini" border>
-                <el-table-column prop="date" label="到货日期" width="115" />
-                <el-table-column prop="no" label="退货单号" min-width="150" />
-                <el-table-column prop="order_no" label="关联订单" min-width="145" />
-                <el-table-column prop="item_name" label="退货商品" min-width="160" show-overflow-tooltip />
-                <el-table-column prop="qty" label="数量" width="85" align="right" />
-                <el-table-column label="发货时对应工单" min-width="175">
+              <el-table ref="returnsTable" :data="monthData.returns" size="mini" border>
+                <el-table-column prop="date" label="到货日期" min-width="84" />
+                <el-table-column prop="no" :label="compact ? '退货单号 / 关联订单' : '退货单号'" min-width="130">
+                  <template slot-scope="{ row }">
+                    <div class="document-no">{{ row.no }}</div>
+                    <div v-if="compact" class="document-no muted">{{ row.order_no }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column v-if="!compact" key="return-order" prop="order_no" label="关联订单" min-width="128" class-name="document-cell" />
+                <el-table-column key="return-item" prop="item_name" label="退货商品" min-width="100" />
+                <el-table-column prop="qty" label="数量" min-width="48" align="right" />
+                <el-table-column label="发货时对应工单" min-width="96">
                   <template slot-scope="{ row }">
                     <span v-for="w in row.work_orders" :key="w.work_order_id" class="emp">
                       <router-link :to="`/production/work-orders/${w.work_order_id}`" class="wo-link">{{ w.work_order_no }}</router-link>
                     </span>
                   </template>
                 </el-table-column>
-                <el-table-column label="工时 / 提成影响" min-width="175">
+                <el-table-column label="工时 / 提成影响" min-width="99">
                   <template slot-scope="{ row }"><span class="muted">{{ row.adjustment_status }}</span></template>
                 </el-table-column>
               </el-table>
             </div>
 
             <el-table
+              v-if="monthData.employees.length"
+              ref="monthTable"
               v-loading="monthLoading"
               :data="filteredMonthEmployees"
               size="small"
               border
               row-key="employee_legacy_id"
               :expand-row-keys="monthExpandedKeys"
-              empty-text="当前月份暂无工时与提成结算数据"
+              empty-text="没有符合筛选条件的人员或工单"
               class="perf-table clickable"
               @row-click="toggleMonthRow"
             >
-              <el-table-column type="expand" width="44">
+              <el-table-column type="expand" width="36">
                 <template slot-scope="{ row }">
                   <div class="sub-detail-panel">
                     <div class="sub-detail-head">
@@ -185,23 +206,29 @@
                       </span>
                       <span class="sub-detail-meta">共 {{ (row.rows || []).length }} 项关联记录</span>
                     </div>
-                    <el-table :data="row.rows" size="mini" border class="inner-sub-table">
-                      <el-table-column label="工单 / 批次（工时挂在产出产品上）" min-width="225">
+                    <el-table :ref="'detail-month-' + row.employee_legacy_id" :data="row.rows" size="mini" border class="inner-sub-table" :key="String(compact)">
+                      <el-table-column label="工单 / 批次与所属阶段" min-width="178">
                         <template slot-scope="{ row: r }">
                           <div class="wo-cell-main">
                             <router-link v-if="r.work_order_id" :to="`/production/work-orders/${r.work_order_id}`" class="wo-link" @click.native.stop>{{ r.work_order_no }}</router-link>
                             <span v-else class="mono-bold">{{ r.work_order_no }}</span>
                             <el-tag size="mini" :type="sourceTagType(r.source_label)" effect="plain">{{ r.source_label }}</el-tag>
                           </div>
-                          <div class="muted" style="margin-top: 2px">{{ r.item_name }} · {{ (r.operations || []).join('、') }}</div>
+                          <div class="muted month-operation">{{ r.item_name }}</div>
+                          <div v-for="(op, index) in r.operation_details" :key="index" class="perf-stage-op">
+                            <span>{{ op.stage_name }}</span>{{ op.operation_name }}
+                            <small v-if="op.pricing_mode" class="op-price">{{ operationPrice(op) }}</small>
+                          </div>
                         </template>
                       </el-table-column>
-                      <el-table-column label="产品出库与在库情况" min-width="235">
+                      <el-table-column label="产品出库与在库情况" min-width="128">
                         <template slot-scope="{ row: r }">
-                          <div>
+                          <div class="month-output">
                             <el-tag size="mini" :type="statusType(r.status_label)" effect="plain">{{ r.status_label }}</el-tag>
-                            <span class="ok-text" style="margin-left: 6px">已出库 <b>{{ r.shipped_qty }}</b></span>
-                            <span class="muted"> / 产出 {{ r.output_qty }}</span>
+                            <span>
+                              <span class="ok-text">已出库 <b>{{ r.shipped_qty }}</b></span>
+                              <span class="muted"> / 产出 {{ r.output_qty }}</span>
+                            </span>
                           </div>
                           <div v-if="r.pending_qty > 0" class="warn-text" style="font-size: 12px; margin-top: 2px">
                             未出库 {{ r.pending_qty }}
@@ -212,36 +239,47 @@
                           </div>
                         </template>
                       </el-table-column>
-                      <el-table-column label="本月出库去向" min-width="165">
+                      <el-table-column label="本月出库去向" min-width="132">
                         <template slot-scope="{ row: r }">
                           <div v-for="(x, i) in (r.shipped_in_month || [])" :key="i" :class="{ 'warn-text': x.type === 'return' }">
-                            {{ x.date }} {{ x.type_label }} {{ x.sales_order_no }} × {{ x.qty }}
+                            {{ x.date }} {{ x.type_label }} <span class="document-no">{{ x.sales_order_no }}</span> <span class="document-no">× {{ x.qty }}</span>
                           </div>
                           <span v-if="!(r.shipped_in_month || []).length" class="muted">本月没有出库</span>
                         </template>
                       </el-table-column>
-                      <el-table-column label="月初未结(h)" width="96" align="right">
-                        <template slot-scope="{ row: r }">{{ hours(r.opening) }}</template>
-                      </el-table-column>
-                      <el-table-column label="本月新做(h)" width="96" align="right">
-                        <template slot-scope="{ row: r }">{{ hours(r.new) }}</template>
-                      </el-table-column>
-                      <el-table-column label="本月结算(h)" width="96" align="right">
+                      <el-table-column v-if="compact" key="month-hours" label="工时（小时）" min-width="108">
                         <template slot-scope="{ row: r }">
-                          <b :class="r.settled < 0 ? 'bad-text' : 'ok-text'">{{ hours(r.settled) }}</b>
+                          <div>月初 {{ hours(r.opening) }}</div>
+                          <div>新做 {{ hours(r.new) }}</div>
+                          <div>结算 {{ hours(r.settled) }}</div>
+                          <div>报废 {{ hours(r.scrap) }}</div>
+                          <div>结转 {{ hours(r.closing) }}</div>
                         </template>
                       </el-table-column>
-                      <el-table-column label="本月报废(h)" width="96" align="right">
-                        <template slot-scope="{ row: r }">
-                          <span :class="r.scrap > 0 ? 'bad-text' : 'muted'">{{ hours(r.scrap) }}</span>
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="结转下月(h)" width="96" align="right">
-                        <template slot-scope="{ row: r }">
-                          <span :class="r.closing > 0 ? 'warn-text' : 'muted'">{{ hours(r.closing) }}</span>
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="提成" width="108" align="right">
+                      <template v-else>
+                        <el-table-column label="月初未结(h)" :render-header="metricHeader" min-width="76" align="right">
+                          <template slot-scope="{ row: r }">{{ hours(r.opening) }}</template>
+                        </el-table-column>
+                        <el-table-column label="本月新做(h)" :render-header="metricHeader" min-width="76" align="right">
+                          <template slot-scope="{ row: r }">{{ hours(r.new) }}</template>
+                        </el-table-column>
+                        <el-table-column label="本月结算(h)" :render-header="metricHeader" min-width="76" align="right">
+                          <template slot-scope="{ row: r }">
+                            <b :class="r.settled < 0 ? 'bad-text' : 'ok-text'">{{ hours(r.settled) }}</b>
+                          </template>
+                        </el-table-column>
+                        <el-table-column label="本月报废(h)" :render-header="metricHeader" min-width="76" align="right">
+                          <template slot-scope="{ row: r }">
+                            <span :class="r.scrap > 0 ? 'bad-text' : 'muted'">{{ hours(r.scrap) }}</span>
+                          </template>
+                        </el-table-column>
+                        <el-table-column label="结转下月(h)" :render-header="metricHeader" min-width="76" align="right">
+                          <template slot-scope="{ row: r }">
+                            <span :class="r.closing > 0 ? 'warn-text' : 'muted'">{{ hours(r.closing) }}</span>
+                          </template>
+                        </el-table-column>
+                      </template>
+                      <el-table-column label="提成" min-width="85" align="right">
                         <template slot-scope="{ row: r }">
                           <b :class="Number(r.commission) < 0 ? 'bad-text' : Number(r.commission) > 0 ? 'ok-text' : 'muted'">
                             {{ moneySymbol(r.commission) }}
@@ -253,7 +291,7 @@
                 </template>
               </el-table-column>
 
-              <el-table-column label="人员" min-width="155">
+              <el-table-column label="人员" min-width="96">
                 <template slot-scope="{ row }">
                   <div class="emp-cell">
                     <span class="emp-avatar">{{ (row.employee_name || '工').slice(0, 1) }}</span>
@@ -262,38 +300,38 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="上月结转（小时）" min-width="135" align="right">
+              <el-table-column label="上月结转（小时）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }">{{ hours(row.opening) }}</template>
               </el-table-column>
-              <el-table-column label="本月新做（小时）" min-width="130" align="right">
+              <el-table-column label="本月新做（小时）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }">{{ hours(row.new) }}</template>
               </el-table-column>
-              <el-table-column label="本月出库结算（小时）" min-width="145" align="right">
+              <el-table-column label="出库结算（小时）" :render-header="metricHeader" min-width="66" align="right">
                 <template slot-scope="{ row }">
                   <b :class="row.settled < 0 ? 'bad-text' : 'ok-text'">{{ hours(row.settled) }}</b>
                 </template>
               </el-table-column>
-              <el-table-column label="本月报废（小时）" min-width="125" align="right">
+              <el-table-column label="本月报废（小时）" :render-header="metricHeader" min-width="59" align="right">
                 <template slot-scope="{ row }">
                   <span :class="row.scrap > 0 ? 'bad-text' : 'muted'">{{ hours(row.scrap) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="结转下月（小时）" min-width="135" align="right">
+              <el-table-column label="结转下月（小时）" :render-header="metricHeader" min-width="59" align="right">
                 <template slot-scope="{ row }">
                   <b :class="row.closing > 0 ? 'warn-text' : 'muted'">{{ hours(row.closing) }}</b>
                 </template>
               </el-table-column>
-              <el-table-column label="返工工时（小时）" min-width="135" align="right">
+              <el-table-column label="返工工时（小时）" :render-header="metricHeader" min-width="59" align="right">
                 <template slot-scope="{ row }">
                   <span :class="row.rework > 0 ? 'bad-text' : 'muted'">{{ row.rework ? hours(row.rework) : '—' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="本月结算提成" min-width="135" align="right">
+              <el-table-column label="结算提成（元）" :render-header="metricHeader" min-width="69" align="right">
                 <template slot-scope="{ row }">
                   <b :class="Number(row.commission) < 0 ? 'bad-text' : 'ok-text'">{{ moneySymbol(row.commission) }}</b>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="110" align="center">
+              <el-table-column label="操作" width="86" align="center">
                 <template slot-scope="{ row }">
                   <el-button type="text" size="small" class="action-btn-green" @click.stop="toggleMonthRow(row)">
                     {{ isMonthRowExpanded(row) ? '收起明细' : '工单明细' }}
@@ -301,7 +339,9 @@
                 </template>
               </el-table-column>
             </el-table>
+            <el-empty v-else class="month-state" :image-size="80" :description="month + ' 暂无员工工时与提成结算明细'" />
           </template>
+          <el-empty v-else class="month-state" :image-size="80" description="请选择核算月份后查询" />
         </el-tab-pane>
 
         <!-- ==================== Tab 2: 本月生产明细 ==================== -->
@@ -329,8 +369,12 @@
                 <el-radio-button label="">全部类别</el-radio-button>
                 <el-radio-button label="finished">只看成品</el-radio-button>
                 <el-radio-button label="semi">半成品 / 集中开料</el-radio-button>
-                <el-radio-button label="packing">试水/包装</el-radio-button>
+                <el-radio-button label="packing">发货执行</el-radio-button>
               </el-radio-group>
+              <el-select v-model="prodStage" class="perf-stage-filter" size="small" clearable placeholder="全部阶段" aria-label="所属阶段" @change="loadProduction">
+                <el-option label="全部阶段" value="" />
+                <el-option v-for="stage in stages" :key="stage.id" :value="stage.id" :label="stage.stage_name" />
+              </el-select>
               <el-input
                 v-model="prodKeyword"
                 size="small"
@@ -379,6 +423,7 @@
             </div>
 
             <el-table
+              ref="productionTable"
               v-loading="prodLoading"
               :data="prodPeople"
               size="small"
@@ -389,7 +434,7 @@
               class="perf-table clickable"
               @row-click="toggleProdRow"
             >
-              <el-table-column type="expand" width="44">
+              <el-table-column type="expand" width="36">
                 <template slot-scope="{ row }">
                   <div class="sub-detail-panel">
                     <div class="sub-detail-head">
@@ -399,8 +444,8 @@
                       </span>
                       <span class="sub-detail-meta">本人每台工时 = 本人累计工时 ÷ 工单投入台数；工单每台工时 = 全部人累计工时 ÷ 投入台数</span>
                     </div>
-                    <el-table :data="row.rows" size="mini" border class="inner-sub-table">
-                      <el-table-column label="类型" width="115" align="center">
+                    <el-table :ref="'detail-production-' + row.employee_legacy_id" :data="row.rows" size="mini" border class="inner-sub-table" :key="String(compact)">
+                      <el-table-column label="类型" min-width="77" align="center">
                         <template slot-scope="{ row: r }">
                           <el-tag
                             size="mini"
@@ -410,36 +455,49 @@
                           <el-tag v-if="r.is_rework" size="mini" type="danger" effect="plain" class="tag">返工</el-tag>
                         </template>
                       </el-table-column>
-                      <el-table-column label="工单 / 批次与参与工序" min-width="220">
+                      <el-table-column label="工单 / 批次与所属阶段" min-width="163">
                         <template slot-scope="{ row: r }">
                           <div class="wo-cell-main">
                             <router-link v-if="r.work_order_id" :to="`/production/work-orders/${r.work_order_id}`" class="wo-link" @click.native.stop>{{ r.work_order_no }}</router-link>
                             <span v-else class="mono-bold">{{ r.work_order_no }}</span>
-                            <span v-if="r.sales_order_no" class="muted"> · {{ r.sales_order_no }}</span>
+                            <span v-if="r.sales_order_no" class="muted document-no">{{ r.sales_order_no }}</span>
                           </div>
-                          <div class="muted" style="margin-top: 2px">{{ r.item_name }} · {{ (r.operations || []).join('、') }}</div>
+                          <div class="muted" style="margin-top: 2px">{{ r.item_name }}</div>
+                          <div v-for="(op, index) in r.operation_details" :key="index" class="perf-stage-op">
+                            <span>{{ op.stage_name }}</span>{{ op.operation_name }}
+                          </div>
                         </template>
                       </el-table-column>
-                      <el-table-column label="本月完工 / 工单数量" width="145" align="right">
+                      <el-table-column label="本月完工 / 工单数量" :render-header="metricHeader" min-width="92" align="right">
                         <template slot-scope="{ row: r }">
                           <template v-if="r.is_rework"><span class="muted">返工不算台数</span></template>
                           <template v-else-if="r.running"><span class="warn-text">开料进行中</span></template>
                           <template v-else><b>{{ qty(r.completed_in_month) }}</b> / {{ qty(r.base_qty) }} {{ r.unit_name }}</template>
                         </template>
                       </el-table-column>
-                      <el-table-column label="本人本月工时(h)" width="120" align="right">
-                        <template slot-scope="{ row: r }"><b class="ok-text">{{ hours(r.my_month_minutes) }}</b></template>
+                      <el-table-column v-if="compact" key="production-hours" label="工时（小时）" min-width="134">
+                        <template slot-scope="{ row: r }">
+                          <div>本月 {{ hours(r.my_month_minutes) }}</div>
+                          <div>累计 {{ hours(r.my_total_minutes) }}</div>
+                          <div>本人每台 {{ unitHours(r.my_minutes_per_unit) }}</div>
+                          <div>全员每台 {{ unitHours(r.wo_minutes_per_unit) }}</div>
+                        </template>
                       </el-table-column>
-                      <el-table-column label="本人累计工时(h)" width="120" align="right">
-                        <template slot-scope="{ row: r }">{{ hours(r.my_total_minutes) }}</template>
-                      </el-table-column>
-                      <el-table-column label="本人每台工时(h)" width="120" align="right">
-                        <template slot-scope="{ row: r }"><b>{{ unitHours(r.my_minutes_per_unit) }}</b></template>
-                      </el-table-column>
-                      <el-table-column label="工单每台工时（全部人）" width="160" align="right">
-                        <template slot-scope="{ row: r }">{{ unitHours(r.wo_minutes_per_unit) }}</template>
-                      </el-table-column>
-                      <el-table-column label="当前进度说明" min-width="165">
+                      <template v-else>
+                        <el-table-column label="本人本月工时(h)" :render-header="metricHeader" min-width="100" align="right">
+                          <template slot-scope="{ row: r }"><b class="ok-text">{{ hours(r.my_month_minutes) }}</b></template>
+                        </el-table-column>
+                        <el-table-column label="本人累计工时(h)" :render-header="metricHeader" min-width="100" align="right">
+                          <template slot-scope="{ row: r }">{{ hours(r.my_total_minutes) }}</template>
+                        </el-table-column>
+                        <el-table-column label="本人每台工时(h)" :render-header="metricHeader" min-width="100" align="right">
+                          <template slot-scope="{ row: r }"><b>{{ unitHours(r.my_minutes_per_unit) }}</b></template>
+                        </el-table-column>
+                        <el-table-column label="工单每台工时（全部人）" :render-header="metricHeader" min-width="107" align="right">
+                          <template slot-scope="{ row: r }">{{ unitHours(r.wo_minutes_per_unit) }}</template>
+                        </el-table-column>
+                      </template>
+                      <el-table-column label="当前进度说明" min-width="122">
                         <template slot-scope="{ row: r }">
                           <span v-if="r.is_rework" class="bad-text">返工工时单列，不进本月工时</span>
                           <span v-else-if="r.running" class="warn-text">开料还没结束，件数结束后计入</span>
@@ -452,7 +510,7 @@
                 </template>
               </el-table-column>
 
-              <el-table-column label="人员" min-width="155">
+              <el-table-column label="人员" min-width="92">
                 <template slot-scope="{ row }">
                   <div class="emp-cell">
                     <span class="emp-avatar">{{ (row.employee_name || '工').slice(0, 1) }}</span>
@@ -460,26 +518,26 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="本月完工成品（台）" min-width="140" align="right">
+              <el-table-column label="完工成品（台）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }"><b class="ok-text">{{ qty(row.finished_units) }}</b></template>
               </el-table-column>
-              <el-table-column label="半成品（件）" min-width="120" align="right">
+              <el-table-column label="半成品（件）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }">{{ qty(row.semi_units) || '—' }}</template>
               </el-table-column>
-              <el-table-column label="集中开料（件）" min-width="125" align="right">
+              <el-table-column label="集中开料（件）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }">{{ qty(row.cut_pieces) || '—' }}</template>
               </el-table-column>
-              <el-table-column label="试水/包装（道）" min-width="120" align="right">
+              <el-table-column label="发货执行（道）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }">{{ row.packing_count || '—' }}</template>
               </el-table-column>
-              <el-table-column label="本月工时（小时）" min-width="135" align="right">
+              <el-table-column label="本月工时（小时）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }"><b class="ok-text">{{ hours(row.month_minutes) }}</b></template>
               </el-table-column>
-              <el-table-column label="返工工时（小时）" min-width="135" align="right">
+              <el-table-column label="返工工时（小时）" :render-header="metricHeader" min-width="61" align="right">
                 <template slot-scope="{ row }"><span :class="row.month_rework_minutes > 0 ? 'bad-text' : 'muted'">{{ row.month_rework_minutes ? hours(row.month_rework_minutes) : '—' }}</span></template>
               </el-table-column>
-              <el-table-column prop="work_order_count" label="参与工单数" width="110" align="right" />
-              <el-table-column label="操作" width="110" align="center">
+              <el-table-column prop="work_order_count" label="参与工单（张）" :render-header="metricHeader" min-width="61" align="right" />
+              <el-table-column label="操作" width="86" align="center">
                 <template slot-scope="{ row }">
                   <el-button type="text" size="small" class="action-btn-green" @click.stop="toggleProdRow(row)">
                     {{ isProdRowExpanded(row) ? '收起明细' : '查看明细' }}
@@ -524,6 +582,10 @@
 
           <div class="perf-toolbar">
             <div class="toolbar-left">
+              <el-select v-model="woStage" class="perf-stage-filter" size="small" clearable placeholder="全部阶段" aria-label="所属阶段" @change="searchWos">
+                <el-option label="全部阶段" value="" />
+                <el-option v-for="stage in stages" :key="stage.id" :value="stage.id" :label="stage.stage_name" />
+              </el-select>
               <el-input
                 v-model="woKeyword"
                 size="small"
@@ -540,28 +602,29 @@
             </div>
           </div>
 
-          <el-table v-loading="woLoading" :data="wos" size="small" border stripe class="perf-table">
-            <el-table-column label="工单 / 开料单号" min-width="175">
+          <el-table ref="workOrdersTable" v-loading="woLoading" :data="wos" size="small" border stripe class="perf-table">
+            <el-table-column label="工单 / 开料单号" min-width="126">
               <template slot-scope="{ row }">
                 <div class="wo-cell-main">
                   <router-link v-if="row.work_order_id" :to="`/production/work-orders/${row.work_order_id}`" class="wo-link">{{ row.work_order_no }}</router-link>
                   <span v-else class="mono-bold">{{ row.work_order_no }}</span>
                   <el-tag size="mini" :type="sourceTagType(row.source_label)" effect="plain">{{ row.source_label }}</el-tag>
+                  <span v-if="row.stage_name" class="muted">{{ row.stage_name }}</span>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="产品 / 关联订单" min-width="170" show-overflow-tooltip>
+            <el-table-column label="产品 / 关联订单" min-width="132">
               <template slot-scope="{ row }">
                 <div class="item-primary">{{ row.item_name }}</div>
-                <div class="item-sub muted">{{ row.sales_order_no ? `订单：${row.sales_order_no}` : '库存备货 / 公共开料' }}</div>
+                <div class="item-sub muted"><span v-if="row.sales_order_no" class="document-no">{{ row.sales_order_no }}</span><template v-else>库存备货 / 公共开料</template></div>
               </template>
             </el-table-column>
-            <el-table-column label="出库状态" width="110" align="center">
+            <el-table-column label="出库状态" min-width="92" align="center">
               <template slot-scope="{ row }">
                 <el-tag size="mini" :type="statusType(row.status_label)" effect="plain">{{ row.status_label }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="产出与实物去向分布" min-width="260">
+            <el-table-column label="产出与实物去向分布" min-width="120">
               <template slot-scope="{ row }">
                 <div class="dest-pills">
                   <span class="dest-pill">产出 <b>{{ row.output_qty }}</b></span>
@@ -573,23 +636,33 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="总工时(h)" width="105" align="right">
-              <template slot-scope="{ row }">{{ hours(row.labor_minutes) }}</template>
-            </el-table-column>
-            <el-table-column label="已结算(h)" width="105" align="right">
-              <template slot-scope="{ row }"><b class="ok-text">{{ hours(row.settled_minutes) }}</b></template>
-            </el-table-column>
-            <el-table-column label="报废工时(h)" width="100" align="right">
+            <el-table-column v-if="compact" key="work-hours" label="工时（小时）" min-width="90">
               <template slot-scope="{ row }">
-                <span :class="row.scrap_minutes > 0 ? 'bad-text' : 'muted'">{{ row.scrap_minutes ? hours(row.scrap_minutes) : '—' }}</span>
+                <div>合计 {{ hours(row.labor_minutes) }}</div>
+                <div>已结 {{ hours(row.settled_minutes) }}</div>
+                <div>报废 {{ hours(row.scrap_minutes) }}</div>
+                <div>未结 {{ hours(row.unsettled_minutes) }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="未结算(h)" width="105" align="right">
-              <template slot-scope="{ row }">
-                <b :class="row.unsettled_minutes > 0 ? 'warn-text' : 'muted'">{{ hours(row.unsettled_minutes) }}</b>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="100" align="center">
+            <template v-else>
+              <el-table-column label="总工时(h)" :render-header="metricHeader" min-width="82" align="right">
+                <template slot-scope="{ row }">{{ hours(row.labor_minutes) }}</template>
+              </el-table-column>
+              <el-table-column label="已结算(h)" :render-header="metricHeader" min-width="82" align="right">
+                <template slot-scope="{ row }"><b class="ok-text">{{ hours(row.settled_minutes) }}</b></template>
+              </el-table-column>
+              <el-table-column label="报废工时(h)" :render-header="metricHeader" min-width="82" align="right">
+                <template slot-scope="{ row }">
+                  <span :class="row.scrap_minutes > 0 ? 'bad-text' : 'muted'">{{ row.scrap_minutes ? hours(row.scrap_minutes) : '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="未结算(h)" :render-header="metricHeader" min-width="82" align="right">
+                <template slot-scope="{ row }">
+                  <b :class="row.unsettled_minutes > 0 ? 'warn-text' : 'muted'">{{ hours(row.unsettled_minutes) }}</b>
+                </template>
+              </el-table-column>
+            </template>
+            <el-table-column label="操作" width="95" align="center">
               <template slot-scope="{ row }">
                 <el-button type="text" size="small" class="action-btn-green" icon="el-icon-connection" @click="showBatch(row.work_order_no)">查看去向</el-button>
               </template>
@@ -626,14 +699,14 @@
               <div class="kpi-desc">当前页展示 {{ filteredOrders.length }} 单（点击显示全部）</div>
             </div>
             <div class="perf-kpi-card is-green" :class="{ 'is-active-filter': orderStatusFilter === 'settleable' }" @click="orderStatusFilter = orderStatusFilter === 'settleable' ? '' : 'settleable'">
-              <div class="kpi-title">本页已发货可结算</div>
+              <div class="kpi-title">本页可结算</div>
               <div class="kpi-value">{{ orderPageSummary.settleableCount }} <small>单</small></div>
-              <div class="kpi-desc">订单商品已全部发货完成</div>
+              <div class="kpi-desc">{{ policy.settlement_trigger_label || '已满足结算条件' }}</div>
             </div>
             <div class="perf-kpi-card is-amber" :class="{ 'is-active-filter': orderStatusFilter === 'estimated' }" @click="orderStatusFilter = orderStatusFilter === 'estimated' ? '' : 'estimated'">
-              <div class="kpi-title">本页待出库预估</div>
+              <div class="kpi-title">本页暂不可结算</div>
               <div class="kpi-value">{{ orderPageSummary.estimatedCount }} <small>单</small></div>
-              <div class="kpi-desc">仍在生产或部分发货</div>
+              <div class="kpi-desc">未达结算条件或提成待配置</div>
             </div>
             <div class="perf-kpi-card">
               <div class="kpi-title">本页订单归集总工时</div>
@@ -656,8 +729,8 @@
               />
               <el-select v-model="orderStatusFilter" size="small" placeholder="本页状态筛选" clearable style="width: 170px">
                 <el-option label="全部状态" value="" />
-                <el-option label="已全部发货（可结算）" value="settleable" />
-                <el-option label="待出库（预估）" value="estimated" />
+                <el-option label="可结算" value="settleable" />
+                <el-option label="暂不可结算" value="estimated" />
                 <el-option label="含待处理提醒" value="issues" />
               </el-select>
               <el-button size="small" type="success" class="btn-theme-create" icon="el-icon-search" @click="search">查询</el-button>
@@ -666,6 +739,7 @@
           </div>
 
           <el-table
+            ref="ordersTable"
             v-loading="loading"
             :data="filteredOrders"
             size="small"
@@ -675,44 +749,74 @@
             class="perf-table clickable"
             @row-click="openOrder"
           >
-            <el-table-column prop="sales_order_no" label="订单号" width="155" fixed="left">
-              <template slot-scope="{ row }">
-                <span class="mono-bold">{{ row.sales_order_no }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="customer_name" label="客户名称" min-width="150" show-overflow-tooltip />
-            <el-table-column prop="order_date" label="下单日期" width="115">
-              <template slot-scope="{ row }">{{ row.order_date || '—' }}</template>
-            </el-table-column>
-            <el-table-column label="结算状态" width="165" align="center">
-              <template slot-scope="{ row }">
-                <el-tag size="mini" :type="row.status === 'settleable' ? 'success' : 'warning'" effect="plain">
-                  {{ row.status_label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="商品金额" width="130" align="right">
-              <template slot-scope="{ row }">{{ moneySymbol(row.goods_amount) }}</template>
-            </el-table-column>
-            <el-table-column label="提成合计" width="130" align="right">
-              <template slot-scope="{ row }"><b class="ok-text">{{ moneySymbol(row.performance_amount) }}</b></template>
-            </el-table-column>
-            <el-table-column label="工时（小时）" width="115" align="right">
-              <template slot-scope="{ row }">{{ hours(row.labor_minutes) }}</template>
-            </el-table-column>
-            <el-table-column label="返工工时" width="95" align="right">
-              <template slot-scope="{ row }"><span :class="row.rework_minutes > 0 ? 'bad-text' : 'muted'">{{ row.rework_minutes ? hours(row.rework_minutes) : '—' }}</span></template>
-            </el-table-column>
-            <el-table-column prop="employee_count" label="参与人数" width="90" align="right">
-              <template slot-scope="{ row }">{{ row.employee_count }} 人</template>
-            </el-table-column>
-            <el-table-column label="待处理提醒" width="105" align="center">
-              <template slot-scope="{ row }">
-                <el-tag v-if="row.issue_count" size="mini" type="warning" effect="plain">{{ row.issue_count }} 项</el-tag>
-                <span v-else class="muted">—</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="84" fixed="right" align="center">
+            <template v-if="compact">
+              <el-table-column key="order-summary" label="订单 / 客户" min-width="144">
+                <template slot-scope="{ row }">
+                  <div class="mono-bold">{{ row.sales_order_no }}</div>
+                  <div>{{ row.customer_name }}</div>
+                  <div>{{ row.order_date }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column key="order-status" label="结算状态 / 提醒" min-width="112">
+                <template slot-scope="{ row }">
+                  <div>{{ row.status_label }}</div>
+                  <div v-if="row.issue_count" class="warn-text">待处理 {{ row.issue_count }} 项</div>
+                </template>
+              </el-table-column>
+              <el-table-column key="order-amount" label="金额 / 提成" min-width="120" align="right">
+                <template slot-scope="{ row }">
+                  <div>{{ moneySymbol(row.goods_amount) }}</div>
+                  <b class="ok-text">{{ moneySymbol(row.performance_amount) }}</b>
+                </template>
+              </el-table-column>
+              <el-table-column key="order-hours" label="工时（小时） / 参与" min-width="128">
+                <template slot-scope="{ row }">
+                  <div>正常 {{ hours(row.labor_minutes) }}</div>
+                  <div>返工 {{ hours(row.rework_minutes) }}</div>
+                  <div>{{ row.employee_count }} 人</div>
+                </template>
+              </el-table-column>
+            </template>
+            <template v-else>
+              <el-table-column prop="sales_order_no" label="订单号" min-width="139" fixed="left">
+                <template slot-scope="{ row }">
+                  <span class="mono-bold">{{ row.sales_order_no }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="customer_name" label="客户名称" min-width="120" />
+              <el-table-column prop="order_date" label="下单日期" min-width="96">
+                <template slot-scope="{ row }">{{ row.order_date || '—' }}</template>
+              </el-table-column>
+              <el-table-column label="结算状态" min-width="113" align="center">
+                <template slot-scope="{ row }">
+                  <el-tag size="mini" :type="row.status === 'settleable' ? 'success' : 'warning'" effect="plain" disable-transitions>
+                    {{ row.status_label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="商品金额" min-width="90" align="right">
+                <template slot-scope="{ row }">{{ moneySymbol(row.goods_amount) }}</template>
+              </el-table-column>
+              <el-table-column label="已产生提成" min-width="79" align="right">
+                <template slot-scope="{ row }"><b class="ok-text">{{ moneySymbol(row.performance_amount) }}</b></template>
+              </el-table-column>
+              <el-table-column label="工时（小时）" :render-header="metricHeader" min-width="76" align="right">
+                <template slot-scope="{ row }">{{ hours(row.labor_minutes) }}</template>
+              </el-table-column>
+              <el-table-column label="返工工时" min-width="65" align="right">
+                <template slot-scope="{ row }"><span :class="row.rework_minutes > 0 ? 'bad-text' : 'muted'">{{ row.rework_minutes ? hours(row.rework_minutes) : '—' }}</span></template>
+              </el-table-column>
+              <el-table-column prop="employee_count" label="参与人数" min-width="60" align="right">
+                <template slot-scope="{ row }">{{ row.employee_count }} 人</template>
+              </el-table-column>
+              <el-table-column label="待处理提醒" min-width="78" align="center">
+                <template slot-scope="{ row }">
+                  <el-tag v-if="row.issue_count" size="mini" type="warning" effect="plain">{{ row.issue_count }} 项</el-tag>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
+            </template>
+            <el-table-column label="操作" width="80" fixed="right" align="center">
               <template slot-scope="{ row }">
                 <el-button type="text" size="small" class="action-btn-green" icon="el-icon-view" title="提成与工时明细" @click.stop="openOrder(row)">
                   明细
@@ -820,21 +924,21 @@
               </div>
             </div>
 
-            <el-table :data="batch.usage" size="small" border empty-text="这批还没有被领用或发货" class="perf-table">
-              <el-table-column prop="type_label" label="去向类型" min-width="140" />
-              <el-table-column label="去向工单 / 发货单" min-width="160">
+            <el-table ref="batchTable" :data="batch.usage" size="small" border empty-text="这批还没有被领用或发货" class="perf-table">
+              <el-table-column prop="type_label" label="去向类型" min-width="118" />
+              <el-table-column label="去向工单 / 发货单" min-width="124">
                 <template slot-scope="{ row }">
                   <router-link v-if="row.target_work_order_id" :to="`/production/work-orders/${row.target_work_order_id}`" class="wo-link">{{ row.target }}</router-link>
                   <span v-else class="mono-bold">{{ row.target }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="关联订单" min-width="145">
+              <el-table-column label="关联订单" min-width="127">
                 <template slot-scope="{ row }">
-                  {{ row.sales_order_no || (row.type === 'consumed' ? '备货（未关联订单）' : '—') }}
+                  <span v-if="row.sales_order_no" class="document-no">{{ row.sales_order_no }}</span><template v-else>{{ row.type === 'consumed' ? '备货（未关联订单）' : '—' }}</template>
                 </template>
               </el-table-column>
-              <el-table-column prop="qty" label="数量" width="90" align="right" />
-              <el-table-column label="出库结算情况" min-width="190">
+              <el-table-column prop="qty" label="数量" min-width="50" align="right" />
+              <el-table-column label="出库结算情况" min-width="124">
                 <template slot-scope="{ row }">
                   <el-tag size="mini" :type="row.shipped ? 'success' : (row.shipped_qty > 0 ? 'warning' : 'info')" effect="plain">
                     {{ row.status_label }}
@@ -845,7 +949,7 @@
                   </span>
                 </template>
               </el-table-column>
-              <el-table-column label="对应工时（小时）" width="140" align="right">
+              <el-table-column label="对应工时（小时）" min-width="110" align="right">
                 <template slot-scope="{ row }"><b>{{ hours(row.labor_minutes) }}</b></template>
               </el-table-column>
             </el-table>
@@ -889,8 +993,8 @@
               </div>
               <div class="d-kpi-sub">
                 <template v-if="isOrderSettled">{{ detail.share_settlement.settled_by_name || '管理员' }} {{ String(detail.share_settlement.settled_at || '').slice(0, 16) }} 确认</template>
-                <template v-else-if="detail.status === 'settleable'">可调整协同人比例后确认结算</template>
-                <template v-else>全部发完货才可调整和结算</template>
+                <template v-else-if="detail.status === 'settleable'">{{ canAdjustOrderShares ? '可调整人员比例后确认结算' : '已满足结算条件' }}</template>
+                <template v-else>{{ detail.settlement_trigger_label }}</template>
               </div>
             </div>
             <div class="dialog-kpi-item">
@@ -903,9 +1007,9 @@
               </div>
             </div>
             <div class="dialog-kpi-item is-green">
-              <div class="d-kpi-label">订单提成合计</div>
+              <div class="d-kpi-label">已产生提成合计</div>
               <div class="d-kpi-val ok-text">{{ orderAmountVisible ? moneySymbol(detail.totals.performance_amount) : '已隐藏' }}</div>
-              <div class="d-kpi-sub">含整机、半成品与发货包装</div>
+              <div class="d-kpi-sub">{{ detail.share_settlement && detail.share_settlement.previous_settled ? '累计金额，含已确认部分' : detail.settlement_trigger_label }}</div>
             </div>
             <div class="dialog-kpi-item">
               <div class="d-kpi-label">本单归集总工时</div>
@@ -921,16 +1025,16 @@
 
           <el-alert
             v-if="isOrderSettled"
-            title="本单提成已确认结算，所有人员分摊比例已锁定，不能再调整；后续修改全局分摊规则也不会影响本单。"
+            title="当前可结算部分已确认，人员分摊比例已锁定。"
             type="info"
             :closable="false"
             show-icon
             class="issue-alert"
           />
           <el-alert
-            v-else-if="detail.status !== 'settleable'"
-            title="本单尚未全部发货或仍有未配置提成的工序，当前金额为预估值；全部发货且无阻塞后才可调整比例和确认结算。"
-            type="warning"
+            v-if="detail.rule"
+            :title="[detail.settlement_trigger_label, detail.rule].filter(Boolean).join(' · ')"
+            :type="detail.status === 'settleable' || isOrderSettled ? 'info' : 'warning'"
             :closable="false"
             show-icon
             class="issue-alert"
@@ -986,7 +1090,7 @@
 
           <div class="dialog-sec-head">
             <span class="sec-bar" />
-            <span class="sec-txt">按订单商品行追溯（整机工单、库存半成品与发货包装明细）</span>
+            <span class="sec-txt">按订单商品行追溯（整机工单、库存半成品与发货作业明细）</span>
           </div>
           <div v-for="line in detail.lines" :key="line.sales_order_line_id" class="line-box">
             <div class="line-head">
@@ -999,7 +1103,7 @@
                 <span>数量：<b>{{ line.qty }}</b></span>
                 <span v-if="orderAmountVisible">金额：<b>{{ moneySymbol(line.amount) }}</b></span>
                 <span class="ok-text">已出库：<b>{{ line.shipped_qty }}</b></span>
-                <span v-if="line.pending_qty > 0" class="warn-text">未出库：<b>{{ line.pending_qty }}</b>（预估）</span>
+                <span v-if="line.pending_qty > 0" class="warn-text">未出库：<b>{{ line.pending_qty }}</b></span>
                 <span v-if="line.returned_qty > 0" class="bad-text">退货：<b>{{ line.returned_qty }}</b>（仅记录）</span>
               </div>
             </div>
@@ -1018,27 +1122,32 @@
                   </div>
                   <div v-else-if="row.kind === 'note'" :style="{ paddingLeft: Math.min(row.level + 1, 5) * 12 + 'px' }" class="note">{{ detailRowText(row) }}</div>
                   <div v-else :style="{ paddingLeft: Math.min(row.level + 1, 5) * 12 + 'px' }">
+                    <span v-if="row.stage_name" class="perf-stage-label">{{ row.stage_name }}</span>
                     <b>{{ row.operation_name }}</b>
-                    <span v-if="row.shipment_no" class="muted">（{{ row.shipment_no }}）</span>
+                    <span v-if="row.shipment_no" class="muted document-no">{{ row.shipment_no }}</span>
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="用量 / 产出" width="92" align="right">
+              <el-table-column label="用量/产出" width="90" align="right">
                 <template slot-scope="{ row }">
                   <span v-if="row.kind === 'wo' && row.output_qty !== undefined">{{ row.used_qty }} / {{ row.output_qty }}</span>
+                  <span v-else-if="row.kind === 'op' && row.pricing_mode === 'fixed_piece_rate' && row.effective_qty != null">{{ row.effective_qty }} 件</span>
                 </template>
               </el-table-column>
-              <el-table-column label="提成比例" width="78" align="right">
+              <el-table-column label="计酬方式" width="128" align="right">
                 <template slot-scope="{ row }">
-                  <span v-if="row.kind === 'op'">{{ row.performance_rate === null ? '不计' : pct(row.performance_rate, 2) }}</span>
+                  <span v-if="row.kind === 'op'">{{ operationPrice(row) }}</span>
                 </template>
               </el-table-column>
               <el-table-column v-if="orderAmountVisible" label="工序提成" width="96" align="right">
                 <template slot-scope="{ row }">
-                  <b v-if="row.kind === 'op'" class="ok-text">{{ moneySymbol(row.performance_pool_amount) }}</b>
+                  <template v-if="row.kind === 'op'">
+                    <span v-if="row.estimated_pool && Number(row.performance_pool_amount) > 0" class="warn-text">预计 {{ moneySymbol(row.performance_pool_amount) }}</span>
+                    <b v-else class="ok-text">{{ moneySymbol(row.performance_pool_amount) }}</b>
+                  </template>
                 </template>
               </el-table-column>
-              <el-table-column label="本单 / 批次工时(h)" width="134" align="right">
+              <el-table-column label="本单/批次工时(h)" width="126" align="right">
                 <template slot-scope="{ row }">
                   <span v-if="row.kind === 'op'">{{ hours(row.labor_minutes) }} / {{ hours(row.labor_minutes_total) }}</span>
                 </template>
@@ -1063,7 +1172,7 @@
                       effect="plain"
                       class="tag"
                     >
-                      {{ shareModeLabel(row.share_mode) }}
+                      {{ shareModeLabel(row) }}
                     </el-tag>
                     <el-button
                       v-if="canAdjustOrderShares && row.share_adjustable && row.share_source"
@@ -1090,7 +1199,7 @@
             已确认结算：{{ detail.share_settlement.settled_by_name || '管理员' }} {{ String(detail.share_settlement.settled_at || '').slice(0, 16) }}
           </template>
           <template v-else-if="detail && canAdjustOrderShares">
-            确认结算后本单所有人员比例锁定，不能再调整
+            确认后，本次结算的人员比例将锁定
           </template>
         </span>
         <span class="footer-right-actions">
@@ -1127,7 +1236,7 @@
           <div class="dialog-kpi-item is-green">
             <div class="d-kpi-label">本道工序提成</div>
             <div class="d-kpi-val ok-text">{{ orderAmountVisible ? moneySymbol(adjustDialog.row.performance_pool_amount) : '已隐藏' }}</div>
-            <div class="d-kpi-sub">提成比例 {{ adjustDialog.row.performance_rate === null ? '不计' : pct(adjustDialog.row.performance_rate, 2) }}</div>
+            <div class="d-kpi-sub">{{ operationPrice(adjustDialog.row) }}</div>
           </div>
           <div class="dialog-kpi-item">
             <div class="d-kpi-label">分摊规则</div>
@@ -1165,7 +1274,7 @@
           </el-table-column>
           <el-table-column v-if="orderAmountVisible" label="预计提成金额" width="120" align="right">
             <template slot-scope="{ row }">
-              <b class="ok-text">{{ adjustPreviewMoney(row.percent) }}</b>
+              <b class="ok-text">{{ adjustPreviewMoney(row) }}</b>
             </template>
           </el-table-column>
           <el-table-column label="本单工时" width="90" align="right">
@@ -1180,7 +1289,7 @@
             <span v-if="adjustValidationError" class="bad-text" style="margin-left: 10px">{{ adjustValidationError }}</span>
           </div>
           <el-button type="text" size="mini" class="action-btn-green" :disabled="adjustDialog.saving" @click="resetAdjustToRule">
-            恢复按规则平分
+            恢复规则比例
           </el-button>
         </div>
 
@@ -1191,7 +1300,7 @@
             type="textarea"
             :rows="2"
             maxlength="500"
-            placeholder="请说明为什么要调整协同人比例（必填），例如：李强负责木箱钉装，工作量较大"
+            placeholder="请说明调整人员比例的原因（必填）"
             :disabled="adjustDialog.saving"
           />
         </div>
@@ -1229,19 +1338,19 @@
     >
       <div v-if="detail" class="settle-dlg-body">
         <p class="settle-line">
-          订单 <b>{{ detail.order.sales_order_no }}</b><template v-if="orderAmountVisible"> 提成合计 <b class="ok-text">{{ moneySymbol(detail.totals.performance_amount) }}</b></template>，共 <b>{{ (detail.employees || []).length }}</b> 人。
+          订单 <b>{{ detail.order.sales_order_no }}</b><template v-if="orderAmountVisible"> 累计提成 <b class="ok-text">{{ moneySymbol(detail.totals.performance_amount) }}</b></template>，共 <b>{{ (detail.employees || []).length }}</b> 人。
         </p>
         <p v-if="adjustedOpNames.length" class="settle-sub">
           其中 {{ adjustedOpNames.length }} 道工序已人工调整比例（{{ adjustedOpNames.join('、') }}）。
         </p>
         <p v-else class="settle-sub">
-          本单所有工序均按当前分摊规则计算，未做人工调整。
+          本次未调整人员比例。
         </p>
         <el-alert
           type="warning"
           :closable="false"
           show-icon
-          title="确认后本单所有比例锁定，不能再调整；分摊规则以后修改也不影响本单。"
+          :title="(detail.settlement_trigger_label || '确认结算') + '。本次确认的人员比例将锁定，后续修改规则不影响已确认部分。'"
         />
       </div>
       <span slot="footer" class="dialog-footer">
@@ -1258,7 +1367,10 @@
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { listPerformanceOrders, getPerformanceOrder, getPerformanceBatch, getPerformanceMonth, getPerformanceProduction, listPerformanceWorkOrders, adjustOrderPerformanceShare, settleOrderPerformanceShare } from '../../../api/erp/production'
+import { pricingText } from '@/utils/performance-pricing'
 import SalesOrderChangeLabor from '@/components/sales/SalesOrderChangeLabor.vue'
+
+const isCompact = () => window.innerWidth <= 1320
 
 const currentMonth = () => {
   const d = new Date()
@@ -1288,9 +1400,18 @@ export default {
     return {
       tab: 'month',
       month,
+      compact: isCompact(),
+      stages: [],
+      monthStage: '',
+      prodStage: '',
+      woStage: '',
+      prodRequest: 0,
+      woRequest: 0,
       monthKeyword: '',
       monthData: null,
       monthLoading: false,
+      monthError: '',
+      monthRequest: 0,
       monthExpandedKeys: [],
       prodData: null,
       prodLoading: false,
@@ -1309,6 +1430,7 @@ export default {
       keyword: '',
       orderStatusFilter: '',
       orders: [],
+      orderPolicy: {},
       total: 0,
       page: 1,
       orderPerPage: 10,
@@ -1324,6 +1446,9 @@ export default {
     }
   },
   computed: {
+    policy() {
+      return this.tab === 'month' && this.monthData ? this.monthData : this.orderPolicy
+    },
     orderAmountVisible() {
       return this.detail?.amount_visible === true
     },
@@ -1350,15 +1475,16 @@ export default {
       return this.allDetailOperationRows.filter(op => op.share_mode === 'adjusted' && op.share_adjustment).map(op => {
         const title = op.shipment_no ? `${op.operation_name}（${op.shipment_no}）` : op.operation_name
         const who = op.share_adjustment.adjusted_by_name || '管理员'
-        return `${title} 已由 ${who} 调整协同人比例。原因：${op.share_adjustment.reason}`
+        return `${title} 已由 ${who} 调整人员比例。原因：${op.share_adjustment.reason}`
       })
     },
     adjustRuleSummary() {
+      if (this.adjustDialog.row?.rule_share_mode === 'labor_minutes') return '按实际工时分摊'
       if (!this.adjustDialog.hasFixedOwner) return '全部参与人平分'
       return `负责人 ${this.adjustDialog.ownerPct}% · 其余平分`
     },
     adjustExpectedCollabPct() {
-      return Number((100 - (this.adjustDialog.hasFixedOwner ? this.adjustDialog.ownerPct : 0)).toFixed(2))
+      return (10000 - (this.adjustDialog.hasFixedOwner ? this.adjustDialog.row.adjustment_policy.owner_basis_points : 0)) / 100
     },
     adjustActualEditablePct() {
       const editable = (this.adjustDialog.rows || []).filter(r => !r.locked)
@@ -1375,13 +1501,28 @@ export default {
         const val = Number(text)
         if (!Number.isFinite(val) || val < 0 || val > 100) return '个人比例必须在 0% 到 100% 之间'
       }
-      const totalScaled = rows.reduce((acc, r) => acc + Math.round(Number(r.percent || 0) * 100), 0)
+      const totalScaled = rows.reduce((acc, r) => acc + (r.locked ? this.adjustDialog.row.adjustment_policy.owner_basis_points : Math.round(Number(r.percent || 0) * 100)), 0)
       if (totalScaled !== 10000) {
         const diff = Number(((totalScaled - 10000) / 100).toFixed(2))
         const label = this.adjustDialog.hasFixedOwner ? `协同人比例合计必须等于 ${this.adjustExpectedCollabPct}%` : '所有参与人比例合计必须等于 100%'
         return `${label}，当前${diff > 0 ? '多了 ' + diff : '少了 ' + Math.abs(diff)}%`
       }
       return ''
+    },
+    adjustedShares() {
+      const { rows, row } = this.adjustDialog
+      if (!row || this.adjustValidationError) return []
+      // 既有负责人占比可能精确到小数点后 8 位。锁定值不按展示基点取整，差额由末位有效协同人承接。
+      const units = rows.map(person => person.locked
+        ? Math.round(Number(row.owner_share_ratio) * 100000000)
+        : Math.round(Number(person.percent) * 100) * 10000)
+      const difference = 100000000 - units.reduce((sum, n) => sum + n, 0)
+      for (let i = units.length - 1; difference && i >= 0; i--) {
+        if (rows[i].locked || units[i] + difference < 0) continue
+        units[i] += difference
+        break
+      }
+      return rows.map((r, i) => ({ employee_legacy_id: r.employee_legacy_id, share_ratio: (units[i] / 100000000).toFixed(8) }))
     },
     activeTabLabel() {
       return TAB_LABELS[this.tab] || '提成与工时统计'
@@ -1460,6 +1601,7 @@ export default {
   },
   watch: {
     tab(v) {
+      this.layoutVisibleTables()
       if (v === 'wos' && !this.woLoaded) this.loadWos()
       if (v === 'production' && (!this.prodData || this.prodData.month !== this.month)) this.loadProduction()
       if (v === 'month' && (!this.monthData || this.monthData.month !== this.month)) this.loadMonth()
@@ -1475,18 +1617,58 @@ export default {
     this.loadMonth()
     this.loadOrders()
   },
+  mounted() {
+    window.addEventListener('resize', this.updateLayout)
+  },
+  beforeDestroy() {
+    window.removeEventListener('resize', this.updateLayout)
+    window.cancelAnimationFrame(this.layoutFrame)
+  },
   methods: {
-    shareModeLabel(mode) {
-      return { rule: '按分摊规则', adjusted: '已人工调整', settled: '已确认结算', labor: '按工时分' }[mode] || '按分摊规则'
+    updateLayout() {
+      if (this.layoutFrame) return
+      this.layoutFrame = window.requestAnimationFrame(() => {
+        this.layoutFrame = null
+        this.compact = isCompact()
+        this.layoutVisibleTables()
+      })
+    },
+    layoutVisibleTables() {
+      // 先让父表的列切换和宽度生效，再按展开单元格的新宽度布局明细。隐藏页签显示时再计算。
+      const layout = details => {
+        Object.entries(this.$refs).forEach(([name, table]) => {
+          if (name.startsWith('detail-') === details && table?.doLayout && table.$el.offsetWidth) table.doLayout()
+        })
+      }
+      this.$nextTick(() => {
+        layout(false)
+        this.$nextTick(() => layout(true))
+      })
+    },
+    metricHeader(h, { column }) {
+      // 保持数字表头和单位各自完整，避免窄列把括号或“小时”拆开。
+      const parts = column.label.split(/(?=[（(])| \/ /)
+      return h('span', { class: 'metric-heading' }, parts.map(part => h('span', part)))
+    },
+    operationPrice(row) {
+      if (row.pricing_mode === 'mixed') return [...new Set((row.pricing_details || []).map(pricingText))].join('、')
+      return pricingText(row)
+    },
+    shareModeLabel(row) {
+      const scope = { global: '全厂', stage: '阶段', operation: '工序' }[row.rule_scope]
+      const mode = { owner_ratio_remainder_equal: '负责人固定', equal: '平分', labor_minutes: '按工时' }[row.rule_share_mode]
+      const label = mode ? [scope, mode].filter(Boolean).join(' · ') : '按分摊规则'
+      return { adjusted: '已人工调整', settled: '已确认结算', labor: '按工时分' }[row.share_mode] || label
     },
     openAdjustDialog(row, line) {
       if (!this.canAdjustOrderShares || !row.share_adjustable || !row.share_source) return
       const policy = row.adjustment_policy
       if (!policy) return this.$message.warning('分成信息尚未加载，请刷新订单详情后重试')
+      const ownerPct = policy.has_fixed_owner ? Number((Number(row.owner_share_ratio) * 100).toFixed(6)) : 0
       const rows = policy.rows.map(employee => ({
         ...employee,
-        system_percent: String(employee.system_basis_points / 100),
-        percent: String(employee.basis_points / 100)
+        system_percent: String(employee.locked ? ownerPct : employee.system_basis_points / 100),
+        percent: String(employee.locked ? ownerPct : employee.basis_points / 100)
       }))
       this.adjustDialog = {
         open: true,
@@ -1495,7 +1677,7 @@ export default {
         itemName: (line && (line.product_name || line.item_name)) || '',
         row,
         hasFixedOwner: policy.has_fixed_owner,
-        ownerPct: policy.owner_basis_points / 100,
+        ownerPct,
         rows,
         reason: (row.share_adjustment && row.share_adjustment.reason) || '',
       }
@@ -1505,12 +1687,11 @@ export default {
         r.percent = r.system_percent
       })
     },
-    adjustPreviewMoney(percentText) {
+    adjustPreviewMoney(person) {
       const pool = this.adjustDialog.row && this.adjustDialog.row.performance_pool_amount
       if (pool === null || pool === undefined) return '—'
-      const p = Number(percentText)
-      if (!Number.isFinite(p)) return '—'
-      return '¥' + displayMoney((Number(pool) * p) / 100)
+      const share = this.adjustedShares.find(item => item.employee_legacy_id === person.employee_legacy_id)
+      return share ? '¥' + displayMoney(Number(pool) * Number(share.share_ratio)) : '—'
     },
     async submitAdjustShares() {
       if (!this.detail || !this.adjustDialog.row || this.adjustDialog.saving || this.adjustValidationError) return
@@ -1518,11 +1699,7 @@ export default {
       if (!reason) return this.$message.warning('请填写调整原因')
       const source = this.adjustDialog.row.share_source
       const expectedVersion = (this.adjustDialog.row.share_adjustment && this.adjustDialog.row.share_adjustment.version_no) || 0
-      // 用整数缩放避免浮点误差，并保证最后一位协同人精确补齐至 1.00000000
-      const shares = this.adjustDialog.rows.map(r => ({
-        employee_legacy_id: r.employee_legacy_id,
-        share_ratio: (Math.round(Number(r.percent) * 100) / 10000).toFixed(8),
-      }))
+      const shares = this.adjustedShares
       this.adjustDialog.saving = true
       try {
         await adjustOrderPerformanceShare(this.detail.order.id, {
@@ -1546,7 +1723,7 @@ export default {
       this.settleDialog.saving = true
       try {
         await settleOrderPerformanceShare(this.detail.order.id)
-        this.$message.success('订单提成已确认结算并锁定')
+        this.$message.success('本次提成已确认结算并锁定')
         this.settleDialog.open = false
         await this.reloadOrderDetail()
         this.loadOrders()
@@ -1581,20 +1758,30 @@ export default {
     },
     async loadMonth(options) {
       if (!this.month) return
+      const request = ++this.monthRequest
+      if (!options?.preserveView || this.monthData?.month !== this.month) this.monthData = null
+      this.monthError = ''
       this.monthLoading = true
       try {
-        const r = await getPerformanceMonth({ month: this.month })
-        this.monthData = r.data.data
-        const employees = (this.monthData && this.monthData.employees) || []
+        const r = await getPerformanceMonth({ month: this.month, production_stage_id: this.monthStage === '' ? undefined : this.monthStage })
+        if (request !== this.monthRequest) return
+        const data = r.data.data
+        if (!data?.totals || !Array.isArray(data.employees)) throw new Error('月度结算数据不完整')
+        this.stages = data.stages || []
+        this.monthData = data
+        const employees = data.employees
         if (!options?.preserveView) this.monthExpandedKeys = employees.length <= 5 ? employees.map(e => e.employee_legacy_id) : []
       } catch (e) {
-        this.$message.error(e.userMessage || '月度结算加载失败')
+        if (request !== this.monthRequest) return
+        this.monthData = null
+        this.monthError = e.userMessage || '月度结算加载失败，请重试'
       } finally {
-        this.monthLoading = false
+        if (request === this.monthRequest) this.monthLoading = false
       }
     },
     resetMonthFilter() {
       this.month = currentMonth()
+      this.monthStage = ''
       this.monthKeyword = ''
       this.loadMonth()
     },
@@ -1616,21 +1803,28 @@ export default {
     },
     async loadProduction(options) {
       if (!this.month) return
+      const request = ++this.prodRequest
+      if (!options?.preserveView) this.prodData = null
       this.prodLoading = true
       try {
-        const r = await getPerformanceProduction({ month: this.month, kind: this.prodKind || undefined })
+        const r = await getPerformanceProduction({
+          month: this.month, kind: this.prodKind || undefined, production_stage_id: this.prodStage === '' ? undefined : this.prodStage
+        })
+        if (request !== this.prodRequest) return
+        this.stages = r.data.data.stages || []
         this.prodData = r.data.data
         const employees = (this.prodData && this.prodData.employees) || []
         if (!options?.preserveView) this.prodExpandedKeys = employees.length <= 5 ? employees.map(e => e.employee_legacy_id) : []
       } catch (e) {
-        this.$message.error(e.userMessage || '生产明细加载失败')
+        if (request === this.prodRequest) this.$message.error(e.userMessage || '生产明细加载失败')
       } finally {
-        this.prodLoading = false
+        if (request === this.prodRequest) this.prodLoading = false
       }
     },
     resetProdFilter() {
       this.month = currentMonth()
       this.prodKind = ''
+      this.prodStage = ''
       this.prodKeyword = ''
       this.loadProduction()
     },
@@ -1668,6 +1862,7 @@ export default {
       this.loadWos()
     },
     resetWosFilter() {
+      this.woStage = ''
       this.woKeyword = ''
       this.onlyUnsettled = true
       this.woPage = 1
@@ -1675,22 +1870,30 @@ export default {
       this.loadWos()
     },
     async loadWos() {
+      const request = ++this.woRequest
       this.woLoading = true
       this.woLoaded = true
       try {
         const r = await listPerformanceWorkOrders({
           keyword: this.woKeyword,
+          production_stage_id: this.woStage === '' ? undefined : this.woStage,
           only_unsettled: this.onlyUnsettled ? 1 : 0,
           page: this.woPage,
           per_page: this.woPerPage,
         })
+        if (request !== this.woRequest) return
+        this.stages = r.data.stages || []
         this.wos = r.data.data || []
         this.woTotal = r.data.total || 0
         this.woSummary = r.data.summary || null
       } catch (e) {
+        if (request !== this.woRequest) return
+        this.wos = []
+        this.woTotal = 0
+        this.woSummary = null
         this.$message.error(e.userMessage || '加载失败')
       } finally {
-        this.woLoading = false
+        if (request === this.woRequest) this.woLoading = false
       }
     },
     showBatch(no) {
@@ -1730,6 +1933,7 @@ export default {
       try {
         const r = await listPerformanceOrders({ keyword: this.keyword, page: this.page, per_page: this.orderPerPage })
         this.orders = r.data.data || []
+        this.orderPolicy = { settlement_trigger: r.data.settlement_trigger, settlement_trigger_label: r.data.settlement_trigger_label, rule: r.data.rule }
         this.total = r.data.total || 0
       } catch (e) {
         this.$message.error(e.userMessage || '统计加载失败')
@@ -1784,7 +1988,8 @@ export default {
       return minutes == null || minutes === '' ? '—' : this.hours(minutes)
     },
     hours(m) {
-      return (Number(m || 0) / 60).toFixed(2)
+      const minutes = Number(m || 0)
+      return (minutes / 60).toFixed(minutes > 0 && minutes < 0.3 ? 4 : 2)
     },
     pct(r, d = 1) {
       return (Number(r || 0) * 100).toFixed(d) + '%'
@@ -1912,7 +2117,29 @@ export default {
 }
 
 /* ==================== 工具栏 ==================== */
+.perf-stage-filter {
+  width: 160px;
+  max-width: 100%;
+}
+.perf-stage-op {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.perf-stage-op span,
+.perf-stage-label {
+  color: #00763f;
+  background: #f0fdf4;
+  border-radius: 4px;
+  padding: 1px 5px;
+  margin-right: 4px;
+}
 .perf-toolbar {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1926,6 +2153,7 @@ export default {
 }
 .toolbar-left,
 .toolbar-right {
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1943,6 +2171,34 @@ export default {
 }
 
 /* ==================== 月度结转公式总览条 ==================== */
+.month-state {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 180px;
+  padding: 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.month-state > i {
+  font-size: 24px;
+}
+.month-state .el-icon-loading {
+  color: #008b4b;
+}
+.month-operation {
+  margin-top: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .formula-overview-grid {
   display: flex;
   align-items: stretch;
@@ -2082,6 +2338,39 @@ export default {
 }
 
 /* ==================== 表格与展开子面板 ==================== */
+.perf-tabs ::v-deep .metric-heading {
+  display: inline-grid;
+  justify-items: end;
+  vertical-align: middle;
+  font-size: 12px;
+  line-height: 17px;
+}
+.perf-tabs ::v-deep .metric-heading > span,
+.perf-tabs ::v-deep .document-cell .cell,
+.document-no,
+.wo-cell-main .wo-link,
+.wo-cell-main .mono-bold {
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.document-no {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+}
+.return-box .document-no {
+  display: block;
+}
+.month-output {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+}
+.op-price {
+  font-size: 12px;
+  color: #475569;
+}
 .perf-table ::v-deep th {
   background: #f8fafc !important;
   color: #334155;
@@ -2098,7 +2387,9 @@ export default {
 .emp-cell {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
 }
 .emp-avatar {
   width: 24px;
@@ -2130,6 +2421,9 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 8px;
 }
 .sub-detail-title {
@@ -2497,6 +2791,35 @@ export default {
   color: #64748b;
 }
 
+@media (max-width: 1440px) {
+  .perf-tabs ::v-deep .el-table th .cell {
+    padding: 0 5px;
+    font-size: 12px;
+  }
+  .perf-tabs ::v-deep .el-table__expanded-cell {
+    padding: 8px 0;
+  }
+}
+@media (max-width: 1320px) {
+  .perf-tabs ::v-deep .el-tabs__item {
+    padding: 0 8px;
+    font-size: 13px;
+  }
+  .perf-tabs ::v-deep .el-table .cell {
+    padding-left: 5px;
+    padding-right: 5px;
+    font-size: 12px;
+    line-height: 19px;
+    overflow-wrap: anywhere;
+  }
+  .perf-tabs ::v-deep .el-table__expanded-cell {
+    padding: 6px 0;
+  }
+  .sub-detail-panel {
+    padding: 8px 6px;
+    margin: 0;
+  }
+}
 @media (max-width: 1100px) {
   .adjust-kpi-grid {
     grid-template-columns: 1fr;

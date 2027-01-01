@@ -8,6 +8,7 @@ use App\Models\Erp\Item;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAdjustmentApplicationService;
 use App\Services\Erp\InventorySerialApplicationService;
+use App\Services\Erp\SystemSettingService;
 use App\Services\Erp\Inventory\WarehouseInventoryPosting;
 use Illuminate\Http\Request;
 
@@ -15,9 +16,10 @@ class InventoryAdjustmentController extends Controller
 {
     public function reasons(Request $request)
     {
-        $this->authorizePermission($request, 'inventory.adjustment.view');
-        return response()->json(collect(InventoryAdjustmentApplicationService::REASONS)
-            ->map(fn (string $label, string $value) => ['value' => $value, 'label' => $label])->values());
+        $this->authorizeAnyPermission($request, ['inventory.adjustment.view', 'inventory.adjustment.create']);
+        return response()->json(array_map(static fn (array $row) => [
+            'value' => $row['code'], 'label' => $row['label'], 'enabled' => $row['enabled'],
+        ], app(SystemSettingService::class)->adjustmentReasons()));
     }
 
     public function index(Request $request)
@@ -138,8 +140,8 @@ class InventoryAdjustmentController extends Controller
             'items.*.physical_entries.*.dimensions' => 'nullable|array',
             'items.*.physical_entries.*.dimensions.length_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
             'items.*.physical_entries.*.dimensions.width_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
-            'items.*.physical_entries.*.dimensions.thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
-            'items.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
+            'items.*.physical_entries.*.dimensions.thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,3})?$/'],
+            'items.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,3})?$/'],
             'items.*.physical_entries.*.total_cost' => ['nullable', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/'],
         ]);
     }

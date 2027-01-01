@@ -27,6 +27,8 @@ export function canAccessRoute(route, access) {
     const required = meta.searchPermission && routeSearchKeyword(route) ? meta.searchPermission : meta.permission
     // 负责人可进入同一路由的员工空间页签，具体页签和员工范围仍由服务端判定。
     const storagePrincipal = path === '/ai/tools-mcp' && access.profile.is_department_principal === true
-    return (storagePrincipal || hasPermission(required, access)) && (meta.allPermissions || []).every(code => hasPermission(code, access))
+    // 财务管理员也可进入配置中心。每套替代权限必须集齐，实际可见目录由服务端裁剪。
+    const alternate = (meta.alternatePermissionSets || []).some(set => set.length && set.every(code => hasPermission(code, access)))
+    return (storagePrincipal || hasPermission(required, access) || alternate) && (meta.allPermissions || []).every(code => hasPermission(code, access))
   })
 }

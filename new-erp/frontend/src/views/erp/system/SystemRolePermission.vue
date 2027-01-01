@@ -8,9 +8,9 @@
           <div class="title-row">
             <h1 class="page-title">角色权限</h1>
             <div class="header-stat-pills">
-              <span class="stat-pill pill-total" title="全部角色总数">共 {{ roleTotal }} 个角色</span>
-              <span class="stat-pill pill-enabled" title="正常启用角色数" @click="filterStatus('enabled')">启用 {{ enabledRolesCount }}</span>
-              <span class="stat-pill pill-disabled" title="停用角色数" @click="filterStatus('disabled')">停用 {{ disabledRolesCount }}</span>
+              <span class="stat-pill pill-total" title="全部角色总数">共 {{ roleStats.total }} 个角色</span>
+              <span class="stat-pill pill-enabled" title="正常启用角色数" @click="filterStatus('enabled')">启用 {{ roleStats.enabled }}</span>
+              <span class="stat-pill pill-disabled" title="停用角色数" @click="filterStatus('disabled')">停用 {{ roleStats.disabled }}</span>
               <span class="stat-pill pill-perms" title="系统功能权限总数">{{ permissions.length }} 项权限节点</span>
             </div>
           </div>
@@ -38,7 +38,7 @@
         <div class="list-card-header">
           <div class="header-title">
             <h2>角色列表</h2>
-            <span class="count-badge">{{ pagedRoles.length }} / {{ roleTotal }}</span>
+            <span class="count-badge">{{ roles.length }} / {{ roleTotal }}</span>
           </div>
           <div class="status-tab-group">
             <span :class="{ active: roleStatusFilter === 'all' }" @click="filterStatus('all')">全部</span>
@@ -60,7 +60,7 @@
         <div class="role-table-wrap">
           <el-table
             v-loading="loading"
-            :data="pagedRoles"
+            :data="roles"
             height="520"
             highlight-current-row
             :row-class-name="roleRowClassName"
@@ -303,7 +303,7 @@
           </div>
         </section>
 
-        <!-- 紧凑单行式数据范围控制栏 -->
+        <!-- 数据范围控制栏 -->
         <section class="compact-scope-section">
           <div class="scope-bar-left">
             <span class="decor-bar" />
@@ -567,6 +567,7 @@ export default {
     rolePage: 1,
     rolePageSize: 10,
     roleTotal: 0,
+    roleStats: { total: 0, enabled: 0, disabled: 0 },
     loading: false,
     saving: false,
     loadSerial: 0,
@@ -604,24 +605,6 @@ export default {
     },
     canSavePermissions() {
       return typeof this.$can === 'function' ? this.$can('system.role.save_permissions') : true
-    },
-    filteredRoles() {
-      if (this.roleStatusFilter === 'enabled') {
-        return this.roles.filter(r => r.enabled)
-      }
-      if (this.roleStatusFilter === 'disabled') {
-        return this.roles.filter(r => !r.enabled)
-      }
-      return this.roles
-    },
-    pagedRoles() {
-      return this.filteredRoles
-    },
-    enabledRolesCount() {
-      return this.roles.filter(r => r.enabled).length
-    },
-    disabledRolesCount() {
-      return this.roles.filter(r => !r.enabled).length
     },
     permissionTree() {
       const map = {}
@@ -688,7 +671,7 @@ export default {
       try {
         const [{ data: permissions }, { data: roleResponse }] = await Promise.all([
           listPermissions({ tree: 1 }),
-          listRoles({ page: this.rolePage, per_page: this.rolePageSize, keyword: this.roleKeyword })
+          listRoles({ page: this.rolePage, per_page: this.rolePageSize, keyword: this.roleKeyword, status: this.roleStatusFilter === 'all' ? undefined : this.roleStatusFilter })
         ])
         // 回切请求期间仍可编辑右侧授权，不能替换勾选或抬高草稿的提交版本。
         if (serial !== this.loadSerial || (preserveDraft && this.hasPermissionDraft)) return
@@ -699,6 +682,7 @@ export default {
         this.permissions = permissions || []
         this.roles = roleResponse.data || []
         this.roleTotal = roleResponse.meta.total
+        this.roleStats = roleResponse.stats
         this.selectRole(this.currentRole ? this.roles.find(item => item.id === this.currentRole.id) || this.roles[0] : this.roles[0])
         if (this.filterPermissionText) this.$nextTick(() => this.$refs.permTree?.filter(this.filterPermissionText))
       } catch (error) {
@@ -719,7 +703,13 @@ export default {
       this.permissionCommand = newSystemCommand()
     },
     filterStatus(status) {
+      if (status === this.roleStatusFilter) return
+      if (this.hasPermissionDraft) return this.$message.warning('请先保存或还原当前角色的权限修改')
+      clearTimeout(this.filterTimer)
+      this.filterTimer = null
       this.roleStatusFilter = status
+      this.rolePage = 1
+      this.load()
     },
     selectScope(scope) {
       if (!this.currentRole || this.currentRole.code === 'admin' || !this.canSavePermissions) return
@@ -843,7 +833,7 @@ export default {
       const row = { ...(this.roles.find(role => role.id === this.currentRole.id) || this.currentRole) }
       try {
         await this.$confirm(`确定${row.enabled ? '停用' : '启用'}角色“${row.name}”？`, '角色状态切换', { type: 'warning' })
-      } catch (_) {
+      } catch {
         return
       }
       this.saving = true
@@ -873,7 +863,7 @@ export default {
           confirmButtonText: '删除',
           confirmButtonClass: 'el-button--danger'
         })
-      } catch (_) {
+      } catch {
         return
       }
       try {
@@ -952,7 +942,7 @@ export default {
     async removeMember(row) {
       try {
         await this.$confirm(`确定移除“${row.nickname || row.username}”的手工角色分配？其他来源的角色关系会保留。`, '移除成员', { type: 'warning' })
-      } catch (_) {
+      } catch {
         return
       }
       await this.changeMembers({ remove_user_ids: [row.user_id] })
@@ -1806,7 +1796,7 @@ export default {
   margin-left: auto;
 }
 
-/* 5.4 紧凑单行式数据范围控制栏 */
+/* 5.4 数据范围控制栏 */
 .compact-scope-section {
   display: flex;
   align-items: center;
@@ -1820,6 +1810,8 @@ export default {
 
 .scope-bar-left {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
@@ -1834,6 +1826,8 @@ export default {
 
 .scope-chip-group {
   display: flex;
+  min-width: 0;
+  padding: 2px;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -1841,8 +1835,11 @@ export default {
 .scope-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
+  flex: none;
+  gap: 8px;
+  padding: 6px 10px;
+  line-height: 18px;
+  white-space: nowrap;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
@@ -1877,8 +1874,10 @@ export default {
 }
 
 .chip-sub {
-  font-size: 10px;
-  padding: 1px 4px;
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 1px 5px;
   background: #f1f5f9;
   border-radius: 3px;
   color: #64748b;
@@ -1902,9 +1901,9 @@ export default {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
   max-width: 360px;
 }
 

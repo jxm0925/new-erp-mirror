@@ -19,6 +19,14 @@ function formatHours(value) {
   return `${rounded}h`;
 }
 
+function sessionSnapshot() {
+  const user = wx.getStorageSync('erp_user') || {};
+  const permissions = wx.getStorageSync('erp_permissions') || [];
+  // 权限列表顺序可能变化，只有账号或实际授权变化才需要丢弃已展示的数据。
+  const codes = Array.isArray(permissions) ? permissions.slice() : Object.keys(permissions).filter(key => permissions[key] === true);
+  return JSON.stringify([user.legacy_id || user.id, codes.sort()]);
+}
+
 function moduleState(result) {
   if (result.status === 'fulfilled' && result.value === null) return { status: 'hidden', label: '', message: '' };
   if (result.status === 'fulfilled') return { status: 'ready', label: '', message: '' };
@@ -42,6 +50,7 @@ function hubAccess() {
 Page({
   data: {
     hasToken: false,
+    hasHubData: false,
     access: { workOrder: false, cutting: false, warehouse: false, shipment: false, stats: false, scan: false },
     loading: false,
     moduleStates: {},
@@ -49,7 +58,7 @@ Page({
     userName: '生产账号',
     userRole: '生产与仓储',
     userInitial: '生',
-    statusSubtitle: '生产工单 · 仓储出入库 · 试水打包 · 实时看板',
+    statusSubtitle: '生产工单 · 仓储出入库 · 发货作业 · 实时看板',
     heroStats: {
       availableOrders: '--',
       activeOrders: '--',
@@ -69,9 +78,7 @@ Page({
         outboundToday: '--'
       },
       shipment: {
-        badge: '试水打包',
-        waterTestCount: '--',
-        packingCount: '--'
+        badge: '发货作业'
       },
       stats: {
         badge: '实时看板',
@@ -126,7 +133,7 @@ Page({
     const token = wx.getStorageSync('erp_token');
     const erpUser = wx.getStorageSync('erp_user') || {};
     const hasToken = Boolean(token);
-    const permissionSnapshot = JSON.stringify(wx.getStorageSync('erp_permissions') || []);
+    const permissionSnapshot = sessionSnapshot();
     const displayName =
       erpUser.nickname || erpUser.display_name || erpUser.realname || erpUser.name || erpUser.username || '生产账号';
     const roleName = erpUser.role_name || erpUser.department_name || '生产与仓储';
@@ -171,7 +178,7 @@ Page({
     const sessionRequestId = this._sessionRequestId = (this._sessionRequestId || 0) + 1;
     this._requestId = (this._requestId || 0) + 1;
     this._loadPromise = null;
-    this.setData({ loading: true, loadErrors: [] });
+    this.setData({ loading: true });
     this._sessionPromise = auth.me({ silent: true })
       .then(response => {
         if (this._unloaded || sessionRequestId !== this._sessionRequestId) return;
@@ -199,33 +206,51 @@ Page({
     return this._sessionPromise;
   },
 
+  async shipmentSummary(requestId) {
+    if (display.qualityOnly()) {
+      return packing.operations({ scope: 'quality', page: 1, per_page: 10 });
+    }
+    const entry = display.stations()[0];
+    if (!entry) return null;
+    const page = { page: 1, per_page: 10, include_counts: 1 };
+    const response = await packing.workstations({ ...page, station: entry.station });
+    if (this._unloaded || requestId !== this._requestId || view.rows(response).rows.length) return response;
+    const target = display.stations(response.data || response).find(row => row.count > 0 && row.station !== entry.station);
+    if (!target || wx.getStorageSync('erp_token') !== this._sessionToken) return response;
+    // 首个有权限的入口可能没有任务，按概览补读一个有待办的分页供首页直达，不遍历所有工位。
+    return packing.workstations({ ...page, ...display.stationFilters(target) }).catch(() => response);
+  },
+
   loadHubData() {
     const token = wx.getStorageSync('erp_token');
-    if (!token || token !== this._sessionToken) return this.syncSessionAndLoad();
+    if (!token || token !== this._sessionToken || sessionSnapshot() !== this._permissionSnapshot) return this.syncSessionAndLoad();
     if (this._loadPromise) return this._loadPromise;
     const requestId = this._requestId = (this._requestId || 0) + 1;
     const permissionSnapshot = this._permissionSnapshot;
     const access = this.data.access;
 
     this.setData({ loading: true });
-    const loadingState = { status: 'loading', label: '同步中', message: '' };
-    const hiddenState = { status: 'hidden', label: '', message: '' };
-    this.applyAggregatedData(null, null, null, null, {
-      workOrder: access.workOrder ? loadingState : hiddenState,
-      warehouse: access.warehouse ? loadingState : hiddenState,
-      shipment: access.shipment ? loadingState : hiddenState,
-      stats: access.stats ? loadingState : hiddenState
-    });
+    // 从进度页返回时保留卡片和待办高度，避免刷新瞬间滚动位置改变、误触其他入口。
+    if (!this.data.hasHubData) {
+      const loadingState = { status: 'loading', label: '同步中', message: '' };
+      const hiddenState = { status: 'hidden', label: '', message: '' };
+      this.applyAggregatedData(null, null, null, null, {
+        workOrder: access.workOrder ? loadingState : hiddenState,
+        warehouse: access.warehouse ? loadingState : hiddenState,
+        shipment: access.shipment ? loadingState : hiddenState,
+        stats: access.stats ? loadingState : hiddenState
+      });
+    }
 
     this._loadPromise = Promise.allSettled([
       access.workOrder ? production.tasks({ tab: 'mine', page: 1, per_page: 10 }) : null,
       access.warehouse ? warehouse.summary() : null,
-      access.shipment && display.stations().length ? packing.workstations({ station: display.stations()[0].key, page: 1, per_page: 10, include_counts: 1 }) : null,
+      access.shipment ? this.shipmentSummary(requestId) : null,
       access.stats ? production.board({}) : null
     ])
       .then(([tasksRes, warehouseRes, packingRes, boardRes]) => {
         if (this._unloaded || requestId !== this._requestId) return;
-        if (wx.getStorageSync('erp_token') !== token || JSON.stringify(wx.getStorageSync('erp_permissions') || []) !== permissionSnapshot) {
+        if (wx.getStorageSync('erp_token') !== token || sessionSnapshot() !== permissionSnapshot) {
           this.syncSessionAndLoad();
           return;
         }
@@ -279,25 +304,31 @@ Page({
     const inboundToday = toNum(whBody.today_inbound, 0);
     const outboundToday = toNum(whBody.today_outbound, 0);
 
-    // 3. 发货（试水与打包）数据（Packing operations）
+    // 3. 发货数据（Packing operations）
     const packingPaged = view.rows(packingRaw);
     const activePackingItems = Array.isArray(packingPaged.rows) ? packingPaged.rows : [];
-    const stationCounts = (packingRaw.data || packingRaw).station_counts || {};
-    const shipmentStations = display.stations().map(station => Object.assign({}, station, { count: packingReady ? toNum(stationCounts[station.key]) : '--' }));
-    const waterTestCount = toNum(stationCounts.water_test);
-    const packingCount = toNum(stationCounts.pack);
-    const shipmentPendingCount = Object.values(stationCounts).reduce((sum, count) => sum + toNum(count), 0);
+    const stationBody = packingRaw.data || packingRaw;
+    const stationCounts = stationBody.station_counts || {};
+    const qualityOnly = display.qualityOnly();
+    const entries = qualityOnly ? [display.qualityTab(packingPaged.total)] : display.stations(packingReady ? stationBody : { stations: [] });
+    const shipmentStations = display.stationLabels(entries).map(station => ({
+      ...station, count: packingReady ? toNum(station.count) : '--',
+    }));
+    // 纯质检看逐作业待检总数。兼岗用户仍看工位汇总，不重复加上同一批待检商品。
+    const shipmentPendingCount = qualityOnly ? packingPaged.total : Object.values(stationCounts).reduce((sum, count) => sum + toNum(count), 0);
 
     // 4. 统计看板数据（TaskQueryService::board）
     const boardBody = boardRaw.data || boardRaw || {};
     const boardStats = boardBody.stats || {};
-    const completedUnitsToday = toNum(boardStats.today_passed, 0);
+    const completedUnitsToday = toNum(boardStats.today_completed_units, 0);
     const inProgressUnits = toNum(boardStats.in_progress_units, 0);
     const pendingReceiptUnits = toNum(boardStats.waiting_receipt, 0);
     const reworkUnits = toNum(boardStats.rework_units, 0);
     const availableOrders = toNum(taskCounts.available_work_orders);
     const activeOrders = toNum(taskCounts.active_work_orders);
-    const displayHours = formatHours(boardStats.today_hours);
+    const displayHours = boardStats.today_minutes > 0 && boardStats.today_minutes < 60
+      ? display.formatMinutes(boardStats.today_minutes)
+      : formatHours(boardStats.today_hours);
     const recentReports = Array.isArray(boardBody.recent_reports) ? boardBody.recent_reports.slice(0, 5) : [];
     const recentReceipts = Array.isArray(boardBody.today_receipts) ? boardBody.today_receipts.slice(0, 5) : [];
 
@@ -338,19 +369,25 @@ Page({
     });
 
     activePackingItems.slice(0, 2).forEach(raw => {
-      const station = shipmentStations[0] && shipmentStations[0].key;
+      const station = raw.station || display.stationFor(raw);
       if (!station) return;
-      const item = display.stationRow(raw, station);
+      const item = display.stationRow(qualityOnly && station === 'pack' ? { ...raw, active_packing_operations: [raw] } : raw, station);
       activeWorkList.push({
-        id: 'station-' + station + '-' + item.key, type: 'shipment', station, targetId: item.key,
-        tagText: shipmentStations[0].label, tagClass: 'tag-blue', code: item.shipment_no || item.title,
+        id: qualityOnly ? 'quality-' + raw.id : 'station-' + station + '-' + item.key,
+        type: 'shipment', station: qualityOnly ? 'quality' : station, targetId: item.key,
+        operationId: qualityOnly ? raw.id : station === 'pack' ? item.labor?.id : 0,
+        tagText: qualityOnly ? '待质检 · ' + item.operationTitle : item.operationTitle,
+        tagClass: 'tag-red', code: item.shipment_no || item.title,
+        fundingAlert: item.funding?.blocked ? item.funding.label : '',
         configText: item.lineConfigs || display.configText(item.order_info, item),
-        desc: item.title, btnText: item.buttonText, btnClass: 'btn-outline-red'
+        desc: [qualityOnly && raw.package_no, item.title, item.next?.text].filter(Boolean).join(' · '),
+        btnText: qualityOnly && raw.allowed_actions?.inspect ? '去质检' : item.buttonText, btnClass: 'btn-outline-red'
       });
     });
 
     this.setData({
       access,
+      hasHubData: taskReady || warehouseReady || packingReady || boardReady,
       moduleStates,
       shipmentStations,
       loadErrors,
@@ -364,7 +401,7 @@ Page({
           ? `当前有 ${timingCount} 道工序正在计时作业`
           : boardReady && warehouseReady
           ? `今日合格 ${completedUnitsToday} 台 · 待办出入库 ${whTodoCount} 单`
-          : '生产工单 · 仓储出入库 · 试水打包 · 实时看板',
+          : '生产工单 · 仓储出入库 · 发货作业 · 实时看板',
       heroStats: {
         availableOrders: taskReady ? availableOrders : '--',
         activeOrders: taskReady ? activeOrders : '--',
@@ -384,14 +421,8 @@ Page({
           outboundToday: warehouseReady ? outboundToday : '--'
         },
         shipment: {
-          badge:
-            !packingReady ? ((moduleStates.shipment || {}).label || '待登录') : waterTestCount > 0
-              ? `${waterTestCount} 单待试水`
-              : packingCount > 0
-              ? `${packingCount} 单打包中`
-              : '试水打包',
-          waterTestCount: packingReady ? waterTestCount : '--',
-          packingCount: packingReady ? packingCount : '--'
+          badge: !packingReady ? ((moduleStates.shipment || {}).label || '待登录')
+            : shipmentPendingCount ? shipmentPendingCount + ' 项待办' : '发货作业',
         },
         stats: {
           badge: boardReady ? '实时看板' : ((moduleStates.stats || {}).label || '待登录'),
@@ -402,7 +433,7 @@ Page({
       },
       activeWorkList: activeWorkList.slice(0, 5),
       statsDetail: {
-        completedUnitsToday: boardReady ? completedUnitsToday : '--',
+        completedUnitsToday: boardReady ? `${completedUnitsToday} 台` : '--',
         inProgressUnits: boardReady ? inProgressUnits : '--',
         pendingReceiptUnits: boardReady ? pendingReceiptUnits : '--',
         reworkUnits: boardReady ? reworkUnits : '--',
@@ -421,7 +452,7 @@ Page({
 
   ensureLogin() {
     const token = wx.getStorageSync('erp_token');
-    const permissionSnapshot = JSON.stringify(wx.getStorageSync('erp_permissions') || []);
+    const permissionSnapshot = sessionSnapshot();
     if (this.data.hasToken && token && token === this._sessionToken && permissionSnapshot === this._permissionSnapshot) {
       return true;
     }
@@ -481,7 +512,7 @@ Page({
       return;
     }
     if (moduleKey === 'shipment') {
-      wx.navigateTo({ url: '/pages/production/shipment-packing/index' });
+      wx.navigateTo({ url: display.qualityOnly() ? display.stationUrl(display.qualityTab()) : '/pages/production/shipment-packing/index' });
       return;
     }
     if (moduleKey === 'stats') {
@@ -495,11 +526,13 @@ Page({
 
   openOrderProgress() {
     if (!wx.getStorageSync('erp_token')) return this.openLogin();
-    wx.navigateTo({ url: '/pages/production/tasks/index?tab=progress' });
+    const page = this.data.access.shipment && !this.data.access.workOrder ? 'shipment-packing' : 'tasks';
+    wx.navigateTo({ url: '/pages/production/' + page + '/index?tab=progress' });
   },
   openStation(event) {
     if (!this.ensureAccess('shipment')) return;
-    wx.navigateTo({ url: '/pages/production/shipment-packing/index?station=' + event.currentTarget.dataset.station });
+    const row = this.data.shipmentStations.find(item => item.key === event.currentTarget.dataset.station);
+    if (row) wx.navigateTo({ url: display.stationUrl(row) });
   },
 
   openWorkItem(e) {
@@ -521,7 +554,7 @@ Page({
       return;
     }
     if (item.type === 'shipment') {
-      wx.navigateTo({ url: '/pages/production/shipment-station/index?station=' + item.station + '&id=' + item.targetId });
+      wx.navigateTo({ url: display.detailUrl(item.station, item.targetId, item.operationId) });
       return;
     }
   },
@@ -541,7 +574,7 @@ Page({
           .serialLookup({ serial_no: raw })
           .then(lookupRes => {
             if (this._unloaded || token !== this._sessionToken || permissionSnapshot !== this._permissionSnapshot) return;
-            if (wx.getStorageSync('erp_token') !== token || JSON.stringify(wx.getStorageSync('erp_permissions') || []) !== permissionSnapshot) {
+            if (wx.getStorageSync('erp_token') !== token || sessionSnapshot() !== permissionSnapshot) {
               if (!this._unloaded) this.syncSessionAndLoad();
               return;
             }
@@ -566,7 +599,7 @@ Page({
           })
           .catch(error => {
             if (this._unloaded || token !== this._sessionToken || permissionSnapshot !== this._permissionSnapshot) return;
-            if (wx.getStorageSync('erp_token') !== token || JSON.stringify(wx.getStorageSync('erp_permissions') || []) !== permissionSnapshot) {
+            if (wx.getStorageSync('erp_token') !== token || sessionSnapshot() !== permissionSnapshot) {
               this.syncSessionAndLoad();
               return;
             }

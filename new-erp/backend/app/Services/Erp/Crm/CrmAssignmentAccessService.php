@@ -5,15 +5,33 @@ namespace App\Services\Erp\Crm;
 use App\Models\Erp\CrmAssignGrant;
 use App\Models\Erp\CrmStaffProfile;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\CachesRequestReads;
+use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /** 分配授权只允许办理指定部门/渠道的动作，不增加客户资料、金额或财务查看权限。 */
+#[Scoped]
 final class CrmAssignmentAccessService
 {
-    private ?Collection $departmentRows = null;
+    use CachesRequestReads;
+
+    /** 显式锁读绕开同请求快照，事务重试时也必须重新校验授权。 */
+    private function read(string $kind, int $id, bool $lock, callable $load): mixed
+    {
+        if ($lock) {
+            $this->clearCache();
+            return $load();
+        }
+        return $this->rememberRead($kind.':'.$id, $load);
+    }
+
+    public function salesDepartment(int $userId, bool $lock = false): ?int
+    {
+        return $this->read(__FUNCTION__, $userId, $lock, fn () => $this->staff->departmentOf($userId, $lock));
+    }
 
     public const ACTIONS = [
         'self_entry' => '自行录入', 'assign' => '分配线索', 'transfer' => '部门内转交',
@@ -23,6 +41,7 @@ final class CrmAssignmentAccessService
         'self_entry' => 'crm.lead.create', 'assign' => 'crm.lead.assign', 'transfer' => 'crm.lead.transfer',
         'recycle' => 'crm.lead.recycle', 'claim' => 'crm.lead.claim', 'verify' => 'sales.customer.verify', 'collab' => 'sales.customer.collaborate',
     ];
+    public const MANAGEMENT_WRITES = ['crm.team.grant', 'crm.lead.assign'];
 
     public function __construct(private readonly AuthContextService $auth, private readonly CrmSalesStaffService $staff) {}
 
@@ -33,10 +52,11 @@ final class CrmAssignmentAccessService
 
     public function activeGrant(object $actor, bool $lock = false): ?CrmAssignGrant
     {
-        return CrmAssignGrant::query()->where('user_legacy_id', $actor->legacy_id)->where('status', 'active')
-            ->where('effective_from', '<=', today()->toDateString())
-            ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', today()->toDateString()))
-            ->when($lock, fn ($q) => $q->lockForUpdate())->first();
+        return $this->read(__FUNCTION__, (int) $actor->legacy_id, $lock, fn () =>
+            CrmAssignGrant::query()->where('user_legacy_id', $actor->legacy_id)->where('status', 'active')
+                ->where('effective_from', '<=', today()->toDateString())
+                ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', today()->toDateString()))
+                ->when($lock, fn ($q) => $q->lockForUpdate())->first());
     }
 
     public function allows(object $actor, string $action, ?int $departmentId, ?string $channel, ?int $assigneeId = null, bool $lock = false): bool
@@ -49,10 +69,10 @@ final class CrmAssignmentAccessService
             $assigneeId = (int) $actor->legacy_id;
         }
         if ($assigneeId !== null && (!$this->activeSales($assigneeId, $lock) || ($action !== 'self_entry' && !$this->accepting($assigneeId, $lock))
-            || !$this->departmentContains($departmentId, $this->staff->departmentOf($assigneeId, $lock), $lock))) return false;
+            || !$this->departmentContains($departmentId, $this->salesDepartment($assigneeId, $lock), $lock))) return false;
         // 本人自录不依赖运营授权；领取只能承接本人部门及祖先公海，不能借显式授权领取平级线索。
         if ($action === 'self_entry' && $assigneeId === (int) $actor->legacy_id && $this->activeSales($assigneeId)
-            && $this->staff->departmentOf($assigneeId, $lock) === $departmentId) return true;
+            && $this->salesDepartment($assigneeId, $lock) === $departmentId) return true;
         if ($this->auth->isSuperAdmin($actor)) return true;
         $grant = $this->activeGrant($actor, $lock);
         // 只有其他动作授权时仍保留本人领取，但不能绕过该账号已配置的渠道限制。
@@ -96,28 +116,33 @@ final class CrmAssignmentAccessService
 
     public function activeAccount(int $userId, bool $lock = false): bool
     {
-        return DB::table('erp_legacy_admin_users')->where('legacy_id', $userId)->whereNull('deleted_at')
-            ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])->when($lock, fn ($q) => $q->lockForUpdate())->first(['legacy_id']) !== null;
+        return $this->read(__FUNCTION__, $userId, $lock, fn () =>
+            DB::table('erp_legacy_admin_users')->where('legacy_id', $userId)->whereNull('deleted_at')
+                ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])->when($lock, fn ($q) => $q->lockForUpdate())->first(['legacy_id']) !== null);
     }
 
     /** 不触发旧业务员档案自动回填，CRM 的读取与授权校验没有隐藏写入。 */
     public function activeSales(int $userId, bool $lock = false): bool
     {
-        return $this->activeAccount($userId, $lock) && DB::table('erp_business_staff')->where('user_legacy_id', $userId)
-            ->where('staff_type', 'sales')->where('status', 'enabled')
-            ->where(fn ($q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', today()->toDateString()))
-            ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', today()->toDateString()))
-            ->when($lock, fn ($q) => $q->lockForUpdate())->first(['id']) !== null;
+        return $this->read(__FUNCTION__, $userId, $lock, fn () =>
+            $this->activeAccount($userId, $lock) && DB::table('erp_business_staff')->where('user_legacy_id', $userId)
+                ->where('staff_type', 'sales')->where('status', 'enabled')
+                ->where(fn ($q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', today()->toDateString()))
+                ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', today()->toDateString()))
+                ->when($lock, fn ($q) => $q->lockForUpdate())->first(['id']) !== null);
     }
 
     public function accepting(int $userId, bool $lock = false): bool
     {
-        $value = CrmStaffProfile::query()->where('user_legacy_id', $userId)->when($lock, fn ($q) => $q->lockForUpdate())->value('accepting');
-        return $value === null || (bool) $value;
+        return $this->read(__FUNCTION__, $userId, $lock, function () use ($userId, $lock) {
+            $value = CrmStaffProfile::query()->where('user_legacy_id', $userId)->when($lock, fn ($q) => $q->lockForUpdate())->value('accepting');
+            return $value === null || (bool) $value;
+        });
     }
 
     public function activeDepartment(int $id, bool $lock = false): bool
     {
+        if (!$lock && !DB::transactionLevel() && request()->isMethodSafe() && request()->route()) return $this->departments()->contains('legacy_id', $id);
         return DB::table('erp_departments')->where('legacy_id', $id)->whereNull('deleted_at')->where('status', 'normal')
             ->when($lock, fn ($q) => $q->lockForUpdate())->first(['legacy_id']) !== null;
     }
@@ -137,7 +162,7 @@ final class CrmAssignmentAccessService
     /** 公海沿有效组织链向下共享；断开的层级和异常循环不能扩大范围。 */
     public function ancestorDepartments(?int $id, bool $lock = false): array
     {
-        if ($lock) $this->departmentRows = null;
+        if ($lock) $this->clearCache();
         if (!$id) return [];
         $rows = $lock ? null : $this->departments()->keyBy('legacy_id');
         $result = [];
@@ -156,8 +181,8 @@ final class CrmAssignmentAccessService
     {
         $ids = $this->ancestorDepartments($dept);
         if ($scope === 'department') {
-            $departments = DB::table('erp_department_users')->where('user_legacy_id', $actor->legacy_id)
-                ->pluck('department_legacy_id')->all();
+            $departments = $this->rememberRead(__FUNCTION__.':'.$actor->legacy_id, fn () => DB::table('erp_department_users')
+                ->where('user_legacy_id', $actor->legacy_id)->pluck('department_legacy_id')->all());
             if ($dept) $departments[] = $dept;
             $ids = array_merge($ids, $this->expandDepartments($departments));
         }
@@ -167,7 +192,7 @@ final class CrmAssignmentAccessService
     public function expandDepartments(array $ids, bool $lock = false): array
     {
         if ($lock) {
-            $this->departmentRows = null;
+            $this->clearCache();
             $result = DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')->whereIn('legacy_id', $ids)
                 ->orderBy('legacy_id')->sharedLock()->pluck('legacy_id')->map(fn ($id) => (int) $id)->all();
             $pending = $result;
@@ -191,22 +216,29 @@ final class CrmAssignmentAccessService
 
     private function departments(): Collection
     {
-        // 只读列表复用组织目录；一旦进入写事务就丢弃，重试和后续读取不能沿用事务前快照。
-        if (DB::transactionLevel() > 0) $this->departmentRows = null;
-        $rows = $this->departmentRows ?? DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')
-            ->get(['legacy_id', 'parent_legacy_id']);
-        if (DB::transactionLevel() === 0) $this->departmentRows = $rows;
-        return $rows;
+        return $this->rememberRead(__FUNCTION__, fn () => DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')
+            ->get(['legacy_id', 'parent_legacy_id']));
     }
 
     /** 团队资料沿正式组织范围；财务客户 view_all 不参与团队管理范围。 */
-    public function managedDepartments(object $actor): array
+    public function managedDepartments(object $actor, ?array $permissions = null): array
     {
-        if ($this->auth->isSuperAdmin($actor) || $this->auth->dataScope($actor) === 'all') {
-            return DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')->pluck('legacy_id')->map(fn ($id) => (int) $id)->all();
+        if ($permissions === null) {
+            $all = $this->auth->dataScope($actor) === 'all';
+        } else {
+            // 主管写操作只取实际授予该操作的角色范围，不能借另一个全公司只读角色跨部门写入。
+            $scopes = [];
+            foreach ($permissions as $permission) {
+                if ($this->hasPermission($actor, $permission)) $scopes[] = $this->auth->permissionDataScope($actor, $permission);
+            }
+            $all = in_array('all', $scopes, true);
+            if (!$all && !in_array('department', $scopes, true)) return [];
         }
-        $ids = DB::table('erp_department_users')->where('user_legacy_id', $actor->legacy_id)
-            ->where('is_principal', true)->pluck('department_legacy_id')->all();
+        if ($all) {
+            return $this->departments()->pluck('legacy_id')->map(fn ($id) => (int) $id)->all();
+        }
+        $ids = $this->rememberRead(__FUNCTION__.':'.$actor->legacy_id, fn () => DB::table('erp_department_users')->where('user_legacy_id', $actor->legacy_id)
+            ->where('is_principal', true)->pluck('department_legacy_id')->all());
         return $this->expandDepartments($ids);
     }
 }

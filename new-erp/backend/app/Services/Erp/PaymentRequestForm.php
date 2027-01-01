@@ -18,8 +18,6 @@ final class PaymentRequestForm
         'link' => '代付链接', 'token' => '电商口令', 'qrcode' => '扫码付款', 'reimburse' => '员工垫付',
         'phone' => '话费充值', 'platform' => '平台充值', 'bank' => '银行转账', 'petty' => '备用金',
     ];
-    public const ENTITIES = ['山东简谈控股有限公司', '简云智水（青岛）工业科技有限公司', '绿水'];
-    public const CATEGORIES = ['生产零星物料', '车间耗材工具', '物流与货拉拉运费', '车辆加油与差旅', '话费宽带与认证', '平台推广与续费', '办公与行政采购'];
     public const INVOICE_TYPES = ['专票', '普票', '无需开票'];
     public const INVOICE_STATES = ['待申请', '已申请待开', '待收票', '已收票', '无需开票'];
     public const AMOUNT = 'numeric|gt:0|regex:/^\d{1,16}(\.\d{1,2})?$/D';
@@ -29,15 +27,19 @@ final class PaymentRequestForm
 
     public function create(array $input, object $user): array
     {
+        // 在创建事务中复查最新可选项，停用主体不能由旧页面继续提交。已入账的主体和发票抬头仍读原单。
+        $values = app(SystemSettingService::class)->group('finance', true)['values'];
+        $entities = array_column(array_filter($values['payment_entities'], fn ($row) => $row['enabled']), 'name');
         $data = Validator::make($input, [
             'channel' => ['required', 'string', Rule::in(array_keys(self::CHANNELS))],
             'platform_name' => 'required_if:channel,platform|nullable|string|max:60',
-            'title' => 'required|string|max:255', 'expense_category' => 'required|string|max:80',
-            'payment_entity' => 'required|string|max:160',
+            'title' => 'required|string|max:255',
+            'expense_category' => ['required', 'string', 'max:80', Rule::in($values['payment_expense_categories'])],
+            'payment_entity' => ['required', 'string', 'max:160', Rule::in($entities)],
             'invoice_type' => ['sometimes', 'required', Rule::in(self::INVOICE_TYPES)],
             'invoice_entity' => 'nullable|string|max:160',
             'amount' => 'required_unless:channel,reimburse,phone|nullable|'.self::AMOUNT,
-            'currency' => 'sometimes|in:CNY',
+            'currency' => ['sometimes', 'required', 'string', 'max:10', Rule::exists('erp_finance_currencies', 'currency_code')->where('status', 'enabled')],
             'is_urgent' => 'sometimes|boolean', 'need_receipt' => 'sometimes|boolean',
             'urgent_deadline' => 'required_if:is_urgent,true|nullable|'.self::DATE,
             'urgent_reason' => 'nullable|string|max:255',
@@ -50,6 +52,9 @@ final class PaymentRequestForm
             'urgent_deadline.date_format' => '最晚付款时间格式不正确。',
             'pay_qrcode_ids.required_if' => '请上传商家收款码原图。',
             'amount.regex' => '付款金额最多保留两位小数。',
+            'currency.exists' => '币种不存在或已停用，请重新选择。',
+            'payment_entity.in' => '付款主体已变更，请重新选择。',
+            'expense_category.in' => '费用大类已变更，请重新选择。',
         ], [
             'channel' => '付款渠道', 'platform_name' => '平台名称', 'title' => '付款事项说明', 'expense_category' => '费用类别',
             'payment_entity' => '付款主体', 'invoice_type' => '开票需求', 'invoice_entity' => '发票抬头归属',
@@ -83,7 +88,8 @@ final class PaymentRequestForm
 
         $type = $data['invoice_type'] ?? '普票';
         return Arr::only($data, ['title', 'expense_category', 'payment_entity', 'channel', 'related_type', 'related_id', 'related_label']) + [
-            'source_type' => 'erp', 'status' => 'pending_pay', 'currency' => 'CNY', 'amount' => $amount,
+            'source_type' => 'erp', 'status' => 'pending_pay', 'amount' => $amount,
+            'currency' => strtoupper($data['currency'] ?? app(FinanceExchangeRateService::class)->baseCurrency()->currency_code),
             'platform_name' => $data['platform_name'] ?? self::CHANNELS[$channel],
             'invoice_type' => $type, 'invoice_entity' => $data['invoice_entity'] ?? $data['payment_entity'],
             'invoice_status' => $type === '无需开票' ? $type : '待申请',

@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Schema;
 /** Local authentication for the new ERP. No external ERP/database dependency. */
 class ErpAuthService
 {
-    public function authenticate(string $username, string $password): ?array
+    public function authenticate(string $username, #[\SensitiveParameter] string $password): ?array
     {
         if (!Schema::hasTable('erp_legacy_admin_users') || !Schema::hasColumn('erp_legacy_admin_users', 'password_hash')) return null;
 

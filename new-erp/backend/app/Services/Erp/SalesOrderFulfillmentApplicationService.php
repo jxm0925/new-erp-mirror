@@ -50,10 +50,11 @@ class SalesOrderFulfillmentApplicationService
             // confirmation revalidates and freezes the selected records while
             // this order row is locked, so later master edits cannot rewrite history.
             $order = $this->snapshots->freezeFinancialTermsForConfirmation($order);
-            // 表单、列表和详情都能确认草稿。按锁内重新冻结的应收核对，避免沿用保存后已失效的勾选。
+            // 草稿保存后可能切换授信开关，工位读取的放行状态也必须与本次重新冻结的付款条件一致。
+            $funding = $this->fundingGates->writeProjection($order);
             if ($order->channel_type_snapshot === 'online_platform'
                 && SalesOrderPlatformPaymentService::isRecorder($order, (int) ($actor->legacy_id ?? 0))
-                && $this->fundingGates->status($order)['platform_payment'] === null) {
+                && $funding['platform_payment'] === null) {
                 throw ValidationException::withMessages([
                     'platform_payment_confirmed' => '线上平台订单确认前请先核对并勾选“已核对买家在平台付清”',
                 ]);
@@ -120,7 +121,7 @@ class SalesOrderFulfillmentApplicationService
             // 与订单同时提交，通知服务按订单和收件人去重，并在最外层事务提交后广播。
             $urgent = $order->is_urgent || (int) ($order->priority ?? 3) <= 2;
             $delivery = $order->required_delivery_date?->toDateString() ?? '未指定';
-            app(ErpNotificationService::class)->notifyByPermissions(['sales_order.production_confirm'], [
+            app(ErpNotificationService::class)->notifyByPermissions(['production.order_confirm'], [
                 'category' => 'production_order_confirm',
                 'level' => $urgent ? 'warning' : 'info',
                 'business_type' => 'sales_order',
@@ -138,10 +139,12 @@ class SalesOrderFulfillmentApplicationService
         });
     }
 
-    public function preview(int $orderId): array
+    public function preview(int|SalesOrder $orderId): array
     {
-        $order = SalesOrder::with(['lines.product', 'lines.sku', 'lines.item', 'fulfillments'])->findOrFail($orderId);
+        // HTTP 预览沿用已核对归属的订单，避免再次取单时混入变更后的客户资料。
+        $order = $orderId instanceof SalesOrder ? $orderId : SalesOrder::findOrFail($orderId);
         $order->assertCurrentBusiness();
+        $order->load(['lines.product', 'lines.sku', 'lines.item', 'fulfillments']);
         $existing = $order->fulfillments->groupBy('sales_order_line_id');
         $plannedByBalance = [];
         $lines = $order->lines->sortBy('line_no')->values()->map(function (SalesOrderLine $line) use ($existing, $order, &$plannedByBalance) {
@@ -212,8 +215,8 @@ class SalesOrderFulfillmentApplicationService
             $bom = $canPlanProduction ? $this->productionBom->preview($line, $this->salesToBaseQuantity($line, $productionQty)) : null;
             $batches = $lineFulfillments->where('fulfillment_type', 'production')->whereIn('demand_status', ['confirmed', 'superseded'])
                 ->sortBy('id')->values()->map(fn (SalesOrderFulfillment $batch) => $this->productionBom->history($batch));
-            $drawing = $line->is_special_customized ? ($this->hasTechnicalAttachment($line) ? 'ready' : 'missing') : 'not_required';
-            $routing = $this->isPhysicalLine($line) && $line->item_id ? $this->routingSummary($line) : null;
+            $drawing = $line->isCustomized() ? ($this->hasTechnicalAttachment($line) ? 'ready' : 'missing') : 'not_required';
+            $routing = $bom['routing_summary'] ?? ($this->isPhysicalLine($line) && $line->item_id ? $this->routingSummary($line) : null);
             $blocking = [];
             // 技术条件在自动生成的工单中处理；销售确认只确定商业需求及履约数量。
             return [
@@ -315,6 +318,7 @@ class SalesOrderFulfillmentApplicationService
         ?object $operator = null,
         ?string $clientCommandId = null,
         ?int $expectedVersion = null,
+        ?callable $authorizeLockedOrder = null,
     ): SalesOrder
     {
         if (! $automatic && (blank($clientCommandId) || $expectedVersion === null || $expectedVersion < 1)) {
@@ -330,9 +334,11 @@ class SalesOrderFulfillmentApplicationService
         }
         $requestHash = SalesOrderFulfillmentPolicy::confirmationHash($decisions, $remark, $adjustmentReason, $expectedVersion, $automatic);
         try {
-            return DB::transaction(function () use ($orderId, $decisions, $remark, $operatorName, $adjustmentReason, $automatic, $operator, &$clientCommandId, $expectedVersion, $requestHash) {
+            return DB::transaction(function () use ($orderId, $decisions, $remark, $operatorName, $adjustmentReason, $automatic, $operator, &$clientCommandId, $expectedVersion, $requestHash, $authorizeLockedOrder) {
                 $order = SalesOrder::with(['lines.product', 'lines.sku', 'lines.item'])->lockForUpdate()->findOrFail($orderId);
                 $order->assertCurrentBusiness();
+                // 等待订单锁期间可能更换销售归属或结束代班，连同幂等重放一起按最新范围复核。
+                if ($authorizeLockedOrder) $authorizeLockedOrder($order);
                 $clientCommandId ??= 'sales-confirmation:order:'.$orderId.':v'.((int) $order->business_version ?: 1);
                 $existingCommand = SalesOrderCommand::where('client_command_id', $clientCommandId)->lockForUpdate()->first();
                 if ($existingCommand) return $this->replayConfirmation($existingCommand, $orderId, $requestHash);
@@ -826,7 +832,8 @@ class SalesOrderFulfillmentApplicationService
 
     private function hasTechnicalAttachment(SalesOrderLine $line): bool
     {
-        return SalesOrderAttachment::where('sales_order_line_id', $line->id)->where('status', 'active')
+        return SalesOrderAttachment::where('sales_order_id', $line->sales_order_id)->where('sales_order_line_id', $line->id)
+            ->where('attachment_scope', 'line')->where('status', 'active')->whereNull('deleted_at')
             ->whereIn('attachment_type', ['design_drawing', 'customer_drawing', 'technical_agreement', 'configuration_note'])->exists();
     }
 

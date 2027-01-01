@@ -44,6 +44,10 @@ final class BomPositionPerformanceService
         $collect($this->tree($bom, false)['positions'], $valid);
         $collect($previousPositions, $previousValid);
         $incoming = [];
+        $existing = BomPositionPerformance::query()->where('bom_id', $bom->id)->get()
+            ->keyBy(fn ($r) => $r->position_path.'|'.$r->operation_id.'|'.$r->occurrence);
+        $projection = app(ProductionFinancialProjectionService::class);
+        $canEditPiecePrice = $projection->canViewPiecePrices($actor);
         foreach (array_values($rows) as $i => $row) {
             $n = $i + 1;
             $path = (string) ($row['position_path'] ?? '');
@@ -57,23 +61,18 @@ final class BomPositionPerformanceService
             }
             $mode = (string) ($row['performance_mode'] ?? '');
             if (! in_array($mode, BomPositionPerformance::MODES, true)) throw new WorkOrderDomainException('pos_perf_invalid', "第 {$n} 行提成方式不正确。", 422);
-            $rate = null;
-            if ($mode === 'override') {
-                $v = $row['performance_rate'] ?? null;
-                if (! is_numeric($v) || (float) $v <= 0 || (float) $v > 1) throw new WorkOrderDomainException('pos_perf_invalid', "第 {$n} 行指定比例必须大于 0% 且不超过 100%。", 422);
-                $rate = bcadd((string) $v, '0', 6);
-            }
-            $incoming[$key] = ['performance_mode' => $mode, 'performance_rate' => $rate];
+            if (! $canEditPiecePrice) $row = $projection->preservePiecePrice($row, $existing->get($key)?->toArray());
+            $incoming[$key] = ['performance_mode' => $mode]
+                + $this->resolver::normalizePricing($row, "position_performance.$i", "第 {$n} 行");
         }
         $actorId = (int) ($actor->legacy_id ?? 0) ?: null;
-        $existing = BomPositionPerformance::query()->where('bom_id', $bom->id)->get();
         foreach ($existing as $row) {
             $key = $row->position_path.'|'.$row->operation_id.'|'.$row->occurrence;
             if (! isset($valid[$key])) $row->delete();
         }
         foreach ($incoming as $key => $val) {
             [$path, $opId, $occ] = explode('|', $key);
-            $old = $existing->first(fn ($r) => $r->position_path === $path && (int) $r->operation_id === (int) $opId && (int) $r->occurrence === (int) $occ);
+            $old = $existing->get($key);
             BomPositionPerformance::query()->updateOrCreate(
                 ['bom_id' => $bom->id, 'position_path' => $path, 'operation_id' => (int) $opId, 'occurrence' => (int) $occ],
                 $val + ['updated_by_legacy_id' => $actorId] + ($old ? [] : ['created_by_legacy_id' => $actorId]));
@@ -81,52 +80,61 @@ final class BomPositionPerformanceService
     }
 
     /**
-     * 冻结到工单的整套提成计划：按 BOM 当前整套配置解析出每个位置每个节点的最终比例与来源。
+     * 冻结到工单的整套提成计划：根节点以本单裁剪、定制后的实际路线为准，位置按整套 BOM 解析。
      * 内部结算用途，不看操作者提成查看权限。
      */
-    public function freezePlan(Bom $bom): array
+    public function freezePlan(?Bom $bom, ?array $operations = null): array
     {
-        $fallback = $this->resolver->forItem($bom->output_item_id ? (int) $bom->output_item_id : null, $bom->product_id ? (int) $bom->product_id : null);
-        $saved = BomPositionPerformance::query()->where('bom_id', $bom->id)->get()
-            ->keyBy(fn ($r) => $r->position_path.'|'.$r->operation_id.'|'.$r->occurrence);
         $positions = [];
         $flatten = function (array $list) use (&$flatten, &$positions) {
             foreach ($list as $p) {
                 $nodes = [];
                 foreach ($p['nodes'] ?? [] as $n) {
                     $nodes[] = ['operation_id' => $n['operation_id'], 'occurrence' => $n['occurrence'],
-                        'operation_name' => $n['operation_name'], 'rate' => $n['resolved']['rate'] ?? null, 'source' => $n['resolved']['source'] ?? 'missing'];
+                        'operation_name' => $n['operation_name']] + $n['resolved'];
                 }
                 $positions[$p['position_path']] = ['item_id' => $p['item_id'], 'item_name' => $p['item_name'], 'nodes' => $nodes];
                 $flatten($p['children'] ?? []);
             }
         };
-        $flatten($this->positions($bom, $saved, $fallback, true));
-        return ['bom_id' => (int) $bom->id, 'bom_no' => $bom->bom_no, 'frozen_at' => now()->toDateTimeString(), 'positions' => $positions];
+        if ($bom) {
+            $fallback = $this->resolver->forItem($bom->output_item_id ? (int) $bom->output_item_id : null, $bom->product_id ? (int) $bom->product_id : null);
+            $saved = BomPositionPerformance::query()->where('bom_id', $bom->id)->get()
+                ->keyBy(fn ($r) => $r->position_path.'|'.$r->operation_id.'|'.$r->occurrence);
+            $flatten($this->positions($bom, $saved, $fallback, true));
+        }
+        // 独立定制工单可能没有主档 BOM，仍须按实际采用的路线冻结本级工序。
+        $ownNodes = [];
+        $occurrences = [];
+        foreach ($operations ?? ($bom ? $this->bomOperations($bom) : []) as $row) {
+            $context = $row['execution_context'] ?? 'production';
+            $key = $context.':'.$row['operation_id'];
+            $occ = $occurrences[$key] = ($occurrences[$key] ?? 0) + 1;
+            $ownNodes[] = ['operation_id' => (int) $row['operation_id'], 'occurrence' => $occ,
+                'routing_operation_id' => (int) $row['routing_operation_id'], 'execution_context' => $context,
+                'operation_name' => $row['operation_name'] ?? null, 'pricing_mode' => $row['pricing_mode'] ?? 'sales_ratio',
+                'fixed_unit_price' => $row['fixed_unit_price'] ?? null, 'template' => $row['performance_template'] ?? null,
+                'rate' => $row['performance_rate'] ?? null, 'source' => $row['performance_source'] ?? 'missing'];
+        }
+        return ['bom_id' => $bom?->id, 'bom_no' => $bom?->bom_no, 'frozen_at' => now()->toDateTimeString(),
+            'own_nodes' => $ownNodes, 'positions' => $positions];
     }
 
     /** 半成品单独销售：冻结其默认 BOM 自己的节点提成（步骤 1）+ 其下位置的整套提成（步骤 3）。 */
     public function freezeAloneSale(Bom $bom): array
     {
-        $standards = $bom->routing_id ? app(BomOperationStandardService::class)
-            ->resolveForPlan((int) $bom->id, (int) $bom->routing_id, (int) $bom->output_item_id, $bom->product_id ? (int) $bom->product_id : null) : [];
-        $occurrences = [];
-        $ownNodes = [];
-        if ($bom->routing_id) {
-            foreach (ProductionRoutingOperation::query()->with('operation')->where('routing_id', $bom->routing_id)->orderBy('sequence')->get() as $node) {
-                $occurrenceKey = ($node->execution_context ?: 'production').':'.$node->operation_id;
-                $occ = ($occurrences[$occurrenceKey] ?? 0) + 1;
-                $occurrences[$occurrenceKey] = $occ;
-                $row = $standards[(int) $node->id] ?? [];
-                $ownNodes[] = ['operation_id' => (int) $node->operation_id, 'occurrence' => $occ,
-                    'routing_operation_id' => (int) $node->id, 'execution_context' => $node->execution_context ?: 'production',
-                    'operation_name' => $node->operation?->operation_name,
-                    'rate' => $row['performance_rate'] ?? null, 'source' => $row['performance_source'] ?? 'missing'];
-            }
-        }
-        $plan = $this->freezePlan($bom);
-        return ['source' => 'alone_sale', 'bom_id' => (int) $bom->id, 'bom_no' => $bom->bom_no,
-            'own_nodes' => $ownNodes, 'positions' => $plan['positions'], 'frozen_at' => $plan['frozen_at']];
+        return ['source' => 'alone_sale'] + $this->freezePlan($bom);
+    }
+
+    private function bomOperations(Bom $bom): array
+    {
+        if (! $bom->routing_id) return [];
+        $standards = app(BomOperationStandardService::class)
+            ->resolveForPlan((int) $bom->id, (int) $bom->routing_id, (int) $bom->output_item_id, $bom->product_id ? (int) $bom->product_id : null);
+        return ProductionRoutingOperation::query()->with('operation')->where('routing_id', $bom->routing_id)->orderBy('sequence')->get()
+            ->map(fn ($node) => ['operation_id' => (int) $node->operation_id, 'routing_operation_id' => (int) $node->id,
+                'execution_context' => $node->execution_context ?: 'production', 'operation_name' => $node->operation?->operation_name]
+                + ($standards[(int) $node->id] ?? []))->all();
     }
 
     /** 复制版本：根段 position_uid 按新旧行映射改写，更深层段属于子 BOM 原样保留。 */
@@ -140,6 +148,7 @@ final class BomPositionPerformanceService
                 'bom_id' => $to->id, 'position_path' => implode('/', $segments),
                 'operation_id' => $row->operation_id, 'occurrence' => $row->occurrence,
                 'performance_mode' => $row->performance_mode, 'performance_rate' => $row->performance_rate,
+                'pricing_mode' => $row->pricing_mode, 'fixed_unit_price' => $row->fixed_unit_price,
             ]);
         }
     }
@@ -164,7 +173,7 @@ final class BomPositionPerformanceService
             if ($childBom && ! $childBom->routing_id) $reason = '子 BOM 未选路线';
             if ($childBom && $childBom->routing_id) {
                 $occurrences = [];
-                $routingNodes = ProductionRoutingOperation::query()->with('operation')
+                $routingNodes = ProductionRoutingOperation::query()->with(['operation', 'stage:id,name,code'])
                     ->where('routing_id', $childBom->routing_id)
                     ->where(fn ($q) => $q->whereNull('execution_context')->orWhere('execution_context', '!=', 'shipment'))
                     ->orderBy('sequence')->get();
@@ -172,6 +181,7 @@ final class BomPositionPerformanceService
                     $occ = ($occurrences[(int) $node->operation_id] ?? 0) + 1;
                     $occurrences[(int) $node->operation_id] = $occ;
                     $n = [
+                        ...OperationStageDisplay::describe($node),
                         'operation_id' => (int) $node->operation_id,
                         'occurrence' => $occ,
                         'operation_name' => $node->operation?->operation_name,
@@ -183,7 +193,10 @@ final class BomPositionPerformanceService
                         $n += [
                             'mode' => $mode,
                             'rate' => $mode === 'override' ? $row?->performance_rate : null,
-                            'resolved' => $this->resolver->resolvePerformanceRate($mode, $row?->performance_rate, $fallback[(int) $node->operation_id] ?? null),
+                            'pricing_mode' => $mode === 'override' ? ($row->pricing_mode ?? 'sales_ratio') : null,
+                            'fixed_unit_price' => $mode === 'override' ? $row->fixed_unit_price : null,
+                            'resolved' => $this->resolver->resolvePerformanceRate($mode, $row?->performance_rate,
+                                $fallback[(int) $node->operation_id] ?? null, $row?->pricing_mode, $row?->fixed_unit_price),
                         ];
                     }
                     $nodes[] = $n;

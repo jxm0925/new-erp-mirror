@@ -19,8 +19,11 @@ use App\Models\Erp\MfgWorkOrderUnit;
 use App\Models\Erp\ProductionOperationWorker;
 use App\Models\Erp\ProductionStage;
 use App\Models\Erp\SalesOrderLine;
+use App\Models\Erp\ShipmentPackingLaborSession;
+use App\Models\Erp\ShipmentPackingOperation;
 use App\Models\Erp\Warehouse;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\ErpUserDirectoryService;
 use Illuminate\Database\Eloquent\Collection as ModelCollection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
@@ -122,7 +125,8 @@ final class TaskQueryService
             $r = ($ref->kind === 'plan' ? $plans : $reports)->get($ref->id);
             if (! $w || ! $r) continue; // 翻页查询期间可能已有其他负责人处理。
             $info = $brief->forWorkOrder($w);
-            $common = ['kind' => $ref->kind, 'submitted_at' => $ref->submitted_at, 'order_info' => $info]
+            $common = ['kind' => $ref->kind, 'submitted_at' => $ref->submitted_at, 'order_info' => $info, 'source_type' => $w->source_type]
+                + WorkOrderQueryService::stockReasonFields($w)
                 + BomOptionDisplay::forWorkOrder($info, $w->bom_snapshot);
             if ($ref->kind === 'plan') {
                 $r->setRelation('workOrder', $w);
@@ -260,6 +264,7 @@ final class TaskQueryService
         $allSalesNotes = $noteSvc->allSalesNotesForWorkOrder($noteBatch, (int) $wo->id);
         $orderInfo = app(OrderBrief::class)->forWorkOrder($wo);
         $config = BomOptionDisplay::forWorkOrder($orderInfo, $wo->bom_snapshot);
+        $stockReason = WorkOrderQueryService::stockReasonFields($wo);
         $references = app(WorkshopReferenceService::class);
         // 新定制工单直接下达。技术记录只覆盖历史工单，车间仍要看到销售行的定制标志及说明。
         $custom = $tech || $wo->customizedLine;
@@ -296,6 +301,7 @@ final class TaskQueryService
             'supervisor_note' => $curSupNote,
             'all_operation_notes' => $allSalesNotes,
             ...$config,
+            ...$stockReason,
             'must_know' => ['sales_note' => $curSalesNote, 'supervisor_note' => $curSupNote,
                 'electric' => $orderInfo['electric'] ?? null, 'need_pump' => $orderInfo['need_pump'] ?? null] + $config,
             'blocked_unit_ids' => $blocked, 'production_unit_ids' => CancellationProductionService::productionUnitIds((int) $wo->id),
@@ -317,6 +323,7 @@ final class TaskQueryService
                     ->orderBy('repair.id')->get(['repair.id', 'shipment.shipment_no', 'shipment.business_version as expected_version', 'unit.serial_no'])->toArray() : [],
             'work_order' => [
                 ...$config,
+                ...$stockReason,
                 'product_image' => $references->productImageForWorkOrder($wo),
                 'id' => $wo->id, 'work_order_no' => $wo->work_order_no, 'source_type' => $wo->source_type,
                 'blocked_unit_ids' => $blocked, 'production_unit_ids' => CancellationProductionService::productionUnitIds((int) $wo->id),
@@ -407,7 +414,7 @@ final class TaskQueryService
                 'pool' => $sheetRows->unique('component_item_id')->map(fn ($m) => ['item_id' => (int) $m->component_item_id, 'item_name' => $m->component_item_name,
                     'left_measure' => round((float) ($pool[$m->component_item_id] ?? 0), 4)])->values()->all(),
             ] : null,
-            // 仓库送来等本道签收的料（拒收待处理的也列出来，看库管怎么处理）
+            // 待签收和拒收待处理在前，已签收的历史配送仅供追溯。
             'deliveries' => app(MaterialDeliveryService::class)->forOperation((int) $op->id),
             // 开料工序不能退回重做（要重新耗原料），切坏的只能报废。
             'return_options' => $ops->slice(0, $myPos + 1)->reject(fn ($o) => in_array((int) $o->id, $cuttingOps, true))->map(function ($o) use ($ops, $pos, $myPos) {
@@ -451,27 +458,29 @@ final class TaskQueryService
     public function people(int $opId, ?string $keyword, int $page = 1): array
     {
         $op = MfgWorkOrderOperation::query()->findOrFail($opId);
-        $ids = DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'ur.role_id')
-            ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')->where('p.code', 'production.task.execute')->distinct()->pluck('ur.user_legacy_id');
-        $query = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $ids)->whereIn(DB::raw('LOWER(status)'), ['normal', 'active']);
-        $staff = app(\App\Services\Erp\BusinessStaffService::class);
-        $staff->ensureBackfilled();
-        $staff->applyActive($query, 'production_worker');
+        $query = app(ErpUserDirectoryService::class)->productionWorkers($keyword);
         $workers = ProductionOperationWorker::query()->where('operation_id', $op->operation_id)->pluck('employee_legacy_id');
         if ($op->operation_id && $workers->isNotEmpty()) $query->whereIn('legacy_id', $workers);
-        if ($keyword = trim((string) $keyword)) $query->where(fn ($q) => $q->where('nickname', 'like', "%{$keyword}%")->orWhere('username', 'like', "%{$keyword}%"));
-        $result = $query->orderBy('legacy_id')->paginate(10, ['legacy_id', 'nickname', 'username'], 'page', max(1, $page));
-        $result->setCollection($result->getCollection()->map(fn ($u) => ['id' => (int) $u->legacy_id, 'name' => $u->nickname ?: $u->username, 'username' => $u->username]));
+        $result = $query->paginate(10, ['legacy_id', 'nickname', 'username'], 'page', max(1, $page));
+        $result->setCollection($result->getCollection()->map(fn ($u) => ['id' => (int) $u->legacy_id, 'name' => trim((string) $u->nickname) ?: $u->username, 'username' => $u->username]));
         return $result->toArray();
     }
 
-    /** 生产作业看板：按生产阶段分列，看每张工单每道工序的设备在哪、谁在做。 */
-    public function board(array $filters): array
+    /** 保留原在线入口的历史设备归位和超时停表。看板按实际设备归列，无须每次轮询重写全库工序状态。 */
+    public function refreshBoard(array $filters, bool $includeFiles): array
     {
         $this->workOrders->placeWaitingUnits();
         $this->tasks->closeOverdueSessions();
-        TaskService::syncWorkStatus();
-        $today = now()->toDateString();
+        return $this->board($filters, $includeFiles);
+    }
+
+    /** 只读投影。设备和人员跟随当前筛选，今日完成、入库和工时按全车间自然日统计。 */
+    public function board(array $filters, bool $includeFiles = false): array
+    {
+        $now = now();
+        $start = $now->copy()->startOfDay();
+        $tomorrow = $start->copy()->addDay();
+        $today = $now->toDateString();
         $woQuery = MfgWorkOrder::query()->where(fn ($q) => $q->whereIn('status', self::OPEN)
             ->orWhere(fn ($repair) => $repair->where('status', 'completed')->whereIn('id', DB::table('erp_shipment_reworks')->where('status', 'in_progress')->whereNotNull('work_order_id')->select('work_order_id'))));
         if ($keyword = trim((string) ($filters['keyword'] ?? ''))) {
@@ -484,7 +493,10 @@ final class TaskQueryService
         if (! empty($filters['custom_only'])) $woQuery->where(fn ($q) => $q->whereHas('tech')->orWhereHas('customizedLine'));
         if ($owner = (int) ($filters['owner_legacy_id'] ?? 0)) $woQuery->whereExists(fn ($q) => $q->selectRaw('1')->from('erp_mfg_task_participants as p')
             ->whereColumn('p.work_order_id', 'erp_mfg_work_orders.id')->where('p.employee_legacy_id', $owner)->where('p.is_active', true));
-        $wos = $woQuery->with(['operations', 'item:id,item_type,spec,model,material_grade', 'customizedLine:id'])->orderBy('priority')->orderBy('id')->limit(300)->get()->keyBy('id');
+        $wos = $woQuery->with(['operations', 'item:id,item_type,spec,model,material_grade',
+            'customizedLine:id,sales_order_id,line_no,customization_description,configuration_snapshot,design,remark'])
+            ->orderBy('priority')->orderBy('id')->limit(300)->get()->keyBy('id');
+        $salesFiles = app(WorkshopReferenceService::class)->salesFilesByLine($wos->pluck('customizedLine')->filter()->unique('id'));
         $itemScopes = Item::query()->whereIn('id', $wos->pluck('item_id'))->pluck('management_scope', 'id');
         $woIds = $wos->keys()->all() ?: [0];
         $units = MfgWorkOrderUnit::query()->whereIn('work_order_id', $woIds)->whereNotIn('id', DB::table('erp_cancellation_production_dispositions')->whereNull('resolved_at')->whereNotNull('work_order_unit_id')->select('work_order_unit_id'))
@@ -520,6 +532,9 @@ final class TaskQueryService
             $running = ($active->get($taskKey) ?? collect())->sum(fn ($s) => max(0, $s->started_at->diffInSeconds(now(), false)) / 60);
             $reworkCount = $group->where('status', 'rework')->count();
             $specInfo = WorkOrderQueryService::itemSpecInfo($wo->item, $wo);
+            $customLine = $wo->customizedLine;
+            $isCustom = isset($techs[$wo->id]) || $customLine !== null;
+            $files = $customLine && (int) $customLine->sales_order_id === (int) $wo->sales_order_id ? ($salesFiles[$customLine->id] ?? []) : [];
             $columns[$key]['cards'][] = [
                 'key' => $taskKey, 'lane' => $lane,
                 'operation_id' => $op->id, 'operation_name' => TaskService::laneTitle($op->operation_name, $lane), 'work_order_id' => $wo->id, 'work_order_no' => $wo->work_order_no,
@@ -527,7 +542,9 @@ final class TaskQueryService
                 'item_spec' => $specInfo['item_spec'], 'material_grade' => $specInfo['material_grade'], 'specification' => $specInfo['specification'],
                 'customer_name' => $wo->customer_name,
                 'planned_qty' => (float) $wo->planned_qty, 'done_qty' => (float) $op->completed_qty, 'is_urgent' => (bool) $wo->is_urgent, 'priority' => (int) ($wo->priority ?: 3), 'priority_label' => \App\Services\Erp\SalesOrderPriorityService::label((int) ($wo->priority ?: 3)),
-                'is_custom' => isset($techs[$wo->id]) || $wo->customizedLine !== null, 'has_drawing' => isset($drawingWos[$wo->id]), 'paused' => $wo->status === 'paused', 'pause_reason' => $wo->pause_reason,
+                'is_custom' => $isCustom, 'custom_description' => $customLine ? $this->tech->customDescription($wo, $customLine) : ($isCustom ? $wo->special_requirement : null),
+                'has_drawing' => isset($drawingWos[$wo->id]) || (bool) $files, 'sales_files' => $includeFiles ? $files : [],
+                'paused' => $wo->status === 'paused', 'pause_reason' => $wo->pause_reason,
                 'planned_finish_date' => $wo->planned_finish_date?->toDateString(),
                 'overdue' => $wo->planned_finish_date && $wo->planned_finish_date->lt(now()->startOfDay()),
                 'units' => $group->map(fn ($u) => ['id' => $u->id, 'serial_no' => $u->serial_no, 'short' => substr($u->serial_no, -4), 'status' => $u->status,
@@ -540,9 +557,13 @@ final class TaskQueryService
                 'state' => $wo->status === 'paused' ? 'paused' : (! $owner ? 'unclaimed' : ($timing->isNotEmpty() ? 'working' : ($reworkCount ? 'rework' : 'claimed'))),
             ];
         }
-        $columns = collect($columns)->sortBy('sort')->map(function ($col) {
+        $columns = collect($columns)->sortBy('sort')->map(function ($col) use ($collaborators) {
             $col['unit_count'] = collect($col['cards'])->sum(fn ($c) => count($c['units']));
-            $col['people_count'] = collect($col['cards'])->flatMap(fn ($c) => collect($c['timing'])->pluck('name'))->unique()->count();
+            // 派工不必已经开表。同一员工跨卡片、跨角色按账号只计一次，同名员工分别计数。
+            $col['people_count'] = collect($col['cards'])->flatMap(fn ($c) => [
+                $c['owner_legacy_id'], ...($collaborators->get($c['key'])?->pluck('employee_legacy_id')->all() ?? []),
+                ...array_column($c['timing'], 'employee_legacy_id'),
+            ])->filter()->unique()->count();
             return $col;
         })->values()->all();
         $completed = $units->where('status', 'completed')->groupBy('work_order_id');
@@ -569,22 +590,45 @@ final class TaskQueryService
         $warehouses = Warehouse::query()->whereIn('id', $receipts->pluck('warehouse_id') ?: [0])->pluck('warehouse_name', 'id');
         $locations = Location::query()->whereIn('id', $receipts->pluck('location_id') ?: [0])->pluck('location_code', 'id');
         $cards = collect($columns)->flatMap(fn ($c) => $c['cards']);
-        $todayMinutes = (float) MfgLaborSession::query()->where('status', '!=', 'active')->whereDate('ended_at', $today)->sum('labor_minutes')
-            + MfgLaborSession::query()->where('status', 'active')->get()->sum(fn ($s) => max(0, $s->started_at->diffInSeconds(now(), false)) / 60);
+        // 已停表采用实际记录的分钟数，跨午夜的时段只取今日部分。正在计时的时段不再计入已结工时。
+        $todayMinutes = 0.0;
+        foreach ([[MfgLaborSession::class, 'labor_minutes', 'active'], [ShipmentPackingLaborSession::class, 'actual_labor_minutes', 'ACTIVE']] as [$model, $field, $activeStatus]) {
+            $todayMinutes += (float) $model::query()->where('ended_at', '>=', $start)->where('ended_at', '<', $tomorrow)
+                ->selectRaw("SUM(CASE WHEN started_at < ? THEN LEAST($field, TIMESTAMPDIFF(SECOND, ?, ended_at) / 60) ELSE $field END) AS minutes", [$start, $start])
+                ->value('minutes');
+            $todayMinutes += $model::query()->where('status', $activeStatus)->whereNull('ended_at')->get(['started_at'])
+                ->sum(fn ($s) => $s->started_at ? max(0, $s->started_at->max($start)->diffInSeconds($now, false)) / 60 : 0);
+        }
+        $todayPassed = MfgUnitReport::query()->where('result', 'passed')->where('created_at', '>=', $start)->where('created_at', '<', $tomorrow)->count()
+            + ShipmentPackingOperation::query()->where('status', 'COMPLETED')->where('completed_at', '>=', $start)->where('completed_at', '<', $tomorrow)->count();
+        // 完工台数以末道有效生产工序合格为准。人工和自动入库都可能改变设备当前状态，返工再过末道仍只算一台。
+        $todayCompletedUnits = MfgUnitReport::query()->from('erp_mfg_unit_reports as report')
+            ->join('erp_mfg_work_order_operations as op', 'op.id', '=', 'report.work_order_operation_id')
+            ->whereColumn('op.work_order_id', 'report.work_order_id')
+            ->where('report.result', 'passed')->where('report.created_at', '>=', $start)->where('report.created_at', '<', $tomorrow)
+            ->where('op.execution_context', 'production')->where('op.status', '!=', 'cancelled')
+            ->whereNotExists(fn ($later) => $later->selectRaw('1')->from('erp_mfg_work_order_operations as later')
+                ->whereColumn('later.work_order_id', 'op.work_order_id')
+                ->where('later.execution_context', 'production')->where('later.status', '!=', 'cancelled')
+                ->where(fn ($q) => $q->whereColumn('later.sequence', '>', 'op.sequence')
+                    ->orWhere(fn ($tie) => $tie->whereColumn('later.sequence', 'op.sequence')->whereColumn('later.id', '>', 'op.id'))))
+            ->distinct()->count('report.unit_id');
         $reports = MfgUnitReport::query()->orderByDesc('id')->limit(10)->get();
         $reportOps = MfgWorkOrderOperation::query()->whereIn('id', $reports->pluck('work_order_operation_id')->merge(
             MfgUnitReport::query()->where('review_status', 'pending')->pluck('work_order_operation_id')) ?: [0])->pluck('operation_name', 'id');
         $shipping = app(ShipmentBoardQuery::class)->forBoard($filters);
         return [
             'stats' => [
-                'in_progress_units' => MfgWorkOrderUnit::query()->whereIn('status', ['in_progress', 'rework'])->count(),
-                'today_passed' => MfgUnitReport::query()->where('result', 'passed')->whereDate('created_at', $today)->count(),
+                'in_progress_units' => array_sum(array_column($columns, 'unit_count')),
+                'today_passed' => $todayPassed,
+                'today_completed_units' => $todayCompletedUnits,
                 'unclaimed' => $cards->where('state', 'unclaimed')->count(),
-                'rework_units' => MfgWorkOrderUnit::query()->where('status', 'rework')->count(),
-                'waiting_receipt' => MfgWorkOrderUnit::query()->where('status', 'completed')->count(),
+                'rework_units' => $cards->sum('rework_count'),
+                'waiting_receipt' => $units->where('status', 'completed')->count(),
                 'pending_receipt_qty' => MfgWorkOrderUnit::query()->where('status', 'pending_receipt')->count(),
                 'today_received_qty' => (float) (clone $receiptQuery)->sum('erp_mfg_receipts.qty'),
-                'today_hours' => round($todayMinutes / 60, 1),
+                'today_minutes' => round($todayMinutes, 2),
+                'today_hours' => round($todayMinutes / 60, 2),
             ],
             'columns' => $columns,
             'shipment_columns' => $shipping['columns'],
@@ -758,8 +802,8 @@ final class TaskQueryService
         if ($pendingReturns) $why = $pendingReturns.' 台返修已合格，进入任务确认返回待发区。';
         $noteSvc = app(\App\Services\Erp\OperationNoteService::class);
         $curSalesNote = $noteSvc->matchSalesNoteForMfgOp($noteBatch, (int) $wo->id, $op);
-        $myMinutes = round((float) MfgLaborSession::query()->where('work_order_operation_id', $op->id)
-            ->where('lane', $lane)->where('employee_legacy_id', $me)->where('status', '!=', 'active')->sum('labor_minutes'), 1);
+        $myMinutes = (float) MfgLaborSession::query()->where('work_order_operation_id', $op->id)
+            ->where('lane', $lane)->where('employee_legacy_id', $me)->where('status', '!=', 'active')->sum('labor_minutes');
         $orderInfo = app(OrderBrief::class)->forWorkOrder($wo);
         return [
             'id' => $op->id, 'key' => $op->id.'-'.$lane, 'lane' => $lane, 'operation_name' => $op->operation_name, 'title' => TaskService::laneTitle($op->operation_name, $lane),
@@ -767,8 +811,10 @@ final class TaskQueryService
             ...BomOptionDisplay::forWorkOrder($orderInfo, $wo->bom_snapshot),
             'sales_note' => $curSalesNote,
             'current_op_note' => $curSalesNote,
-            'my_labor_hours' => $myMinutes > 0 ? round($myMinutes / 60, 1) : 0,
-            'stock_reason_text' => $wo->source_type === 'stock' ? ($wo->remark ?: '常备库存补货') : null,
+            // 保留旧端小时数的取整方式，小程序直接读原始分钟数，避免短工时在换算前丢失。
+            'my_labor_hours' => $myMinutes > 0 ? round(round($myMinutes, 1) / 60, 1) : 0,
+            'my_labor_minutes' => $myMinutes,
+            ...WorkOrderQueryService::stockReasonFields($wo),
             'stage_name' => $op->stage_name, 'status' => $op->status,
             'work_status' => $op->work_status, 'work_status_label' => $pendingReturns ? '待交回发货'
                 : ($lane === 'normal' && $mine && $op->work_status === 'pending' ? '等待上道流转' : (TaskService::WORK_STATUS_LABELS[$op->work_status] ?? $op->work_status)),
@@ -844,6 +890,7 @@ final class TaskQueryService
             'id' => $w->id,
             'work_order_no' => $w->work_order_no,
             'source_type' => $w->source_type,
+            ...WorkOrderQueryService::stockReasonFields($w),
             'source_label' => $w->rework_of_work_order_id ? '返工工单' : match ($w->source_type) { 'stock' => '备货', 'work_order' => '半成品子工单', default => '销售订单' },
             'product_name' => $w->product_name ?: $w->item_name,
             'item_code' => $w->item_code,
@@ -882,7 +929,7 @@ final class TaskQueryService
                     + ($active ? max(0, $active->started_at->diffInSeconds(now(), false)) / 60 : 0);
                 return ['employee_legacy_id' => (int) $p->employee_legacy_id, 'employee_name' => $p->employee_name, 'role' => $p->role,
                     'role_label' => $p->role === 'owner' ? '接单人' : '协同', 'share_percent' => $p->share_percent === null ? null : (float) $p->share_percent,
-                    'labor_minutes' => round($minutes, 1), 'timing' => (bool) $active];
+                    'labor_minutes' => round($minutes, 2), 'timing' => (bool) $active];
             })->values()->all();
     }
 }

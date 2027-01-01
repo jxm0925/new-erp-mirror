@@ -21,27 +21,33 @@
           <div class="card">
             <h2>做什么、做多少</h2>
             <div class="f-grid">
-              <label class="span2"><span class="req">产品</span>
+              <label class="product-field"><span class="req">产品</span>
                 <paged-record-select v-model="form.item_id" entity="items" category-type="item" management-scope="factory" :request="requestProductionItems" :selected-rows="selectedItemRows" clearable title="选择生产产品（物料）" placeholder="点击弹窗选择可生产的成品或半成品" @change="onItem" />
               </label>
               <label><span class="req">数量</span><el-input-number v-model="form.planned_qty" :min="1" :max="100000" :step="1" controls-position="right" @change="schedulePreview" /></label>
-              <label><span>为什么备货</span>
-                <el-radio-group v-model="form.stock_reason" size="small">
-                  <el-radio-button label="alert">库存预警</el-radio-button><el-radio-button label="regular">常规备货</el-radio-button><el-radio-button label="other">其他</el-radio-button>
+              <div class="span2 reason-field"><span>为什么备货</span>
+                <el-radio-group v-model="form.stock_reason" size="small" aria-label="为什么备货">
+                  <el-radio-button v-for="reason in stockReasons" :key="reason.value" :label="reason.value">
+                    {{ reason.label }}
+                  </el-radio-button>
                 </el-radio-group>
-              </label>
+              </div>
               <label><span class="req">计划开工</span><el-date-picker v-model="form.planned_start_date" type="date" value-format="yyyy-MM-dd" :clearable="false" /></label>
               <label><span class="req">要求完工</span><el-date-picker v-model="form.planned_finish_date" type="date" value-format="yyyy-MM-dd" :clearable="false" /></label>
-              <label><span>负责人</span>
-                <el-select v-model="form.owner_legacy_id" filterable remote clearable :remote-method="searchOwners" placeholder="搜索姓名" @focus="searchOwners('')">
-                  <el-option v-for="u in owners" :key="u.id" :label="u.name" :value="u.id" />
-                </el-select>
-              </label>
-              <label><span>入库仓库</span>
+              <div class="owner-field"><span>负责人</span>
+                <production-person-select ref="owner" v-model="form.owner_legacy_id" />
+              </div>
+              <label class="warehouse-field"><span>入库仓库</span>
                 <paged-record-select v-model="form.warehouse_id" entity="warehouses" :params="{ status: 'enabled' }" title="选择入库仓库" placeholder="默认用物料的默认仓库" size="medium" />
               </label>
               <label class="span4"><span>备注</span><el-input v-model="form.remark" maxlength="500" placeholder="例如：双十一前备货" /></label>
-              <label class="span4"><span>优先级</span><el-radio-group v-model="form.priority" size="small"><el-radio-button :label="1">特急</el-radio-button><el-radio-button :label="2">加急</el-radio-button><el-radio-button :label="3">普通</el-radio-button><el-radio-button :label="4">可延后</el-radio-button></el-radio-group></label>
+              <label class="span4">
+                <span>优先级</span>
+                <el-select v-model="form.priority" size="small" :title="priorityRule(form.priority).description">
+                  <el-option v-for="p in priorityOptions" :key="p.level" :value="p.level" :label="p.label" />
+                </el-select>
+                <small class="field-hint">{{ priorityRule(form.priority).description }}</small>
+              </label>
             </div>
           </div>
 
@@ -115,24 +121,30 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
 import { searchProductionOptions, previewWorkOrder, createWorkOrder } from '../../../api/erp/production'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import WorkOrderDrawingFiles from './WorkOrderDrawingFiles.vue'
 import { safeUuid } from '@/utils/id'
-import { qty, money, bomLabel, errorText, searchProductionUsers } from './mfg-helpers'
+import ProductionPersonSelect from './ProductionPersonSelect.vue'
+import { qty, money, bomLabel, errorText, CREATABLE_STOCK_REASONS } from './mfg-helpers'
 
 const day = offset => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10) }
 
 export default {
+  mixins: [salesRulesMixin],
   name: 'WorkOrderForm',
-  components: { PagedRecordSelect, WorkOrderDrawingFiles },
+  components: { PagedRecordSelect, WorkOrderDrawingFiles, ProductionPersonSelect },
   data: () => ({
     clientCommandId: safeUuid(),
     drawings: [],
     form: { item_id: null, planned_qty: 1, stock_reason: 'alert', planned_start_date: day(0), planned_finish_date: day(7), owner_legacy_id: null, warehouse_id: null, bom_id: null, routing_id: null, remark: '', priority: 3 },
-    selectedItemRows: [], owners: [], preview: null, previewLoading: false, previewCurrent: false, saving: '', timer: null, previewSeq: 0
+    selectedItemRows: [], preview: null, previewLoading: false, previewCurrent: false, saving: '', timer: null, previewSeq: 0
   }),
   computed: {
+    stockReasons() {
+      return this.preview?.creatable_stock_reason_options || CREATABLE_STOCK_REASONS
+    },
     semiFinished() {
       // 部分工单预览只返回规格，物料类型可从同一条选择记录读取。
       const selected = this.selectedItemRows.find(row => Number(row.id) === Number(this.form.item_id))
@@ -164,7 +176,6 @@ export default {
     qty, money, bomLabel,
     back() { this.$router.push('/production/work-orders') },
     requestProductionItems(params = {}) { return searchProductionOptions('items', { per_page: 10, ...params }) },
-    async searchOwners(keyword) { try { this.owners = await searchProductionUsers(keyword) } catch { this.owners = [] } },
     onItem(itemId, rows = []) {
       if (this.drawings.length && this.selectedItemRows.length && Number(this.selectedItemRows[0].id) !== Number(itemId)) {
         this.$message.warning('产品已变更，请核对所选图纸是否仍然适用。')
@@ -211,6 +222,7 @@ export default {
     },
     async submit(release) {
       if (this.saving) return
+      if (!this.$refs.owner.validateOwner()) return
       const f = this.form
       if (!f.item_id) return this.$message.warning('请选择产品')
       if (this.previewCurrent && this.preview?.bom_selection_error && !f.bom_id) return this.$message.warning(this.preview.bom_selection_error)
@@ -280,13 +292,40 @@ export default {
   overflow-wrap: anywhere;
 }
 .f-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; }
-.f-grid label > span { display: block; color: #5b6780; font-size: 12px; margin-bottom: 6px; }
+.f-grid label > span,
+.reason-field > span,
+.owner-field > span {
+  display: block;
+  color: #5b6780;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
 .f-grid .req:before { content: '*'; color: #d92d20; margin-right: 3px; }
 .f-grid .span2 { grid-column: span 2; }
 .f-grid .span4 { grid-column: 1 / -1; }
-.f-grid .el-radio-group { display: flex; width: 100%; }
-.f-grid .el-radio-button { flex: 1; }
-.f-grid ::v-deep .el-radio-button__inner { width: 100%; padding: 10px 4px; }
+@media (min-width: 1181px) {
+  .product-field { grid-column: span 3; }
+  .owner-field,
+  .warehouse-field { grid-column: span 2; }
+}
+.reason-field .el-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.reason-field .el-radio-button {
+  flex: 1 0 62px;
+  min-width: 0;
+}
+.reason-field ::v-deep .el-radio-button__inner {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .f-grid .el-select, .f-grid .el-date-editor, .f-grid .el-input-number { width: 100%; }
 .ops-line { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .ship-label { margin-left: 12px; }

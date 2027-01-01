@@ -12,7 +12,7 @@
             </el-tag>
           </div>
           <div class="sub-row">
-            统一配置标准工序销售提成比例与计酬规则，支持默认模板与按商品分类指定；BOM 节点上的指定比例优先，已生成的工单保持原计酬口径
+            按工序设置销售比例或固定计件单价，BOM 自定义优先，已生成的工单保留原计酬方式
           </div>
         </div>
       </div>
@@ -30,34 +30,38 @@
     <section class="form-card share-rule-card" v-loading="shareRuleLoading">
       <div class="share-rule-summary">
         <div class="share-rule-title-wrap">
-          <span class="card-title">提成分摊规则</span>
-          <el-tag size="mini" type="success" effect="plain">全厂统一</el-tag>
+          <span class="card-title">提成分摊与结算策略</span>
+          <el-tag v-if="shareLoaded" size="mini" type="success" effect="plain">{{ overrides.length ? overrides.length + ' 条覆盖' : '全厂默认' }}</el-tag>
         </div>
-        <span v-if="shareRule" class="share-rule-summary-text">负责人 {{ shareRuleOwnerPct }}% · 其余协同人平分 {{ shareRuleRestPct }}% · 仅负责人 100%</span>
-        <span v-else class="share-rule-empty-alert"><i class="el-icon-warning-outline" /> 未设置分摊规则，当前由全部有效参与人平分</span>
+        <span v-if="shareLoaded" class="share-rule-summary-text">
+          {{ shareSummary(shareRule) }} · {{ triggers[(shareRule && shareRule.settlement_trigger) || 'entire_order_shipped'] }} · 配件{{ shareRule && shareRule.accessory_commission_enabled ? '计提' : '不计' }} · 拣配{{ pickingSummary }}
+        </span>
+        <span v-else-if="!shareRuleLoading" class="share-rule-empty-alert">策略加载失败，请刷新重试</span>
         <el-popover v-if="shareRule" placement="bottom-start" trigger="hover" width="420" popper-class="perf-tpl-rule-popover">
           <div>
-            <div class="share-example-label">示例：张三负责，李四、王五协同</div>
-            <div class="share-visual-bar" :title="`张三 ${shareRuleOwnerPct}% · 李四 ${shareRuleEachTwoPct}% · 王五 ${shareRuleEachTwoPct}%`">
-              <span v-if="shareRuleOwnerNum > 0" class="seg-owner" :style="{ width: shareRuleOwnerNum + '%' }">张三 {{ shareRuleOwnerPct }}%</span>
-              <span v-if="shareRuleEachTwoNum > 0" class="seg-c1" :style="{ width: shareRuleEachTwoNum + '%' }">李四 {{ shareRuleEachTwoPct }}%</span>
-              <span v-if="shareRuleEachTwoNum > 0" class="seg-c2" :style="{ width: shareRuleEachTwoNum + '%' }">王五 {{ shareRuleEachTwoPct }}%</span>
-            </div>
-            <div class="share-example-label">张三 {{ shareRuleOwnerPct }}% · 李四 {{ shareRuleEachTwoPct }}% · 王五 {{ shareRuleEachTwoPct }}%</div>
-            <p class="share-rule-tip">适用于生产工序和发货包装作业；集中开料按实际工时分摊。订单全部发货后，有权限的管理人员可在「提成与工时统计」里调整协同人比例并确认结算。</p>
+            <template v-if="shareRule.share_mode === 'owner_ratio_remainder_equal'">
+              <div class="share-example-label">示例：张三负责，李四、王五协同</div>
+              <div class="share-visual-bar" :title="`张三 ${shareRuleOwnerPct}% · 李四 ${shareRuleEachTwoPct}% · 王五 ${shareRuleEachTwoPct}%`">
+                <span v-if="shareRuleOwnerNum > 0" class="seg-owner" :style="{ width: shareRuleOwnerNum + '%' }">张三 {{ shareRuleOwnerPct }}%</span>
+                <span v-if="shareRuleEachTwoNum > 0" class="seg-c1" :style="{ width: shareRuleEachTwoNum + '%' }">李四 {{ shareRuleEachTwoPct }}%</span>
+                <span v-if="shareRuleEachTwoNum > 0" class="seg-c2" :style="{ width: shareRuleEachTwoNum + '%' }">王五 {{ shareRuleEachTwoPct }}%</span>
+              </div>
+              <div class="share-example-label">张三 {{ shareRuleOwnerPct }}% · 李四 {{ shareRuleEachTwoPct }}% · 王五 {{ shareRuleEachTwoPct }}%</div>
+            </template>
+            <p v-else class="share-rule-tip">{{ shareSummary(shareRule) }}{{ shareRule.share_mode === 'labor_minutes' ? '，没有工时时全员平分' : '' }}</p>
+            <p class="share-rule-tip">已确认的结算和订单人工调整优先。工序规则优先于阶段规则，均未设置时按全厂默认分摊。</p>
             <div class="share-meta-info">最后修改：{{ shareRule.updated_by_name || '—' }} · {{ shareRuleUpdatedAt || '—' }}</div>
           </div>
           <el-button slot="reference" type="text" size="mini" class="share-rule-help" icon="el-icon-info">规则说明</el-button>
         </el-popover>
       </div>
       <el-button
-        v-if="canEdit"
+        :disabled="!shareLoaded || shareRuleLoading"
         size="small"
-        :type="shareRule ? 'default' : 'success'"
-        :class="shareRule ? 'btn-theme-plain' : 'btn-theme-create'"
-        :icon="shareRule ? 'el-icon-edit' : 'el-icon-setting'"
+        class="btn-theme-plain"
+        :icon="canEdit ? 'el-icon-edit' : 'el-icon-view'"
         @click="openShareRuleDialog"
-      >{{ shareRule ? '编辑规则' : '设置分摊规则' }}</el-button>
+      >{{ canEdit ? '编辑策略' : '查看策略' }}</el-button>
     </section>
 
     <div class="perf-tpl-layout">
@@ -77,8 +81,10 @@
                 <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'">{{ row.status === 'enabled' ? '启用' : '停用' }}</el-tag>
               </span>
             </div>
-            <div class="perf-tpl-card-sub">{{ row.lines.length }} 道工序 · 比例合计 <b class="total-rate">{{ percent(row.total_rate) }}%</b></div>
-            <div class="perf-tpl-card-ops">{{ row.lines.map(l => `${l.operation_name} ${percent(l.performance_rate)}%`).join('、') }}</div>
+            <div class="perf-tpl-card-sub">{{ row.lines.length }} 道工序 · 比例合计 <b class="total-rate">{{ percent(row.total_rate) }}%</b> · 固定计件 {{ row.lines.filter(isPieceRate).length }} 道</div>
+            <div class="perf-tpl-card-ops">
+              <span v-for="line in row.lines" :key="line.operation_id">{{ line.operation_name }} {{ pricingText(line) }}</span>
+            </div>
             <div v-if="row.category_count" class="perf-tpl-card-scope">适用分类 {{ row.category_count }} 个</div>
           </div>
         </div>
@@ -92,7 +98,7 @@
         <div v-if="!form" class="perf-tpl-empty big">
           <i class="el-icon-document" />
           <p class="empty-title">{{ canEdit ? '请选择左侧模板查看与编辑，或新建提成模板' : '请选择左侧模板查看' }}</p>
-          <p class="hint">按“订单折后金额 × 工序比例”计算工序总提成，再按分摊规则分配给作业人员。</p>
+          <p class="hint">按订单折后金额和工序比例，或按有效件数和固定单价计算提成，再分配给参与人员。</p>
         </div>
 
         <template v-else>
@@ -119,13 +125,13 @@
 
           <div class="section-block">
             <div class="card-head">
-              <div class="card-title">工序提成比例配置</div>
-              <span class="sub-explain">计算公式：订单折后金额 × 工序提成比例，按提成分摊规则分配至参与人员</span>
+              <div class="card-title">工序计酬配置</div>
+              <span class="sub-explain">销售比例按折后商品金额计算，固定计件按有效件数计算。工时独立记录。</span>
             </div>
             <el-table :data="form.lines" border size="small" class="perf-tpl-table">
-              <el-table-column label="工序名称" min-width="180">
+              <el-table-column label="工序名称" min-width="122">
                 <template slot-scope="{ row }">
-                  <el-select v-model="row.operation_id" :disabled="!canEdit || detailLoading || saving" filterable placeholder="选择工序" size="small" class="full">
+                  <el-select v-model="row.operation_id" :disabled="!canEdit || row.price_locked || detailLoading || saving" filterable placeholder="选择工序" size="small" class="full">
                     <el-option v-for="op in operationOptions" :key="op.id" :label="op.operation_name" :value="op.id" :disabled="op.readonly || usedOperation(op.id, row)">
                       <span>{{ op.operation_name }}</span>
                       <span class="op-no">{{ op.operation_no }}</span>
@@ -133,27 +139,43 @@
                   </el-select>
                 </template>
               </el-table-column>
-              <el-table-column label="提成比例" width="160">
+              <el-table-column label="计酬方式" min-width="146">
                 <template slot-scope="{ row }">
-                  <el-input v-model="row.percent" :disabled="!canEdit || detailLoading || saving" size="small" placeholder="如 1.5">
+                  <el-select v-model="row.pricing_mode" :disabled="!canEdit || row.price_locked || detailLoading || saving" size="small" class="full">
+                    <el-option label="按销售比例" value="sales_ratio" />
+                    <el-option v-if="amountVisible || row.price_locked" label="固定计件单价" value="fixed_piece_rate" />
+                  </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column label="比例 / 单价" min-width="160">
+                <template slot-scope="{ row }">
+                  <span v-if="row.price_locked">—</span>
+                  <el-input v-else-if="isPieceRate(row)" key="piece" v-model.trim="row.fixed_unit_price" :disabled="!canEdit || detailLoading || saving" size="small" placeholder="输入单价">
+                    <template slot="append">元/件</template>
+                  </el-input>
+                  <el-input v-else key="rate" v-model.trim="row.performance_percent" :disabled="!canEdit || detailLoading || saving" size="small" placeholder="输入比例">
                     <template slot="append">%</template>
                   </el-input>
                 </template>
               </el-table-column>
-              <el-table-column label="每 1 万元订单金额参考" width="170" align="right">
+              <el-table-column label="计酬参考" min-width="145" align="right">
                 <template slot-scope="{ row }">
-                  <span class="money">约 {{ sample(row.percent) }} 元</span>
+                  <span v-if="isPieceRate(row)" class="money">{{ validPiecePrice(row.fixed_unit_price) ? '每件 ' + Number(row.fixed_unit_price) + ' 元' : '—' }}</span>
+                  <span v-else class="money">{{ sample(row.performance_percent) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column v-if="canEdit" label="操作" width="70" align="center">
-                <template slot-scope="{ $index }">
-                  <el-button type="text" class="danger-btn" icon="el-icon-delete" :disabled="detailLoading || saving" @click="form.lines.splice($index, 1)" />
+              <el-table-column v-if="canEdit" label="操作" width="56" align="center">
+                <template slot-scope="{ row, $index }">
+                  <el-button type="text" class="danger-btn" icon="el-icon-delete" aria-label="删除工序" :disabled="row.price_locked || detailLoading || saving" @click="form.lines.splice($index, 1)" />
                 </template>
               </el-table-column>
             </el-table>
             <div class="perf-tpl-total">
               <el-button v-if="canEdit" size="small" type="success" plain class="btn-theme-plain" icon="el-icon-plus" :disabled="detailLoading || saving" @click="addLine">添加工序</el-button>
-              <span class="total-summary">提成比例合计: <b>{{ totalPercent }}%</b>，每 1 万元订单提成额约 <b class="total-money">{{ sample(totalPercent) }}</b> 元</span>
+              <span class="total-summary">
+                比例合计 <b>{{ totalPercent }}%</b> · 固定计件 <b>{{ fixedLines.length }}</b> 道
+                <template v-if="amountVisible"> · 单价合计 <b class="total-money">{{ totalFixedPrice == null ? '待填写' : totalFixedPrice + ' 元/件' }}</b></template>
+              </span>
             </div>
           </div>
 
@@ -211,101 +233,125 @@
       </span>
     </el-dialog>
 
-    <!-- 设置提成分摊规则弹窗（对应 R03/R04） -->
     <el-dialog
       :visible.sync="shareRuleDialog.open"
-      title="设置提成分摊规则"
-      width="560px"
+      :title="overrideForm ? (overrideForm.id ? '编辑覆盖规则' : '新增覆盖规则') : '提成分摊与结算策略'"
+      width="820px"
       custom-class="perf-tpl-dialog share-rule-dialog"
       append-to-body
+      :before-close="closeRuleDialog"
       :close-on-click-modal="false"
     >
-      <div class="share-dlg-form">
-        <div class="share-dlg-row">
-          <div class="share-dlg-label is-req">负责人比例</div>
-          <div class="share-dlg-ctrl">
-            <div class="share-pct-input-wrap" :class="{ 'is-error': shareRuleValidationError }">
-              <el-input
-                v-model="shareRuleDialog.ownerPercent"
-                size="small"
-                placeholder="例如 60"
-                :disabled="shareRuleDialog.saving"
-                style="width: 140px"
-              >
+      <div v-if="shareRuleDialog.open" class="share-dlg-form">
+        <div class="share-fields">
+          <template v-if="overrideForm">
+            <label>覆盖范围
+              <el-radio-group v-model="overrideForm.scope_type" size="small" :disabled="Boolean(overrideForm.id) || shareRuleDialog.saving" @change="overrideForm.scope_id = null">
+                <el-radio-button label="stage">按阶段</el-radio-button>
+                <el-radio-button label="operation">按工序</el-radio-button>
+              </el-radio-group>
+            </label>
+            <label>{{ overrideForm.scope_type === 'stage' ? '阶段' : '工序' }}
+              <el-select v-model="overrideForm.scope_id" size="small" filterable placeholder="请选择" :disabled="Boolean(overrideForm.id) || shareRuleDialog.saving">
+                <el-option v-for="target in overrideTargets" :key="target.id" :label="target.name" :value="target.id" :disabled="target.used" />
+              </el-select>
+            </label>
+          </template>
+          <label>{{ overrideForm ? '分摊方式' : '全厂默认分摊方式' }}
+            <el-select v-model="activeRule.share_mode" size="small" :disabled="!canEdit || shareRuleDialog.saving">
+              <el-option v-for="(label, value) in shareModes" :key="value" :label="label" :value="value" />
+            </el-select>
+          </label>
+          <label v-if="activeRule.share_mode === 'owner_ratio_remainder_equal'">负责人比例
+            <el-input v-model.trim="activeRule.ownerPercent" size="small" placeholder="请输入负责人比例" :disabled="!canEdit || shareRuleDialog.saving">
+              <template slot="append">%</template>
+            </el-input>
+          </label>
+          <div v-else class="share-dlg-hint">
+            {{ activeRule.share_mode === 'labor_minutes' ? '按各参与人实际工时占比分摊。没有工时记录时全员平分。' : '全部有效参与人均分工序提成。' }}
+          </div>
+          <div v-if="activeRule.share_mode === 'owner_ratio_remainder_equal' && !ownerError" class="share-preview-box full-row">
+            仅负责人时独享 100%。两人协同时，负责人占 {{ previewRuleOwner }}%，其余两人各占 {{ previewRuleEachTwo }}%。
+            <div class="share-visual-bar">
+              <span class="seg-owner" :style="{ width: previewRuleOwner + '%' }" />
+              <span class="seg-c1" :style="{ width: previewRuleEachTwo + '%' }" />
+              <span class="seg-c2" :style="{ width: previewRuleEachTwo + '%' }" />
+            </div>
+          </div>
+          <template v-if="!overrideForm">
+            <label>结算触发时机
+              <el-select v-model="activeRule.settlement_trigger" size="small" :disabled="!canEdit || shareRuleDialog.saving">
+                <el-option v-for="(label, value) in triggers" :key="value" :label="label" :value="value" />
+              </el-select>
+            </label>
+            <label>随箱 / 直发配件计提
+              <el-switch v-model="activeRule.accessory_commission_enabled" :disabled="!canEdit || shareRuleDialog.saving" active-color="#008b4b" active-text="计提" inactive-text="不计" />
+            </label>
+            <label>拣配提成方式
+              <el-select v-model="activeRule.picking_commission_mode" size="small" :disabled="!canEdit || shareRuleDialog.saving || pickingLocked">
+                <el-option value="none" label="不计" />
+                <el-option value="sales_ratio" label="按销售比例" />
+                <el-option v-if="amountVisible || pickingLocked" value="fixed_piece_rate" label="固定计件单价" :disabled="pickingLocked" />
+              </el-select>
+            </label>
+            <label v-if="activeRule.picking_commission_mode === 'sales_ratio'">拣配提成比例
+              <el-input v-model.trim="activeRule.pickingPercent" size="small" :disabled="!canEdit || shareRuleDialog.saving" placeholder="请输入比例">
                 <template slot="append">%</template>
               </el-input>
-            </div>
-            <div v-if="shareRuleValidationError" class="share-dlg-err">{{ shareRuleValidationError }}</div>
-            <div v-else class="share-dlg-hint">接单或被派工的负责人拿这个比例</div>
-          </div>
+            </label>
+            <label v-else-if="activeRule.picking_commission_mode === 'fixed_piece_rate' && amountVisible">拣配固定计件单价
+              <el-input v-model.trim="activeRule.picking_fixed_unit_price" size="small" :disabled="!canEdit || shareRuleDialog.saving" placeholder="请输入单价">
+                <template slot="append">元/件</template>
+              </el-input>
+            </label>
+            <div v-else class="share-dlg-hint">拣配计酬方式在新建任务时确定。已有任务保留原计酬方式。</div>
+          </template>
+          <label class="full-row">备注
+            <el-input v-model="activeRule.remark" size="small" maxlength="500" placeholder="选填，说明规则生效背景" :disabled="!canEdit || shareRuleDialog.saving" />
+          </label>
         </div>
-
-        <div class="share-dlg-row">
-          <div class="share-dlg-label">其余参与人</div>
-          <div class="share-dlg-ctrl">
-            <el-tag size="small" type="success" effect="plain">平分剩余部分</el-tag>
-            <div class="share-dlg-hint">后续可扩展按设备或按工序覆盖规则</div>
+        <section v-if="!overrideForm" class="override-section">
+          <div class="card-head">
+            <span class="card-title">分阶段 / 分工序覆盖规则</span>
+            <el-button v-if="canEdit" type="text" icon="el-icon-plus" class="share-rule-help" :disabled="shareRuleDialog.saving" @click="editOverride()">新增覆盖规则</el-button>
           </div>
-        </div>
-
-        <div class="share-dlg-row is-top">
-          <div class="share-dlg-label">效果预览</div>
-          <div class="share-dlg-ctrl">
-            <div class="share-preview-box">
-              <div v-if="shareRuleValidationError" class="empty-hint">比例有误，暂无法预览</div>
-              <template v-else>
-                <div>只有负责人：张三 <b>100%</b></div>
-                <div>1 位协同：张三 <b>{{ previewRuleOwner }}%</b>、李四 <b>{{ previewRuleRest }}%</b></div>
-                <div>2 位协同：张三 <b>{{ previewRuleOwner }}%</b>、李四 <b>{{ previewRuleEachTwo }}%</b>、王五 <b>{{ previewRuleEachTwo }}%</b></div>
-                <div class="share-visual-bar" :title="`张三 ${previewRuleOwner}% · 李四 ${previewRuleEachTwo}% · 王五 ${previewRuleEachTwo}%`">
-                  <span v-if="Number(previewRuleOwner) > 0" class="seg-owner" :style="{ width: previewRuleOwner + '%' }">张三 {{ previewRuleOwner }}%</span>
-                  <span v-if="Number(previewRuleRest) > 0" class="seg-c1" :style="{ width: (Number(previewRuleRest) / 2) + '%' }">李四 {{ previewRuleEachTwo }}%</span>
-                  <span v-if="Number(previewRuleRest) > 0" class="seg-c2" :style="{ width: (Number(previewRuleRest) / 2) + '%' }">王五 {{ previewRuleEachTwo }}%</span>
-                </div>
+          <div class="share-dlg-hint">优先级从高到低为订单结算快照 ＞ 订单人工调整 ＞ 工序规则 ＞ 阶段规则 ＞ 全厂默认</div>
+          <el-table :data="overridePageRows" size="mini" empty-text="暂无覆盖规则，按全厂默认分摊">
+            <el-table-column label="适用范围" min-width="145">
+              <template slot-scope="{ row }">{{ scopeText(row) }}</template>
+            </el-table-column>
+            <el-table-column label="分摊方式" min-width="166">
+              <template slot-scope="{ row }">{{ shareSummary(row) }}</template>
+            </el-table-column>
+            <el-table-column label="备注" min-width="94">
+              <template slot-scope="{ row }">{{ row.remark || '—' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canEdit" label="操作" width="142" align="center">
+              <template slot-scope="{ row }">
+                <el-button type="text" class="share-rule-help" size="mini" icon="el-icon-edit" :disabled="shareRuleDialog.saving" @click="editOverride(row)">编辑</el-button>
+                <el-button type="text" class="danger-btn" size="mini" icon="el-icon-delete" :disabled="shareRuleDialog.saving" @click="deleteOverride(row)">删除</el-button>
               </template>
-            </div>
-          </div>
-        </div>
-
-        <div class="share-dlg-row is-top">
-          <div class="share-dlg-label">备注</div>
-          <div class="share-dlg-ctrl">
-            <el-input
-              v-model="shareRuleDialog.remark"
-              type="textarea"
-              :rows="2"
-              maxlength="500"
-              placeholder="选填，说明规则生效背景"
-              :disabled="shareRuleDialog.saving"
-            />
-          </div>
-        </div>
-
-        <el-alert
-          type="info"
-          :closable="false"
-          show-icon
-          title="修改后对还没确认结算的订单立即生效；已确认结算的订单保持结算时的比例。"
-        />
+            </el-table-column>
+          </el-table>
+          <el-pagination v-if="overrides.length > 10" small background layout="prev, pager, next" :page-size="10" :current-page.sync="overridePage" :total="overrides.length" />
+        </section>
       </div>
-      <span slot="footer">
-        <el-button size="small" :disabled="shareRuleDialog.saving" @click="shareRuleDialog.open = false">取消</el-button>
-        <el-button
-          size="small"
-          type="success"
-          class="btn-theme-create"
-          :loading="shareRuleDialog.saving"
-          :disabled="Boolean(shareRuleValidationError)"
-          @click="submitShareRule"
-        >保存规则</el-button>
-      </span>
+      <div slot="footer" class="rule-footer">
+        <span v-if="shareRuleValidationError" class="share-dlg-err">{{ shareRuleValidationError }}</span>
+        <span v-else class="share-dlg-hint">{{ overrideForm ? '覆盖规则独立保存，仅修改该范围的分摊方式。' : '已确认的提成保留原结算快照。' }}</span>
+        <el-button size="small" :disabled="shareRuleDialog.saving" @click="closeRuleDialog()">{{ overrideForm ? '返回' : canEdit ? '取消' : '关闭' }}</el-button>
+        <el-button v-if="canEdit" size="small" type="success" class="btn-theme-create" :loading="shareRuleDialog.saving" :disabled="Boolean(shareRuleValidationError) || Boolean(overrideForm && !overrideForm.scope_id)" @click="submitShareRule">
+          {{ overrideForm ? '保存覆盖规则' : '保存全厂策略' }}
+        </el-button>
+      </div>
     </el-dialog>
   </section>
 </template>
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
-import { listPerformanceTemplates, getPerformanceTemplate, createPerformanceTemplate, updatePerformanceTemplate, deletePerformanceTemplate, syncPerformanceTemplateCategories, setDefaultPerformanceTemplate, listPerformanceTemplateOperations, getProductionShareRule, saveProductionShareRule } from '../../../api/erp/production'
+import { listPerformanceTemplates, getPerformanceTemplate, createPerformanceTemplate, updatePerformanceTemplate, deletePerformanceTemplate, syncPerformanceTemplateCategories, setDefaultPerformanceTemplate, listPerformanceTemplateOperations, getProductionShareRule, saveProductionShareRule, createProductionShareOverride, updateProductionShareOverride, deleteProductionShareOverride } from '../../../api/erp/production'
+import { percentText as rateToPercent, pricingInputs, pricingText, isPieceRate, validPiecePrice, piecePriceError } from '@/utils/performance-pricing'
 import { listEntity } from '../../../api/erp/master'
 
 function percentToRate (value) {
@@ -316,10 +362,23 @@ function percentToRate (value) {
   if (scaled > 1000000) return null
   return (scaled / 1000000).toFixed(6)
 }
-function rateToPercent (value) {
-  if (value === null || value === undefined || value === '') return ''
-  return String(Number((Number(value) * 100).toFixed(4)))
+const ownerMode = 'owner_ratio_remainder_equal'
+const shareModes = { [ownerMode]: '负责人固定比例，其余平分', equal: '全员平分', labor_minutes: '按实际工时' }
+const triggers = { entire_order_shipped: '整单全部发货后', partial_shipped: '按已发货批次', work_order_completed: '工单完工即结算' }
+const ownerPercent = rule => rule?.owner_share_ratio == null ? '' : String(Number((Number(rule.owner_share_ratio) * 100).toFixed(6)))
+
+function ruleForm (rule) {
+  return {
+    share_mode: rule?.share_mode || (rule ? ownerMode : 'equal'),
+    ownerPercent: ownerPercent(rule),
+    savedOwnerPercent: ownerPercent(rule),
+    expected_version: rule?.business_version || 0,
+    remark: rule?.remark || ''
+  }
 }
+
+const lineUsed = row => row.operation_id || row.pricing_mode === 'fixed_piece_rate' || String(row.performance_percent ?? '').trim()
+const newLine = () => ({ operation_id: null, ...pricingInputs({}) })
 
 export default {
   mixins: [createTabRefreshMixin(function () {
@@ -331,8 +390,9 @@ export default {
     listLoading: false, saving: false, detailLoading: false, detailRequest: 0, templates: [], total: 0, page: 1, keyword: '', operations: [], form: null, detail: { is_default: false, categories: [] },
     savedSnapshot: '', confirmingDiscard: false,
     categoryPicker: { open: false, loading: false, saving: false, loaded: false, tree: [], checked: [], id: null, expected_version: 0, request: 0 },
-    shareRuleLoading: false, shareRule: null,
-    shareRuleDialog: { open: false, saving: false, ownerPercent: '60', remark: '' }
+    shareModes, triggers, shareRuleLoading: false, shareLoaded: false, amountVisible: false, shareRule: null,
+    overrides: [], overridePage: 1, targets: { stage: [], operation: [] }, overrideForm: null,
+    shareRuleDialog: { open: false, saving: false, form: ruleForm(null) }
   }),
   computed: {
     canEdit () { return this.$can('production.performance.edit') || this.$can('production.performance.manage') },
@@ -344,57 +404,165 @@ export default {
       }
       return options
     },
-    totalPercent () { return rateToPercent(this.form ? this.form.lines.reduce((sum, row) => sum + Number(percentToRate(row.percent) || 0), 0).toFixed(6) : 0) || '0' },
-    shareRuleOwnerNum () { return this.shareRule ? Math.round(Number(this.shareRule.owner_share_ratio || 0) * 10000) / 100 : 0 },
-    shareRuleOwnerPct () { return String(Number(this.shareRuleOwnerNum.toFixed(2))) },
-    shareRuleRestPct () { return String(Number((100 - this.shareRuleOwnerNum).toFixed(2))) },
+    totalPercent () {
+      const sum = (this.form?.lines || []).filter(row => !isPieceRate(row)).reduce((total, row) => total + Math.round(Number(percentToRate(row.performance_percent) || 0) * 1000000), 0)
+      return sum / 10000
+    },
+    fixedLines () { return (this.form?.lines || []).filter(isPieceRate) },
+    totalFixedPrice () {
+      if (this.fixedLines.some(row => row.price_locked || !validPiecePrice(row.fixed_unit_price))) return null
+      return this.fixedLines.reduce((sum, row) => sum + Math.round(Number(row.fixed_unit_price) * 10000), 0) / 10000
+    },
+    shareRuleOwnerNum () { return Number(ownerPercent(this.shareRule)) },
+    shareRuleOwnerPct () { return ownerPercent(this.shareRule) },
     shareRuleEachTwoNum () { return Math.max(0, (100 - this.shareRuleOwnerNum) / 2) },
-    shareRuleEachTwoPct () { return String(Number(this.shareRuleEachTwoNum.toFixed(2))) },
-    shareRuleUpdatedAt () { return this.shareRule && this.shareRule.updated_at ? String(this.shareRule.updated_at).replace('T', ' ').slice(0, 16) : '' },
+    shareRuleEachTwoPct () { return String(Number(this.shareRuleEachTwoNum.toFixed(7))) },
+    shareRuleUpdatedAt () { return this.shareRule?.updated_at ? String(this.shareRule.updated_at).replace('T', ' ').slice(0, 16) : '' },
+    activeRule () { return this.overrideForm || this.shareRuleDialog.form },
+    pickingLocked () { return !this.amountVisible && this.shareRule?.picking_commission_mode === 'fixed_piece_rate' },
+    pickingSummary () {
+      const mode = this.shareRule?.picking_commission_mode
+      if (!mode || mode === 'none') return '不计'
+      return pricingText({ pricing_mode: mode, fixed_unit_price: this.shareRule.picking_fixed_unit_price, rate: this.shareRule.picking_commission_rate })
+    },
+    ownerError () {
+      if (this.activeRule.share_mode !== ownerMode) return ''
+      const percent = this.activeRule.ownerPercent
+      // 接口可能已有更精细的负责人占比。原值可无损保留，新录入与订单调整页均使用百分数两位。
+      if (percent && percent === this.activeRule.savedOwnerPercent) return ''
+      return /^\d+(\.\d{1,2})?$/.test(percent) && Number(percent) <= 100 ? '' : '负责人比例须为 0% 至 100%，最多 2 位小数'
+    },
     shareRuleValidationError () {
-      const text = String(this.shareRuleDialog.ownerPercent ?? '').trim()
-      if (!text) return '请填写负责人比例'
-      if (!/^\d+(\.\d{1,2})?$/.test(text)) return '请填写 0 到 100 之间的数字（最多 2 位小数）'
-      const val = Number(text)
-      if (!Number.isFinite(val) || val < 0 || val > 100) return '负责人比例必须在 0% 到 100% 之间'
+      if (this.overrideForm || this.ownerError) return this.ownerError
+      const form = this.activeRule
+      if (form.picking_commission_mode === 'sales_ratio' && percentToRate(form.pickingPercent) === null) return '拣配比例须为 0% 至 100%，最多 4 位小数'
+      if (form.picking_commission_mode === 'fixed_piece_rate' && !this.pickingLocked && !validPiecePrice(form.picking_fixed_unit_price)) return '拣配' + piecePriceError
       return ''
     },
-    previewRuleOwner () { return this.shareRuleValidationError ? '0' : String(Number(Number(this.shareRuleDialog.ownerPercent).toFixed(2))) },
-    previewRuleRest () { return this.shareRuleValidationError ? '0' : String(Number((100 - Number(this.shareRuleDialog.ownerPercent)).toFixed(2))) },
-    previewRuleEachTwo () { return this.shareRuleValidationError ? '0' : String(Number(((100 - Number(this.shareRuleDialog.ownerPercent)) / 2).toFixed(2))) }
+    previewRuleOwner () { return Number(this.activeRule.ownerPercent) },
+    previewRuleEachTwo () { return Number(((100 - this.previewRuleOwner) / 2).toFixed(7)) },
+    overridePageRows () { return this.overrides.slice((this.overridePage - 1) * 10, this.overridePage * 10) },
+    overrideTargets () {
+      const { scope_type: type, scope_id: id, id: editing, scope_name: name } = this.overrideForm
+      if (editing) return [{ id, name }]
+      const used = new Set(this.overrides.filter(row => row.scope_type === type).map(row => Number(row.scope_id)))
+      return this.targets[type].map(item => ({ ...item, used: used.has(Number(item.id)) }))
+    }
   },
   created () { this.load(); this.loadShareRule(); listPerformanceTemplateOperations().then(r => { this.operations = r.data.data || [] }).catch(() => {}) },
   methods: {
     reloadAll () { this.load(); this.loadShareRule() },
+    isPieceRate,
+    pricingText,
+    validPiecePrice,
+    shareSummary (rule) {
+      if (!rule) return shareModes.equal
+      if (!rule.share_mode || rule.share_mode === ownerMode) return `负责人 ${ownerPercent(rule)}%，其余平分`
+      return shareModes[rule.share_mode]
+    },
+    scopeText (row) { return (row.scope_type === 'stage' ? '阶段' : '工序') + ' · ' + (row.scope_name || '已停用') },
+    applyRules (data) {
+      this.shareRule = data.rule || null
+      this.amountVisible = Boolean(data.amount_visible)
+      this.overrides = data.overrides || []
+      this.overridePage = Math.min(this.overridePage, Math.ceil(this.overrides.length / 10) || 1)
+      this.targets = { stage: data.stage_options || [], operation: data.operation_options || [] }
+      this.shareLoaded = true
+    },
     async loadShareRule () {
+      if (this.shareRuleLoading || this.shareRuleDialog.open) return
       this.shareRuleLoading = true
       try {
         const r = await getProductionShareRule()
-        this.shareRule = (r.data && r.data.data && r.data.data.rule) || null
+        this.applyRules(r.data.data)
       } catch (e) {
+        this.shareLoaded = false
         this.$message.error(e.userMessage || '分摊规则加载失败')
       } finally {
         this.shareRuleLoading = false
       }
     },
     openShareRuleDialog () {
-      if (!this.canEdit) return
-      const pct = this.shareRule ? String(Number((Number(this.shareRule.owner_share_ratio) * 100).toFixed(2))) : '60'
-      this.shareRuleDialog = { open: true, saving: false, ownerPercent: pct, remark: (this.shareRule && this.shareRule.remark) || '' }
+      if (this.shareRuleLoading || !this.shareLoaded) return
+      const rule = this.shareRule
+      this.overridePage = 1
+      this.overrideForm = null
+      this.shareRuleDialog = {
+        open: true,
+        saving: false,
+        form: {
+          ...ruleForm(rule),
+          settlement_trigger: rule?.settlement_trigger || 'entire_order_shipped',
+          accessory_commission_enabled: Boolean(rule?.accessory_commission_enabled),
+          picking_commission_mode: rule?.picking_commission_mode || 'none',
+          pickingPercent: rateToPercent(rule?.picking_commission_rate),
+          picking_fixed_unit_price: rule?.picking_fixed_unit_price == null ? '' : String(Number(rule.picking_fixed_unit_price))
+        }
+      }
+    },
+    closeRuleDialog () {
+      if (this.shareRuleDialog.saving) return
+      if (this.overrideForm) this.overrideForm = null
+      else this.shareRuleDialog.open = false
+    },
+    editOverride (row) {
+      if (!this.canEdit || this.shareRuleDialog.saving) return
+      this.overrideForm = {
+        ...ruleForm(row),
+        id: row?.id,
+        scope_type: row?.scope_type || 'stage',
+        scope_id: row?.scope_id || null,
+        scope_name: row?.scope_name
+      }
+    },
+    async deleteOverride (row) {
+      if (!this.canEdit || this.shareRuleDialog.saving) return
+      try {
+        await this.$confirm(`删除“${this.scopeText(row)}”的覆盖规则后，将采用下一优先级的分摊规则。确认删除？`, '删除覆盖规则', { type: 'warning' })
+      } catch { return }
+      this.shareRuleDialog.saving = true
+      try {
+        const r = await deleteProductionShareOverride(row.id, { expected_version: row.business_version })
+        this.applyRules(r.data.data)
+        this.$message.success('已删除覆盖规则')
+      } catch (e) {
+        this.$message.error(e.userMessage || '删除失败')
+      } finally {
+        this.shareRuleDialog.saving = false
+      }
     },
     async submitShareRule () {
       if (!this.canEdit || this.shareRuleDialog.saving || this.shareRuleValidationError) return
-      const ratio = (Number(this.shareRuleDialog.ownerPercent) / 100).toFixed(8)
+      const form = this.activeRule
+      if (this.overrideForm && !form.scope_id) return
+      // 覆盖规则即时独立保存。全厂表单始终带打开时的版本，防止覆盖规则刷新列表后误用他人更新的版本。
+      const payload = {
+        share_mode: form.share_mode,
+        owner_share_ratio: form.share_mode === ownerMode ? (Number(form.ownerPercent) / 100).toFixed(8) : null,
+        expected_version: form.expected_version,
+        remark: form.remark
+      }
       this.shareRuleDialog.saving = true
       try {
-        const r = await saveProductionShareRule({
-          owner_share_ratio: ratio,
-          expected_version: this.shareRule ? this.shareRule.business_version : 0,
-          remark: this.shareRuleDialog.remark
-        })
-        this.shareRule = (r.data && r.data.data && r.data.data.rule) || null
-        this.shareRuleDialog.open = false
-        this.$message.success((r.data && r.data.message) || '分摊规则已保存')
+        if (this.overrideForm) {
+          Object.assign(payload, { scope_type: form.scope_type, scope_id: form.scope_id })
+          const r = form.id ? await updateProductionShareOverride(form.id, payload) : await createProductionShareOverride(payload)
+          this.applyRules(r.data.data)
+          this.overrideForm = null
+          this.$message.success('覆盖规则已保存')
+        } else {
+          const r = await saveProductionShareRule({
+            ...payload,
+            settlement_trigger: form.settlement_trigger,
+            accessory_commission_enabled: form.accessory_commission_enabled,
+            picking_commission_mode: form.picking_commission_mode,
+            picking_commission_rate: form.picking_commission_mode === 'sales_ratio' ? percentToRate(form.pickingPercent) : null,
+            picking_fixed_unit_price: form.picking_commission_mode === 'fixed_piece_rate' && !this.pickingLocked ? form.picking_fixed_unit_price : null
+          })
+          this.applyRules(r.data.data)
+          this.shareRuleDialog.open = false
+          this.$message.success('全厂策略已保存')
+        }
       } catch (e) {
         this.$message.error(e.userMessage || '分摊规则保存失败')
       } finally {
@@ -402,7 +570,7 @@ export default {
       }
     },
     percent: rateToPercent,
-    sample (p) { const rate = percentToRate(p); return rate === null ? '-' : (Number(rate) * 10000).toFixed(2) },
+    sample (p) { const rate = percentToRate(p); return rate === null ? '—' : '每 1 万元约 ' + (Number(rate) * 10000).toFixed(2) + ' 元' },
     usedOperation (id, row) { return this.form.lines.some(line => line !== row && Number(line.operation_id) === Number(id)) },
     async load () {
       this.listLoading = true
@@ -410,7 +578,7 @@ export default {
     },
     search () { this.page = 1; this.load() },
     changePage (p) { this.page = p; this.load() },
-    toForm (t) { return { id: t.id, template_name: t.template_name, remark: t.remark || '', enabled: t.status === 'enabled', business_version: t.business_version, lines: t.lines.map(l => ({ operation_id: Number(l.operation_id), operation_name: l.operation_name, operation_no: l.operation_no, percent: rateToPercent(l.performance_rate) })) } },
+    toForm (t) { return { id: t.id, template_name: t.template_name, remark: t.remark || '', enabled: t.status === 'enabled', business_version: t.business_version, lines: t.lines.map(l => ({ operation_id: Number(l.operation_id), operation_name: l.operation_name, operation_no: l.operation_no, ...pricingInputs(l) })) } },
     async select (row) {
       if (this.form && Number(this.form.id) === Number(row.id)) return
       if (this.saving || this.categoryPicker.saving || this.confirmingDiscard) return
@@ -437,7 +605,7 @@ export default {
     hasUnsavedChanges () {
       if (!this.form) return false
       if (!this.form.id) {
-        return Boolean(this.form.template_name || this.form.remark || !this.form.enabled || this.form.lines.some(line => line.operation_id || String(line.percent ?? '').trim()))
+        return Boolean(this.form.template_name || this.form.remark || !this.form.enabled || this.form.lines.some(lineUsed))
       }
       return this.formSnapshot(this.form) !== this.savedSnapshot
     },
@@ -447,9 +615,10 @@ export default {
         template_name: String(form.template_name || '').trim(),
         remark: String(form.remark || ''),
         enabled: Boolean(form.enabled),
-        lines: form.lines.filter(line => line.operation_id || String(line.percent ?? '').trim()).map(line => ({
+        lines: form.lines.filter(lineUsed).map(line => ({
           operation_id: Number(line.operation_id) || null,
-          rate: percentToRate(line.percent) ?? String(line.percent ?? '').trim()
+          pricing_mode: line.pricing_mode,
+          value: isPieceRate(line) ? String(line.fixed_unit_price).trim() : percentToRate(line.performance_percent) ?? line.performance_percent
         }))
       })
     },
@@ -461,7 +630,7 @@ export default {
           type: 'warning', confirmButtonText, cancelButtonText: '继续编辑'
         })
         return true
-      } catch (e) {
+      } catch {
         return false
       } finally {
         this.confirmingDiscard = false
@@ -472,14 +641,14 @@ export default {
       if (this.hasUnsavedChanges()) return this.$message.warning('模板有未保存的修改，请先保存再设为默认')
       const saved = this.savedSnapshot ? JSON.parse(this.savedSnapshot) : null
       if (!saved || Number(saved.id) !== Number(this.form.id) || !saved.enabled) return this.$message.warning('模板已停用，请先启用并保存')
-      try { await this.$confirm('设为默认后，未命中商品分类模板、也未在 BOM 里指定的工序都将按本模板计提成（已生成工单不受影响）。确认？', '设为默认模板', { type: 'warning' }) } catch (e) { return }
+      try { await this.$confirm('设为默认后，未命中商品分类模板、也未在 BOM 里指定的工序都将按本模板计提成（已生成工单不受影响）。确认？', '设为默认模板', { type: 'warning' }) } catch { return }
       this.saving = true
       try { const r = await setDefaultPerformanceTemplate(this.form.id); this.$message.success(r.data.message || '已设为默认模板'); this.applyScope(r.data.data); this.load() } catch (e) { this.$message.error(e.userMessage || '设置失败') } finally { this.saving = false }
     },
     async unbindCategory (category) {
       if (!this.canEdit || this.saving || this.detailLoading || this.categoryPicker.saving || !this.form?.id) return
       if (this.hasUnsavedChanges()) return this.$message.warning('模板有未保存的修改，请先保存再指定')
-      try { await this.$confirm(`取消后分类“${category.category_name}”及其下级将改按上级分类或默认模板计提成。确认？`, '取消指定分类', { type: 'warning' }) } catch (e) { return }
+      try { await this.$confirm(`取消后分类“${category.category_name}”及其下级将改按上级分类或默认模板计提成。确认？`, '取消指定分类', { type: 'warning' }) } catch { return }
       this.saving = true
       try {
         const r = await syncPerformanceTemplateCategories(this.form.id, { category_ids: this.detail.categories.filter(c => Number(c.id) !== Number(category.id)).map(c => Number(c.id)), expected_version: this.form.business_version })
@@ -492,17 +661,26 @@ export default {
       this.detailRequest++
       this.detailLoading = false
       this.detail = { is_default: false, categories: [] }
-      this.form = { id: null, template_name: '', remark: '', enabled: true, business_version: 0, lines: [{ operation_id: null, percent: '' }] }
+      this.form = { id: null, template_name: '', remark: '', enabled: true, business_version: 0, lines: [newLine()] }
       this.savedSnapshot = this.formSnapshot(this.form)
     },
-    addLine () { if (this.canEdit && !this.saving && !this.detailLoading) this.form.lines.push({ operation_id: null, percent: '' }) },
+    addLine () { if (this.canEdit && !this.saving && !this.detailLoading) this.form.lines.push(newLine()) },
     payload () {
       const f = this.form
       if (!f.template_name.trim()) throw new Error('请填写模板名称')
-      const lines = f.lines.filter(l => l.operation_id || String(l.percent).trim())
-      if (!lines.length) throw new Error('请至少设置一道工序的提成比例')
-      return { template_name: f.template_name.trim(), remark: f.remark, status: f.enabled ? 'enabled' : 'disabled', expected_version: f.business_version || undefined,
-        lines: lines.map(l => { if (!l.operation_id) throw new Error('有比例未选择对应工序'); const rate = percentToRate(l.percent); if (rate === null) throw new Error('比例请填写 0 到 100 之间的数字，最多 4 位小数'); return { operation_id: l.operation_id, performance_rate: rate } }) }
+      const lines = f.lines.filter(lineUsed)
+      if (!lines.length) throw new Error('请至少设置一道工序的计酬方式')
+      return {
+        template_name: f.template_name.trim(), remark: f.remark, status: f.enabled ? 'enabled' : 'disabled', expected_version: f.business_version || undefined,
+        lines: lines.map(line => {
+          if (!line.operation_id) throw new Error('请选择对应工序')
+          const fixed = isPieceRate(line)
+          const rate = fixed ? null : percentToRate(line.performance_percent)
+          if (!fixed && rate === null) throw new Error('比例请填写 0 到 100 之间的数字，最多 4 位小数')
+          if (fixed && !line.price_locked && !validPiecePrice(line.fixed_unit_price)) throw new Error(piecePriceError)
+          return { operation_id: line.operation_id, pricing_mode: line.pricing_mode, performance_rate: rate, fixed_unit_price: fixed && !line.price_locked ? line.fixed_unit_price : null }
+        })
+      }
     },
     async save () {
       if (!this.canEdit || this.saving || this.detailLoading || this.categoryPicker.saving) return
@@ -518,7 +696,7 @@ export default {
     },
     async remove () {
       if (!this.canEdit || this.saving || this.detailLoading || this.categoryPicker.saving || !this.form?.id) return
-      try { await this.$confirm('正在作为默认模板或已绑定商品分类的模板不可删除。确认删除该模板？', '删除提成模板', { type: 'warning' }) } catch (e) { return }
+      try { await this.$confirm('正在作为默认模板或已绑定商品分类的模板不可删除。确认删除该模板？', '删除提成模板', { type: 'warning' }) } catch { return }
       this.saving = true
       try { await deletePerformanceTemplate(this.form.id); this.$message.success('模板已删除'); this.form = null; if (this.templates.length === 1 && this.page > 1) this.page--; this.load() } catch (e) { this.$message.error(e.userMessage || '删除失败') } finally { this.saving = false }
     },
@@ -738,11 +916,14 @@ export default {
   color: #008b4b;
 }
 .perf-tpl-card-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
   font-size: 12px;
   color: #475569;
   margin-top: 6px;
   line-height: 1.5;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .perf-tpl-card-scope {
   font-size: 11px;
@@ -855,6 +1036,18 @@ export default {
   color: #334155;
   font-weight: 600;
 }
+.perf-tpl-table ::v-deep .cell {
+  padding: 0 6px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.perf-tpl-table ::v-deep .el-input-group__append {
+  padding: 0 6px;
+}
+.perf-tpl-table ::v-deep .el-input-group .el-input__inner {
+  padding: 0 6px;
+  text-align: right;
+}
 .perf-tpl-table .full {
   width: 100%;
 }
@@ -866,7 +1059,8 @@ export default {
 }
 .money {
   color: #008b4b;
-  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 .danger-btn {
@@ -1130,24 +1324,67 @@ export default {
   flex-direction: column;
   gap: 14px;
 }
-.share-rule-dialog .share-dlg-row {
+.share-rule-dialog .share-fields {
   display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
   align-items: center;
 }
-.share-rule-dialog .share-dlg-row.is-top {
-  align-items: start;
-}
-.share-rule-dialog .share-dlg-label {
+.share-rule-dialog .share-fields label:not(.el-radio-button) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: #334155;
   font-size: 13px;
   font-weight: 600;
-  color: #334155;
+}
+.share-rule-dialog .share-fields .el-select,
+.share-rule-dialog .share-fields .el-input {
+  width: 100%;
+  min-width: 0;
+}
+.share-rule-dialog .full-row {
+  grid-column: 1 / -1;
+}
+.share-rule-dialog .share-preview-box .share-visual-bar {
+  height: 6px;
+  margin: 5px 0 0;
+}
+.share-rule-dialog .override-section .card-head {
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+.share-rule-dialog .override-section .el-table {
+  margin-top: 8px;
+}
+.share-rule-dialog .override-section th {
+  background: #f8fafc;
+}
+.share-rule-dialog .override-section .el-pagination {
+  padding-top: 8px;
   text-align: right;
 }
-.share-rule-dialog .share-dlg-label.is-req::before {
-  content: '* ';
-  color: #ef4444;
+.share-rule-dialog .rule-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.share-rule-dialog .rule-footer > span {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.share-rule-dialog .el-radio-button__orig-radio:checked + .el-radio-button__inner {
+  background-color: #008b4b;
+  border-color: #008b4b;
+  box-shadow: -1px 0 0 0 #008b4b;
+}
+@media (max-width: 780px) {
+  .share-rule-dialog .share-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .share-rule-dialog .share-dlg-hint {
   margin-top: 4px;
@@ -1158,9 +1395,6 @@ export default {
   margin-top: 4px;
   font-size: 12px;
   color: #dc2626;
-}
-.share-rule-dialog .share-pct-input-wrap.is-error .el-input__inner {
-  border-color: #ef4444;
 }
 .share-rule-dialog .share-preview-box {
   background: #f8fafc;

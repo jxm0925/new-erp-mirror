@@ -14,6 +14,7 @@ use App\Services\Erp\Manufacturing\WorkOrderReadAccessService;
 use App\Services\Erp\Manufacturing\WorkOrderService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
+use Illuminate\Validation\Rule;
 
 /** 新生产工单接口：列表、详情、备货新建、下达、调整、暂停/恢复、取消、序列号查询。 */
 class MfgWorkOrderController extends Controller
@@ -25,6 +26,7 @@ class MfgWorkOrderController extends Controller
         [, $amounts] = $this->user($request, 'production.work_order.view');
         $filters = $request->validate(['keyword' => 'nullable|string|max:120', 'status' => 'nullable|in:planned,released,in_progress,paused,completed,closed,cancelled',
             'source_type' => 'nullable|in:sales_order,stock,work_order', 'flat' => 'nullable|boolean', 'owner_legacy_id' => 'nullable|integer|min:1', 'due_from' => 'nullable|date', 'due_to' => 'nullable|date',
+            'stock_reason' => ['nullable', 'string', Rule::in(array_keys(WorkOrderQueryService::STOCK_REASONS))],
             'stuck_only' => 'nullable|boolean', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
         return response()->json($query->paginate($filters, $amounts));
     }
@@ -59,7 +61,8 @@ class MfgWorkOrderController extends Controller
         $allowAny = $wo->source_type === 'work_order' || ($wo->source_type === 'stock' && $wo->item
             && app(WorkOrderPlanBuilder::class)->allowStockRouting($wo->item, $wo->product_id, $wo->sku_id));
         return response()->json(['data' => ['bom_options' => $query->bomOptions($wo->item_id),
-            'routing_options' => $query->routingOptions($wo->item_id, $allowAny)]]);
+            'routing_options' => $query->routingOptions($wo->item_id, $allowAny),
+            ...WorkOrderQueryService::stockReasonMeta()]]);
     }
 
     public function store(Request $request, WorkOrderService $service, WorkOrderQueryService $query)
@@ -68,7 +71,8 @@ class MfgWorkOrderController extends Controller
         $data = $request->validate(['client_command_id' => 'required|string|max:120',
             'item_id' => 'required|integer|exists:erp_items,id', 'product_id' => 'nullable|integer', 'sku_id' => 'nullable|integer',
             'product_name' => 'nullable|string|max:200', 'sku_name' => 'nullable|string|max:200',
-            'planned_qty' => 'required|numeric|min:0.0001|max:100000', 'stock_reason' => 'required|in:alert,regular,other',
+            'planned_qty' => 'required|numeric|min:0.0001|max:100000',
+            'stock_reason' => ['required', 'string', Rule::in(WorkOrderQueryService::CREATABLE_STOCK_REASONS)],
             'planned_start_date' => 'required|date', 'planned_finish_date' => 'required|date|after_or_equal:planned_start_date',
             'owner_legacy_id' => 'nullable|integer|min:1', 'owner_name' => 'nullable|string|max:120', 'warehouse_id' => 'nullable|integer|exists:erp_warehouses,id',
             'bom_id' => 'nullable|integer', 'routing_id' => 'nullable|integer', 'is_urgent' => 'nullable|boolean', 'priority' => 'nullable|integer|in:1,2,3,4', 'remark' => 'nullable|string|max:500',
@@ -242,7 +246,7 @@ class MfgWorkOrderController extends Controller
         $orders->findOrFail($orderId);
         $links = $super || in_array('production.work_order.view', $codes, true);
         $rows = $query->forSalesOrder($orderId, WorkOrderReadAccessService::canViewSalesAmounts($super, $codes));
-        if (! $links) $rows = array_map(fn ($row) => array_diff_key($row, array_flip(['work_order_no', 'rework_of_work_order_no'])), $rows);
+        if (! $links) $rows = array_map(fn ($row) => array_diff_key($row, array_flip(['work_order_no', 'rework_of_work_order_no', 'parent_work_order_no'])), $rows);
         return response()->json(['data' => $rows, 'permissions' => ['work_order_links' => $links]]);
     }
 

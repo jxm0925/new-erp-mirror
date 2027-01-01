@@ -30,3 +30,6 @@ Schedule::command('crm:refresh-staff-tag-suggestions')
 
 Schedule::command('erp:payment-requests:sync-dingtalk')
     ->everyFifteenMinutes()->withoutOverlapping();
+
+Schedule::command('erp:attendance:sync-dingtalk --days=7')
+    ->dailyAt('08:05')->timezone('Asia/Shanghai')->withoutOverlapping();

@@ -23,11 +23,11 @@
       <!-- 全局统一业务提示条 -->
       <div class="erp-page-tip">
         <i class="el-icon-info" />
-        <span>维护企业实体仓库与精细化库位档案。左侧维护物理仓库（原材料仓、成品仓、线边仓等），右侧展示当前选中主仓库完整属性与货架/通道/层位细分库位，支持库位标签打印与混放控制。</span>
+        <span>先选择仓库，再维护库位、设置混放规则或打印库位标签。自定义库位用途均为常规非冻结存放区，可正常出库。调拨目标按用途设置筛选。</span>
       </div>
 
       <!-- 主工作区：左侧仓库档案列表 + 右侧当前主仓库看板 -->
-      <div class="board-layout-grid">
+      <div class="board-layout-grid" :class="{ 'warehouse-table-mode': viewMode === 'table' }">
         <!-- 左侧：实体仓库档案列表卡片 -->
         <aside class="warehouse-card">
           <div class="card-header">
@@ -56,6 +56,9 @@
               <el-option label="工厂物料仓" value="factory" />
               <el-option label="办公用品仓" value="office" />
             </el-select>
+            <el-select v-if="warehouseTypes.length" v-model="warehouseTypeFilter" size="small" clearable placeholder="仓库类型" popper-class="wl-select-popper" @change="changeWarehouseScope">
+              <el-option v-for="option in warehouseTypes" :key="option.code" :value="option.code" :label="optionLabel(option)" />
+            </el-select>
           </div>
 
           <!-- 视图 A：卡片式列表（默认推荐：每个字段完整呈现，无截断、无横向滚动条） -->
@@ -77,8 +80,8 @@
                 <div class="wh-card-badges-row">
                   <span class="font-tabular code-chip">{{ wh.warehouse_code }}</span>
                   <el-tag size="mini" :type="wh.management_scope === 'office' ? 'warning' : 'info'" effect="plain">{{ scopeText(wh.management_scope) }}</el-tag>
-                  <el-tag size="mini" :type="warehouseTypeTag(wh.warehouse_type)" effect="plain">
-                    {{ whTypeText(wh.warehouse_type) }}
+                  <el-tag size="mini" :type="warehouseTypeTag(wh.warehouse_type)" effect="plain" class="type-tag">
+                    {{ whTypeText(wh) }}
                   </el-tag>
                   <span class="wh-card-loc-pill font-tabular" title="该仓库包含的库位数">
                     <i class="el-icon-files" /> {{ locationCount(wh.id) }} 库位
@@ -130,7 +133,7 @@
             </div>
           </div>
 
-          <!-- 视图 B：宽幅表格视图（可自由横向滚动） -->
+          <!-- 表格视图使用整行宽度，类型和操作无需横向滚动。 -->
           <div v-else class="table-wrap">
             <el-table
               v-loading="loading"
@@ -144,50 +147,32 @@
               class="enterprise-table"
               @row-click="selectWarehouse"
             >
-              <el-table-column prop="warehouse_code" label="仓库编码" width="125">
+              <el-table-column prop="warehouse_code" label="仓库编码 / 名称" min-width="125">
                 <template slot-scope="{ row }">
                   <span class="font-tabular code-chip">{{ row.warehouse_code }}</span>
+                  <div class="wh-name-text" :class="{ 'is-active': row.id === selectedWarehouse.id }">{{ row.warehouse_name }}</div>
                 </template>
               </el-table-column>
 
-              <el-table-column prop="warehouse_name" label="仓库名称" min-width="130" show-overflow-tooltip>
-                <template slot-scope="{ row }">
-                  <span class="wh-name-text" :class="{ 'is-active': row.id === selectedWarehouse.id }">{{ row.warehouse_name }}</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="类型" width="92" align="center">
+              <el-table-column label="仓库类型" min-width="88" align="center">
                 <template slot-scope="{ row }">
                   <el-tag size="mini" :type="warehouseTypeTag(row.warehouse_type)" effect="plain" class="type-tag">
-                    {{ whTypeText(row.warehouse_type) }}
+                    {{ whTypeText(row) }}
                   </el-tag>
+                  <div>{{ scopeText(row.management_scope) }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="管理范围" width="105" align="center"><template slot-scope="{ row }">{{ scopeText(row.management_scope) }}</template></el-table-column>
 
-              <el-table-column label="库区" width="65" align="right">
+              <el-table-column label="库区 / 库位" min-width="86" align="center">
                 <template slot-scope="{ row }">
-                  <span class="font-tabular stat-count">{{ warehouseAreaCount(row.id) }}</span>
+                  <span class="font-tabular stat-count">{{ warehouseAreaCount(row.id) }} / {{ locationCount(row.id) }}</span>
                 </template>
               </el-table-column>
 
-              <el-table-column label="库位" width="65" align="right">
-                <template slot-scope="{ row }">
-                  <span class="font-tabular stat-count" :class="{ 'has-val': locationCount(row.id) > 0 }">
-                    {{ locationCount(row.id) }}
-                  </span>
-                </template>
-              </el-table-column>
-
-              <el-table-column prop="manager" label="负责人" width="85" show-overflow-tooltip>
+              <el-table-column prop="manager" label="负责人 / 说明" min-width="112">
                 <template slot-scope="{ row }">
                   <span>{{ managerName(row) || '-' }}</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column prop="remark" label="说明与定位" min-width="120" show-overflow-tooltip>
-                <template slot-scope="{ row }">
-                  <span class="text-muted">{{ row.remark || '-' }}</span>
+                  <div v-if="row.remark" class="text-muted">{{ row.remark }}</div>
                 </template>
               </el-table-column>
 
@@ -199,7 +184,7 @@
                 </template>
               </el-table-column>
 
-              <el-table-column label="操作" width="180" align="center">
+              <el-table-column label="操作" width="170" align="center">
                 <template slot-scope="{ row }">
                   <div class="row-actions">
                     <el-button v-if="$can('master.warehouse.edit')" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click.stop="editWarehouse(row)">编辑</el-button>
@@ -246,7 +231,7 @@
                     <h2 class="wh-main-title">{{ selectedWarehouse.warehouse_name }}</h2>
                     <span class="font-tabular wh-main-code">{{ selectedWarehouse.warehouse_code }}</span>
                     <el-tag size="small" :type="warehouseTypeTag(selectedWarehouse.warehouse_type)" effect="plain" class="wh-type-badge">
-                      {{ whTypeText(selectedWarehouse.warehouse_type) }}
+                      {{ whTypeText(selectedWarehouse) }}
                     </el-tag>
                     <span class="wh-status-pill" :class="selectedWarehouse.status">
                       <i class="status-indicator-dot" />
@@ -254,7 +239,7 @@
                     </span>
                     <span class="wh-id-pill font-tabular">#{{ selectedWarehouse.id }}</span>
                   </div>
-                  <p class="wh-type-desc">
+                  <p v-if="warehouseTypes.length" class="wh-type-desc">
                     <i class="el-icon-info" />
                     {{ warehouseTypeDesc(selectedWarehouse.warehouse_type) }}
                   </p>
@@ -294,7 +279,7 @@
                   </div>
                   <div class="spec-row">
                     <span class="spec-k">业务分类</span>
-                    <span class="spec-v">{{ whTypeText(selectedWarehouse.warehouse_type) }}</span>
+                    <span class="spec-v">{{ whTypeText(selectedWarehouse) }}</span>
                   </div>
                   <div class="spec-row"><span class="spec-k">管理范围</span><span class="spec-v">{{ scopeText(selectedWarehouse.management_scope) }}</span></div>
                   <div class="spec-row">
@@ -364,7 +349,7 @@
               </div>
 
               <!-- 模块 4：实物库存资产 -->
-              <div class="spec-card">
+              <div v-if="$can('inventory.balance.view')" class="spec-card">
                 <div class="spec-card-head">
                   <span class="spec-card-title"><i class="el-icon-box" /> 实物库存资产</span>
                   <span class="spec-card-tag">动态联动</span>
@@ -454,6 +439,12 @@
                   <el-option v-for="a in areaOptions" :key="a" :label="a" :value="a" />
                 </el-select>
               </div>
+              <div v-if="locationPurposes.length" class="filter-item">
+                <span class="filter-label">用途</span>
+                <el-select v-model="filters.location_purpose" size="small" clearable placeholder="全部用途" popper-class="wl-select-popper">
+                  <el-option v-for="option in locationPurposes" :key="option.code" :value="option.code" :label="optionLabel(option)" />
+                </el-select>
+              </div>
               <div class="filter-item">
                 <span class="filter-label">状态</span>
                 <el-select v-model="filters.status" size="small" clearable placeholder="全部状态" popper-class="wl-select-popper">
@@ -489,67 +480,40 @@
               @selection-change="selectedLabelLocations = $event"
             >
               <el-table-column type="selection" width="45" :reserve-selection="true" />
-              <el-table-column prop="location_code" label="库位编码" width="130">
+              <el-table-column prop="location_code" label="库位编码 / 名称" min-width="130">
                 <template slot-scope="{ row }">
                   <span class="font-tabular code-chip" @click.stop="openLocation(row)">{{ row.location_code }}</span>
+                  <div class="loc-name-text" :title="canEditLocation ? '点击编辑库位' : '点击查看库位'">{{ row.location_name }}</div>
                 </template>
               </el-table-column>
-
-              <el-table-column prop="location_name" label="库位名称" min-width="150" show-overflow-tooltip>
+              <el-table-column label="用途 / 状态" min-width="92" align="center">
                 <template slot-scope="{ row }">
-                  <span class="loc-name-text" :title="canEditLocation ? '点击编辑库位' : '点击查看库位'">{{ row.location_name }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="用途" width="100"><template slot-scope="{ row }">{{ locationPurposes[row.location_purpose || 'general'] }}</template></el-table-column>
-
-              <el-table-column prop="area" label="区域" width="80" align="center">
-                <template slot-scope="{ row }">
-                  <span v-if="row.area" class="area-badge">{{ row.area }}</span>
-                  <span v-else class="text-muted">-</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column prop="aisle" label="通道" width="70" align="center">
-                <template slot-scope="{ row }">
-                  <span class="font-tabular">{{ row.aisle || '-' }}</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column prop="rack" label="货架" width="70" align="center">
-                <template slot-scope="{ row }">
-                  <span class="font-tabular">{{ row.rack || '-' }}</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column prop="level" label="层位" width="70" align="center">
-                <template slot-scope="{ row }">
-                  <span class="font-tabular">{{ row.level || '-' }}</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column prop="standard_capacity" label="标准容量" width="95" align="right">
-                <template slot-scope="{ row }">
-                  <span class="font-tabular">{{ Number(row.standard_capacity || 0).toLocaleString() }}</span>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="混放控制" width="95" align="center">
-                <template slot-scope="{ row }">
-                  <el-tag size="mini" :type="row.allow_mixed ? 'success' : 'info'" effect="plain">
-                    {{ row.allow_mixed ? '允许混放' : '单品专放' }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="状态" width="80" align="center">
-                <template slot-scope="{ row }">
+                  <div>{{ optionLabel(purposesByCode.get(row.location_purpose), row.location_purpose_label || row.location_purpose) }}</div>
                   <el-tag size="mini" :type="row.status === 'enabled' ? 'success' : 'info'" effect="light" class="status-tag">
                     {{ statusText(row.status) }}
                   </el-tag>
                 </template>
               </el-table-column>
 
-              <el-table-column v-if="canEditLocation || $can('master.location.delete')" label="操作" width="180" align="center">
+              <el-table-column prop="area" label="库区位置" min-width="114">
+                <template slot-scope="{ row }">
+                  <span v-if="row.area" class="area-badge">{{ row.area }}</span>
+                  <span v-if="row.aisle"> 通道 {{ row.aisle }}</span>
+                  <div v-if="row.rack || row.level">货架 {{ row.rack || '—' }} · 层位 {{ row.level || '—' }}</div>
+                  <span v-if="!row.area && !row.aisle && !row.rack && !row.level" class="text-muted">—</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column prop="standard_capacity" label="容量 / 混放" min-width="98" align="center">
+                <template slot-scope="{ row }">
+                  <div class="font-tabular">{{ Number(row.standard_capacity || 0).toLocaleString() }}</div>
+                  <el-tag size="mini" :type="row.allow_mixed ? 'success' : 'info'" effect="plain">
+                    {{ row.allow_mixed ? '允许混放' : '单品专放' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+
+              <el-table-column v-if="canEditLocation || $can('master.location.delete')" label="操作" width="170" align="center">
                 <template slot-scope="{ row }">
                   <div class="row-actions">
                     <el-button v-if="canEditLocation" type="text" size="mini" class="btn-action-edit" icon="el-icon-edit" @click.stop="openLocation(row)">编辑</el-button>
@@ -608,13 +572,7 @@
         <div class="form-grid-2">
           <el-form-item label="仓库类型">
             <el-select v-model="warehouseForm.warehouse_type" class="full" popper-class="wl-select-popper">
-              <el-option label="综合仓 (多业务混合周转)" value="general" />
-              <el-option label="原材料仓 (采购原料与备料)" value="raw_material" />
-              <el-option label="成品仓 (完工产出与发货)" value="finished_goods" />
-              <el-option label="半成品仓 (工序周转缓冲)" value="semi_finished" />
-              <el-option label="线边仓 (工位即时投料)" value="wip" />
-              <el-option label="包材仓 (包装辅料专储)" value="packaging" />
-              <el-option label="不良品仓 (隔离质检与报废)" value="defective" />
+              <el-option v-for="option in warehouseTypeOptions" :key="option.code" :value="option.code" :label="optionLabel(option)" />
             </el-select>
           </el-form-item>
           <el-form-item label="仓管负责人" prop="manager_user_id">
@@ -668,7 +626,7 @@
         <!-- 所属仓库徽标条 -->
         <div class="warehouse-anchor-banner">
           <i class="el-icon-office-building" />
-          <span>所属仓库：<strong>{{ selectedWarehouse.warehouse_code || '-' }} · {{ selectedWarehouse.warehouse_name || '未选择' }}</strong> ({{ whTypeText(selectedWarehouse.warehouse_type) }})</span>
+          <span>所属仓库：<strong>{{ selectedWarehouse.warehouse_code || '-' }} · {{ selectedWarehouse.warehouse_name || '未选择' }}</strong> ({{ whTypeText(selectedWarehouse) }})</span>
         </div>
 
         <div class="form-grid-2">
@@ -696,9 +654,13 @@
         </div>
 
         <el-form-item label="库位用途">
-          <el-select v-model="locationForm.location_purpose" class="full" popper-class="wl-select-popper">
-            <el-option v-for="(label, value) in locationPurposes" :key="value" :value="value" :label="label" />
+          <el-input v-if="locationReadOnly" :value="optionLabel(currentPurpose, locationForm.location_purpose_label || locationForm.location_purpose)" readonly />
+          <el-select v-else v-model="locationForm.location_purpose" class="full" popper-class="wl-select-popper">
+            <el-option v-for="option in locationPurposeOptions" :key="option.code" :value="option.code" :label="optionLabel(option)" />
           </el-select>
+          <div v-if="currentPurpose && !currentPurpose.is_system" class="purpose-note">
+            常规非冻结存放区，可正常出库。{{ currentPurpose.enabled && currentPurpose.allow_transfer_target ? '允许' : '不允许' }}作为调拨目标。待发锁定或返修隔离请使用系统内置用途。
+          </div>
         </el-form-item>
         <div class="form-grid-3">
           <el-form-item label="标准容量">
@@ -741,12 +703,13 @@
 
 <script>
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
+import { sessionAccess } from '@/utils/routeAccess'
 import { erpDateTime } from '../../../utils/dateTime'
 import pagedScroll from '../../../directives/pagedScroll'
 import { createPageState, queryPage } from '../../../utils/pagedQuery'
 import { clearCreatePageReservation, reserveForCreatePage } from '../../../utils/documentNumberReservation'
 import { deleteEntity, disableEntity, enableEntity, getEntity, listEntity, saveEntity } from '../../../api/erp/master'
-import { listInventoryBalances } from '../../../api/erp/inventory'
+import { getInventoryDictionaries, listInventoryBalances } from '../../../api/erp/inventory'
 import WarehouseManagerPicker from '../../../components/master/WarehouseManagerPicker.vue'
 import WarehouseLabelPrintDialog from '@/components/common/WarehouseLabelPrintDialog.vue'
 import { createWarehouseLabel } from '@/utils/warehouseLabels'
@@ -843,11 +806,15 @@ export default {
       warehouseForm: emptyWh(),
       warehouseOriginalScope: null,
       locationForm: emptyLoc(),
-      locationPurposes: { general: '普通存储', finished: '成品', shipping_staging: '待发', repair: '返修' },
+      locationPurposes: [],
+      warehouseTypes: [],
+      warehouseTypeFilter: '',
+      originalType: '',
+      originalPurpose: '',
       warehouseKeyword: '',
       warehouseManagementScope: '',
       warehouseScopeSequence: 0,
-      filters: { keyword: '', area: '', status: '' },
+      filters: { keyword: '', area: '', location_purpose: '', status: '' },
       inventoryLoading: false,
       inventoryStats: {
         item_count: 0,
@@ -867,6 +834,11 @@ export default {
     }
   },
   computed: {
+    typesByCode () { return new Map(this.warehouseTypes.map(row => [row.code, row])) },
+    purposesByCode () { return new Map(this.locationPurposes.map(row => [row.code, row])) },
+    warehouseTypeOptions () { return this.warehouseTypes.filter(row => row.enabled || row.code === this.originalType) },
+    locationPurposeOptions () { return this.locationPurposes.filter(row => row.enabled || row.code === this.originalPurpose) },
+    currentPurpose () { return this.purposesByCode.get(this.locationForm.location_purpose) },
     warehouseScopeLocked () {
       return !!this.warehouseForm.id && ['factory', 'office'].includes(this.warehouseOriginalScope)
     },
@@ -1001,6 +973,7 @@ export default {
       const state = this.warehousePage
       try {
         const data = await queryBoardPage(state, params => listEntity('warehouses', params), {
+          warehouse_type: this.warehouseTypeFilter || undefined,
           keyword: this.warehouseKeyword, management_scope: this.warehouseManagementScope || undefined, include_location_summary: 1
         }, append, preservePages)
         if (data && state === this.warehousePage) this.warehouses = state.rows
@@ -1023,6 +996,17 @@ export default {
       this.loading = true
       const scope = this.warehouseScopeSequence
       try {
+        // 只有仓库库位菜单时仍可查看档案，直接显示分页结果中的名称，不请求完整配置。
+        const business = sessionAccess().permissions.some(code => /^(inventory\.[\w-]+|master\.(warehouse|location|import)|purchase\.quality|production\.[\w-]+)\./.test(code))
+        if (business || this.$can(['system.third_party_service.manage', 'system.third_party_service.view'])) {
+          const { data } = await getInventoryDictionaries()
+          if (this._isDestroyed) return
+          this.warehouseTypes = data.data.warehouse_types
+          this.locationPurposes = data.data.location_purposes
+        }
+        if (!this.typesByCode.has(this.warehouseTypeFilter)) this.warehouseTypeFilter = ''
+        if (!this.purposesByCode.has(this.filters.location_purpose)) this.filters.location_purpose = ''
+        if (scope !== this.warehouseScopeSequence) return
         await this.loadWarehouses(false, preservePages)
         if (scope !== this.warehouseScopeSequence || this._isDestroyed) return
         const selectedId = this.selectedWarehouse.id
@@ -1039,6 +1023,7 @@ export default {
       finally { this.loading = false }
     },
     async fetchInventoryStats (warehouseId) {
+      if (!this.$can('inventory.balance.view')) return
       const sequence = ++this.inventorySequence
       if (!warehouseId) {
         this.inventoryStats = { item_count: 0, balance_line_count: 0, total_qty: 0, inventory_value: 0 }
@@ -1083,9 +1068,10 @@ export default {
       this.filters.area = area === this.filters.area ? '' : area
     },
     reset () {
-      this.filters = { keyword: '', area: '', status: '' }
+      this.filters = { keyword: '', area: '', location_purpose: '', status: '' }
     },
     async openWarehouseCreate () {
+      this.originalType = ''
       this.warehouseOriginalScope = null
       this.warehouseForm = { ...emptyWh(), management_scope: this.warehouseManagementScope || 'factory' }
       const form = this.warehouseForm
@@ -1105,6 +1091,7 @@ export default {
       }
     },
     editWarehouse (row) {
+      this.originalType = row.warehouse_type
       this.warehouseReservation = null
       this.warehouseNumberLoading = false
       this.warehouseOriginalScope = row.management_scope || null
@@ -1141,6 +1128,7 @@ export default {
       })
     },
     async openLocationCreate () {
+      this.originalPurpose = ''
       if (!this.$can('master.location.create')) return
       if (!this.selectedWarehouse.id) return this.$message.warning('请先在左侧选择仓库')
       this.locationForm = { ...emptyLoc(), warehouse_id: this.selectedWarehouse.id }
@@ -1162,6 +1150,7 @@ export default {
     },
     openLocation (row) {
       if (!row.id) return
+      this.originalPurpose = row.location_purpose
       this.locationReservation = null
       this.locationNumberLoading = false
       this.locationForm = {
@@ -1260,40 +1249,16 @@ export default {
     warehouseRowClass ({ row }) {
       return row.id === this.selectedWarehouse.id ? 'selected-row' : ''
     },
-    whTypeText (v) {
-      return ({
-        general: '综合仓',
-        raw_material: '原材料仓',
-        finished_goods: '成品仓',
-        semi_finished: '半成品仓',
-        wip: '线边仓',
-        packaging: '包材仓',
-        defective: '不良品仓'
-      })[v] || v || '-'
+    optionLabel (row, fallback) {
+      return row ? row.label + (row.enabled ? '' : '（已停用）') : fallback || '—'
     },
-    warehouseTypeTag (v) {
-      const map = {
-        general: 'info',
-        raw_material: 'success',
-        finished_goods: 'warning',
-        semi_finished: 'primary',
-        wip: '',
-        packaging: 'info',
-        defective: 'danger'
-      }
-      return map[v] || 'info'
-    },
+    whTypeText (row) { return this.optionLabel(this.typesByCode.get(row.warehouse_type), row.warehouse_type_label || row.warehouse_type) },
+    warehouseTypeTag (v) { return this.typesByCode.get(v)?.enabled ? 'success' : 'info' },
     warehouseTypeDesc (v) {
-      const descs = {
-        general: '多功能综合仓：支持原材料进厂、生产工单领料下料、半成品周转与成品产出等多业务混合流转。',
-        raw_material: '原材料总仓：专项用于采购原料收货、来料批次质检、原料库位存放与车间生产工单投料发料。',
-        finished_goods: '完工成品总仓：用于承接车间检验合格成品入库、打包封箱暂存与销售出库拣货发货。',
-        semi_finished: '半成品周转仓：用于工序流转在制品缓冲、半成品检验状态暂存与后续装配投产。',
-        wip: '车间线边仓：紧邻制造装配工位，存放当前正在执行生产任务的即时物料与料箱。',
-        packaging: '辅料包材仓：集中存放纸箱、外箱、缠绕膜、防护气泡袋等物流打包辅助物料。',
-        defective: '不良品隔离仓：物理隔离待判定物料、来料检验不合格品、生产报废品与客户退货待检品。'
-      }
-      return descs[v] || '企业实体仓储空间，用于物料与货品规范化出入库管理与精准批次追溯。'
+      const type = this.typesByCode.get(v)
+      if (!type) return '当前仓库保留历史类型。'
+      if (!type.enabled) return '此类型已停用，可保留原值或改用已启用的仓库类型。'
+      return type.is_system ? '系统内置仓库类型' : '自定义仓库类型'
     },
     statusText (v) {
       return v === 'disabled' ? '停用' : '启用'
@@ -1451,6 +1416,14 @@ export default {
   align-items: start;
 }
 
+.board-layout-grid.warehouse-table-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.warehouse-table-mode .warehouse-card > .table-wrap {
+  max-height: 360px;
+}
+
 .warehouse-card,
 .location-card {
   background: #ffffff;
@@ -1493,11 +1466,14 @@ export default {
 
 .card-search-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   gap: 8px;
   padding: 10px 14px;
   background: #ffffff;
   border-bottom: 1px solid #f1f5f9;
+}
+.card-search-bar > .el-input {
+  grid-column: 1 / -1;
 }
 .card-search-bar .el-input,
 .card-search-bar .el-select {
@@ -1765,6 +1741,16 @@ export default {
 
 .wh-type-badge {
   font-weight: 500;
+}
+
+.wh-card-badges-row .type-tag,
+.wh-title-row .wh-type-badge,
+.enterprise-table .type-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 18px;
 }
 
 .wh-status-pill {
@@ -2143,11 +2129,11 @@ export default {
 }
 
 .filter-fields {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
   align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
-  flex: 1 1 480px;
+  flex: 1 1 100%;
   max-width: 100%;
 }
 
@@ -2165,13 +2151,9 @@ export default {
   flex-shrink: 0;
 }
 
-.filter-item .el-input {
-  width: 180px;
-  max-width: 100%;
-}
-
+.filter-item .el-input,
 .filter-item .el-select {
-  width: 125px;
+  width: 100%;
   max-width: 100%;
 }
 
@@ -2225,6 +2207,8 @@ export default {
 
 .code-chip {
   display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 7px;
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
@@ -2232,7 +2216,7 @@ export default {
   color: #00763f;
   font-size: 12px;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .wh-name-text {
@@ -2513,6 +2497,13 @@ export default {
   flex-shrink: 0;
 }
 
+.purpose-note {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #95520e;
+}
+
 .dialog-note {
   padding: 8px 12px;
   background: #f8fafc;
@@ -2644,7 +2635,7 @@ export default {
   }
 
   .filter-fields {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
     flex-basis: auto;
   }
@@ -2674,6 +2665,17 @@ export default {
 </style>
 
 <style>
+.wl-select-popper .el-select-dropdown__item {
+  height: auto;
+  min-height: 34px;
+  max-width: min(380px, calc(100vw - 48px));
+  line-height: 20px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .wl-select-popper .el-select-dropdown__item.selected {
   color: #008b4b;
 }

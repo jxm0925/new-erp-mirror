@@ -21,6 +21,12 @@ final class ShipmentPackingReadContext
     public Collection $batchWorkOrderIds;
     public Collection $repairOperationNames;
     public Collection $items;
+    public readonly Collection $factoryCategories;
+    public readonly Collection $packingRoutingOperations;
+    public readonly ?object $actor;
+    public readonly bool $isSuperAdmin;
+    public readonly bool $canExecutePacking;
+    public readonly bool $canPostShipment;
     public Collection $unitNames;
     public Collection $results;
     public Collection $logs;
@@ -42,11 +48,11 @@ final class ShipmentPackingReadContext
     public function __construct(Collection $pageOperations, int $actorId, bool $withLaborPages = false, ?Collection $shipments = null)
     {
         $pageOperations = new \Illuminate\Database\Eloquent\Collection($pageOperations->all());
-        $pageOperations->loadMissing(['shipment', 'package', 'participants', 'materials.item']);
+        $pageOperations->loadMissing(['shipment', 'package', 'participants', 'materials.item.unit.standardUnit']);
         $shipments ??= collect();
         $packageIds = $pageOperations->pluck('package_id')->merge($shipments->flatMap(fn ($shipment) => $shipment->packages->pluck('id')))->unique();
         $this->operations = ShipmentPackingOperation::query()->whereIn('package_id', $packageIds)
-            ->with(['package', 'materials.item'])->orderBy('id')->get()->keyBy('id');
+            ->with(['package', 'materials.item.unit.standardUnit'])->orderBy('id')->get()->keyBy('id');
         foreach ($pageOperations as $op) $this->operations->put($op->id, $op);
         $contentIds = $this->operations->flatMap(fn ($op) => $op->packing_content_ids ?? [])->unique();
         $this->contents = ShipmentPackingContent::query()->where(fn ($q) => $q->whereIn('package_id', $packageIds)->orWhereIn('id', $contentIds))
@@ -71,9 +77,14 @@ final class ShipmentPackingReadContext
             ->map(fn ($source) => (int) ($source['work_order_id'] ?? data_get($source, 'source_evidence.work_order_id', 0))));
         $this->workOrders = MfgWorkOrder::query()->whereIn('id', $this->units->pluck('work_order_id')->merge($this->reworks->pluck('work_order_id'))
             ->merge($this->batchWorkOrderIds->values())->merge($sourceWorkOrderIds)->filter()->unique())->get()->keyBy('id');
-        $itemIds = $this->operations->flatMap(fn ($op) => array_column($op->packaging_materials_snapshot ?? [], 'component_item_id'))->unique();
+        $itemIds = $this->operations->filter(ShipmentPackingPolicy::isPackagingNode(...))
+            ->flatMap(fn ($op) => array_column($op->packaging_materials_snapshot ?? [], 'component_item_id'))->unique();
         $this->items = Item::query()->with('unit')->whereIn('id', $itemIds)->get()->keyBy('id');
-        $this->unitNames = DB::table('erp_units')->whereIn('id', $lines->pluck('unit_id')->filter()->unique())->pluck('unit_name', 'id');
+        $this->factoryCategories = $this->operations->isEmpty() ? collect() : ShipmentPackingActualMaterialService::factoryCategories();
+        $this->packingRoutingOperations = ShipmentPackingActualMaterialService::routingOperations($this->operations->pluck('routing_id')->filter()->unique()->all());
+        // 旧领料无单位名称快照时，优先找当时过账行的单位，不能直接套用后来修改的物料单位。
+        $unitIds = $lines->pluck('unit_id')->concat($this->operations->flatMap(fn ($op) => $op->materials->pluck('unit_id')));
+        $this->unitNames = DB::table('erp_units')->whereIn('id', $unitIds->filter()->unique())->pluck('unit_name', 'id');
         $this->results = ShipmentSerialResult::query()->whereIn('operation_id', $this->operations->keys())
             ->whereIn('shipment_line_id', $lines->pluck('id'))->orderBy('id')->get()
             ->groupBy(fn ($row) => $row->operation_id.':'.$row->shipment_line_id.':'.$row->round)->map->first();
@@ -110,7 +121,11 @@ final class ShipmentPackingReadContext
         $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $actorId)->first();
         $auth = app(AuthContextService::class);
         $codes = $user ? $auth->permissionCodes($user) : [];
-        $this->quality = $user && ($auth->isSuperAdmin($user) || in_array('sales_order.shipment.packing.quality', $codes, true));
+        $this->actor = $user;
+        $this->isSuperAdmin = $user && $auth->isSuperAdmin($user);
+        $this->canExecutePacking = $this->isSuperAdmin || in_array('sales_order.shipment.packing.execute', $codes, true);
+        $this->canPostShipment = $this->isSuperAdmin || in_array('sales_order.shipment.post', $codes, true);
+        $this->quality = $this->isSuperAdmin || in_array('sales_order.shipment.packing.quality', $codes, true);
         $this->canReturn = ShipmentPackingPolicy::canReturnAs($user);
         // 无关联工单的现货、外购包裹也要同批取变更，不能在组装每张卡片时逐单读。
         $orderIds = $pageOperations->pluck('shipment.sales_order_id')->merge($shipments->pluck('sales_order_id'));

@@ -767,11 +767,14 @@ final class MaterialDeliveryService
             ->orderByDesc('id')->limit(50)->get()->map(fn ($d) => $this->row($d))->values()->all();
     }
 
-    /** 工人任务页：本道等签收（含拒收待处理）的配料单。 */
+    /** 工人任务页：待办优先，已签收历史按最新单号倒序追溯，不参与未签收数量计算。 */
     public function forOperation(int $operationId): array
     {
-        return MfgMaterialDelivery::query()->with('operation:id,operation_name')->where('work_order_operation_id', $operationId)
-            ->whereIn('status', ['dispatched', 'rejected'])->orderBy('id')->get()->map(fn ($d) => $this->row($d))->values()->all();
+        return MfgMaterialDelivery::query()->with(['operation:id,operation_name', 'workOrder:id,work_order_no,item_name,product_name,is_urgent'])
+            ->where('work_order_operation_id', $operationId)->whereIn('status', ['dispatched', 'rejected', 'signed'])
+            ->orderByRaw("FIELD(status, 'dispatched', 'rejected', 'signed')")
+            ->orderByRaw("CASE WHEN status = 'signed' THEN id END DESC")->orderBy('id')
+            ->get()->map(fn ($d) => $this->row($d))->values()->all();
     }
 
     public function row(MfgMaterialDelivery $d): array

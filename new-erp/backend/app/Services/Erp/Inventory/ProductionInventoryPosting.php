@@ -19,6 +19,7 @@ use App\Models\Erp\MfgMaterialIssue;
 use App\Models\Erp\MfgWorkOrder;
 use App\Models\Erp\Warehouse;
 use App\Services\Erp\CuttingDecimal;
+use App\Services\Erp\CuttingQuantityCalculator;
 use App\Services\Erp\DocumentNumberService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\MaterialPhysicalService;
@@ -698,10 +699,12 @@ class ProductionInventoryPosting
                 } else {
                     if ($input['physical_material_id'] ?? null) throw ValidationException::withMessages(['sources' => '普通管材来源不能冒用板材实物身份。']);
                     if ($item->serialTrackingMode() !== 'none') throw ValidationException::withMessages(['sources' => '按序列号管理的原料须先绑定具体序列号，当前开料入口不能按普通数量耗用。']);
-                    $wholeMeasure = isset($input['inventory_qty']) && in_array($input['unit_kind'], ['sheet', 'root'], true)
-                        && in_array($input['inventory_unit_kind'] ?? null, ['m2', 'm'], true);
-                    if ($wholeMeasure ? (bccomp($qty, '1', 8) !== 0 || bccomp($inventoryQty, (string) $input['input_measure'], 8) !== 0) : bccomp($inventoryQty, $qty, 8) !== 0)
-                        throw ValidationException::withMessages(['sources' => '领用张／根数与本批冻结的库存面积／长度不一致。']);
+                    $whole = in_array($input['unit_kind'], ['sheet', 'root'], true);
+                    $measured = isset($input['inventory_qty']) && in_array($input['inventory_unit_kind'] ?? null, ['m2', 'm'], true);
+                    if (($whole && bccomp($qty, '1', 8) !== 0)
+                        || ((! $whole || ! $measured) && bccomp($inventoryQty, $qty, 8) !== 0)
+                        || ($measured && bccomp($inventoryQty, CuttingQuantityCalculator::inventoryFromMeasure((string) $input['input_measure'], $input), 8) !== 0))
+                        throw ValidationException::withMessages(['sources' => '领用量与本批冻结的库存数量或实际面积、长度不一致。']);
                     $cost = CuttingDecimal::share((string) $balance->inventory_value, (string) $balance->quantity_on_hand, $inventoryQty);
                     if (bccomp($cost, (string) $input['cost_amount'], 4) !== 0) throw ValidationException::withMessages(['sources' => '开料来源成本已变化，请重新确认。']);
                 }
@@ -735,7 +738,7 @@ class ProductionInventoryPosting
                 || ! $batch->inventory_issue_transaction_id || $batch->inventory_return_transaction_id) {
                 throw ValidationException::withMessages(['cutting' => '这张开料批次不能再次结算。']);
             }
-            $positive = collect($batch->remnants)->filter(fn ($row) => bccomp((string) $row['measure_qty'], '0', 8) > 0);
+            $positive = collect($batch->remnants)->filter(fn ($row) => bccomp((string) $row['measure_qty'], '0', 12) > 0);
             if (! $batch->settlement_key || ! $batch->remnants || count($batch->remnants) !== count($batch->input_lines)
                 || ! collect($batch->remnants)->every(fn ($line) => ! empty($line['self_recorded']) && ! empty($line['recorded_by_legacy_id']))) {
                 throw ValidationException::withMessages(['cutting' => '请下料人逐一核对真实来源和实际余料后登记结算。']);
@@ -754,8 +757,8 @@ class ProductionInventoryPosting
                 $input = $inputs->get($remnant['source_key']);
                 if (! $input) throw ValidationException::withMessages(['remnants' => '余料缺少真实开料来源。']);
                 $item = Item::query()->lockForUpdate()->findOrFail($input['item_id']);
-                $uncut = ! empty($remnant['uncut_return']) && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 8) === 0
-                    && bccomp((string) $remnant['consumed_measure'], '0', 8) === 0;
+                $uncut = ! empty($remnant['uncut_return']) && bccomp((string) $remnant['measure_qty'], (string) $input['input_measure'], 12) === 0
+                    && bccomp((string) $remnant['consumed_measure'], '0', 12) === 0;
                 // 全退沿原批次和原实物回库，不能把未切整板变成一个新的余料身份。
                 $lotId = $uncut ? ($input['material_lot_id'] ?: null) : DB::table('erp_material_lots')->insertGetId([
                     'lot_no' => app(DocumentNumberService::class)->next('material_lot', 'ML'), 'item_id' => $item->id,
@@ -764,8 +767,7 @@ class ProductionInventoryPosting
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
                 $inventoryKind = $input['inventory_unit_kind'] ?? $input['unit_kind'];
-                $qty = $uncut ? (string) ($input['inventory_qty'] ?? $input['qty'])
-                    : (in_array($inventoryKind, ['root', 'sheet'], true) ? '1.00000000' : $remnant['measure_qty']);
+                $qty = CuttingQuantityCalculator::remnantInventoryQuantity($input, $remnant);
                 $batchNo = $uncut ? $input['batch_no'] : $batch->batch_no.'-R'.($index + 1);
                 $fact = $this->kernel->apply($transaction, [
                     'item_id' => $item->id, 'warehouse_id' => $remnant['warehouse_id'], 'location_id' => $remnant['location_id'],
@@ -783,7 +785,9 @@ class ProductionInventoryPosting
                 }
                 $lines[$input['source_key']] = ['transaction_item_id' => (int) $fact->id, 'inventory_balance_id' => (int) $balance->id,
                     'material_lot_id' => $lotId, 'batch_no' => $batchNo, 'physical_material_id' => $physicalId, 'qty' => $qty,
-                    'inventory_qty' => $qty, 'inventory_unit_kind' => $inventoryKind, 'uncut_return' => $uncut];
+                    'inventory_qty' => $qty, 'inventory_unit_kind' => $inventoryKind, 'uncut_return' => $uncut,
+                    'unit_name' => $input['inventory_unit_name'] ?? $input['unit_name'] ?? null,
+                    'unit_code' => $input['inventory_unit_code'] ?? $input['unit_code'] ?? null];
             }
             InventoryPostingLog::create([
                 'source_type' => 'mfg_cutting_batch', 'source_id' => $batch->id, 'source_no' => $batch->batch_no,

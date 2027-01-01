@@ -2,11 +2,19 @@
 
 namespace App\Services\Erp;
 
+use Illuminate\Container\Attributes\Scoped;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
+#[Scoped]
 class AuthContextService
 {
+    use CachesRequestReads;
+
+    public const SUPER_ADMIN_ROLE = 'admin';
+    public const DEFAULT_ADMIN_USERNAME = 'admin';
+
     public function currentLegacyId(Request $request): ?int
     {
         $bearer = $request->bearerToken();
@@ -19,9 +27,10 @@ class AuthContextService
                 })
                 ->first();
             if ($row) {
-                // 来源候选和联想查询只读。仍拒绝停用账号，令牌维护留给其他请求。
-                $readOnly = $request->routeIs('erp.finance.sources.resolve', 'erp.global-search',
-                    'erp.shipments.order-sources', 'erp.aftersales.order-sources', 'erp.aftersales.claim-suppliers');
+                // 来源候选、联想查询、规则读取和销售选配试算只读。仍拒绝停用账号，令牌维护留给其他请求。
+                $readOnly = $request->routeIs('erp.finance.sources.resolve', 'erp.global-search', 'erp.sales.bom-options.preview',
+                    'erp.shipments.order-sources', 'erp.aftersales.order-sources', 'erp.aftersales.claim-suppliers',
+                    'erp.aftersales.rules', 'erp.sales.rules', 'erp.crm.rules');
                 $active = DB::table('erp_legacy_admin_users')
                     ->where('legacy_id', $row->user_legacy_id)
                     ->whereIn(DB::raw('LOWER(status)'), ['normal', 'active'])
@@ -77,29 +86,74 @@ class AuthContextService
         return in_array(strtolower(trim((string) ($user->status ?? ''))), ['normal', 'active'], true);
     }
 
+    /** 共用在职用户子查询，调用方继续叠加业务岗位、部门与工序范围。 */
+    public static function superAdminUsers(): Builder
+    {
+        return DB::table('erp_legacy_admin_users as admin_user')
+            ->whereNull('admin_user.deleted_at')
+            ->whereIn(DB::raw('LOWER(TRIM(admin_user.status))'), ['normal', 'active'])
+            ->where(function (Builder $users) {
+                $users->whereRaw('BINARY admin_user.username = ?', [self::DEFAULT_ADMIN_USERNAME])
+                    ->orWhereJsonContains('admin_user.auth_group_names', config('sso.legacy_admin_group'))
+                    ->orWhereExists(fn (Builder $roles) => $roles->selectRaw('1')->from('erp_rbac_user_roles as ur')
+                        ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                        ->whereColumn('ur.user_legacy_id', 'admin_user.legacy_id')
+                        ->where('r.code', self::SUPER_ADMIN_ROLE)->where('r.enabled', true));
+            });
+    }
+
+    public static function superAdminIdsQuery(): Builder
+    {
+        return self::superAdminUsers()->select('admin_user.legacy_id');
+    }
+
+    // 只保护默认账号本身，不能禁止管理其他获授 admin 角色的成员。
+    public static function isDefaultAdministratorId(int $id): bool
+    {
+        return DB::table('erp_legacy_admin_users')->where('legacy_id', $id)
+            ->whereRaw('BINARY username = ?', [self::DEFAULT_ADMIN_USERNAME])->exists();
+    }
+
+    public static function scheduledAdministrator(): ?object
+    {
+        return self::superAdminUsers()->orderByRaw('BINARY admin_user.username = ? DESC', [self::DEFAULT_ADMIN_USERNAME])
+            ->orderBy('legacy_id')->first();
+    }
+
+    public function isSuperAdminUserId(int $userId): bool
+    {
+        return $userId > 0 && $this->rememberRead(__FUNCTION__.':'.$userId,
+            fn () => self::superAdminUsers()->where('admin_user.legacy_id', $userId)->exists());
+    }
+
     public function isSuperAdmin(object $user): bool
     {
-        $groups = json_decode(($user->auth_group_names ?? null) ?: '[]', true) ?: [];
-        if (($user->username ?? '') === 'admin' || in_array('Admin group', $groups, true)) return true;
-        return DB::table('erp_rbac_user_roles as ur')
-            ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
-            ->where('ur.user_legacy_id', $user->legacy_id)
-            ->where('r.code', 'admin')
-            ->where('r.enabled', true)
-            ->exists();
+        // 历史资料导入使用无账号 ID 的受信系统操作者，不能将它加入在线人员目录。
+        if (!isset($user->legacy_id)) {
+            $groups = json_decode(($user->auth_group_names ?? null) ?: '[]', true);
+            return ($user->username ?? null) === self::DEFAULT_ADMIN_USERNAME
+                || (is_array($groups) && in_array(config('sso.legacy_admin_group'), $groups, true));
+        }
+
+        return $this->isSuperAdminUserId((int) $user->legacy_id);
     }
 
     public function isDepartmentPrincipal(object $user): bool
     {
-        return DB::table('erp_department_users')
+        return $this->rememberRead(__FUNCTION__.':'.$user->legacy_id, fn () => DB::table('erp_department_users')
             ->where('user_legacy_id', $user->legacy_id)
             ->where('is_principal', true)
-            ->exists();
+            ->exists());
     }
 
     public function dataScope(object $user): string
     {
         if ($this->isSuperAdmin($user)) return 'all';
+        return $this->rememberRead(__FUNCTION__.':'.$user->legacy_id, fn () => $this->roleScope($user));
+    }
+
+    private function roleScope(object $user): string
+    {
         $roleScope = DB::table('erp_rbac_user_roles as ur')
             ->join('erp_rbac_roles as r', 'ur.role_id', '=', 'r.id')
             ->where('ur.user_legacy_id', $user->legacy_id)
@@ -112,6 +166,11 @@ class AuthContextService
     }
 
     public function departmentUserIds(object $user): array
+    {
+        return $this->rememberRead(__FUNCTION__.':'.$user->legacy_id, fn () => $this->loadDepartmentUserIds($user));
+    }
+
+    private function loadDepartmentUserIds(object $user): array
     {
         $departmentIds = DB::table('erp_department_users')
             ->where('user_legacy_id', $user->legacy_id)
@@ -137,19 +196,38 @@ class AuthContextService
             ->pluck('r.code')->all();
 
         // 旧管理员组和部门负责人标记也表达实际身份，不要求另行补挂 RBAC 角色。
-        if ($this->isSuperAdmin($user)) $roles[] = 'admin';
+        if ($this->isSuperAdmin($user)) $roles[] = self::SUPER_ADMIN_ROLE;
         if ($this->isDepartmentPrincipal($user)) $roles[] = 'department_principal';
 
         return array_values(array_unique($roles));
     }
 
+    /** 只比较实际授予该操作的角色，避免把另一角色的全公司范围借给本次操作。 */
+    public function permissionDataScope(object $user, string $permission): string
+    {
+        if ($this->isSuperAdmin($user)) return 'all';
+
+        return $this->rememberRead(__FUNCTION__.':'.$user->legacy_id.':'.$permission, function () use ($user, $permission): string {
+            return DB::table('erp_rbac_user_roles as ur')
+                ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
+                ->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'r.id')
+                ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
+                ->where('ur.user_legacy_id', $user->legacy_id)->where('r.enabled', true)
+                ->where('p.code', $permission)->where('p.enabled', true)
+                ->whereIn('r.data_scope', ['all', 'department'])
+                ->orderByRaw("CASE WHEN r.data_scope = 'all' THEN 0 ELSE 1 END")
+                ->value('r.data_scope') ?? 'self';
+        });
+    }
+
     public function permissionCodes(object $user): array
     {
         if ($this->isSuperAdmin($user)) {
-            return DB::table('erp_rbac_permissions')->where('enabled', true)->pluck('code')->all();
+            return $this->rememberRead('adminPermissions:'.$user->legacy_id,
+                fn () => DB::table('erp_rbac_permissions')->where('enabled', true)->pluck('code')->all());
         }
 
-        return DB::table('erp_rbac_user_roles as ur')
+        return $this->rememberRead(__FUNCTION__.':'.$user->legacy_id, fn () => DB::table('erp_rbac_user_roles as ur')
             ->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
             ->join('erp_rbac_role_permissions as rp', 'ur.role_id', '=', 'rp.role_id')
             ->join('erp_rbac_permissions as p', 'rp.permission_id', '=', 'p.id')
@@ -159,7 +237,7 @@ class AuthContextService
             ->pluck('p.code')
             ->unique()
             ->values()
-            ->all();
+            ->all());
     }
 
     /**
@@ -173,7 +251,7 @@ class AuthContextService
     {
         $rows = DB::table('erp_rbac_permissions')->where('enabled', true)
             ->orderBy('sort')->orderBy('id')
-            ->get(['id', 'parent_id', 'code', 'name', 'type', 'path', 'icon', 'remark']);
+            ->get();
         $granted = array_flip($this->permissionCodes($user));
         $super = $this->isSuperAdmin($user);
         $children = [];
@@ -186,13 +264,17 @@ class AuthContextService
                 if ($row->type !== 'menu') continue;
                 $subMenus = array_values(array_filter($sub, fn ($node) => $node['is_menu']));
                 $visible = $super || isset($granted[$row->code]) || array_filter($sub, fn ($node) => $node['granted']);
-                $groupName = trim((string) ($row->remark ?? ''));
+                // 外链没有站内路由权限守卫，未授权时连地址也不下发。若仍有站内子节点，保留容器。
+                $path = $row->path ?: null;
+                if (!$visible && $path && preg_match('~^https?://~i', $path)) $path = null;
+                // 旧结构没有独立分组列。升级后 null 表示使用默认分组，不能把新填写的备注下发给导航。
+                $groupName = trim((string) (property_exists($row, 'group_name') ? $row->group_name : $row->remark));
                 $nodes[] = [
                     'is_menu' => true,
                     'granted' => (bool) $visible,
                     'code' => $row->code,
                     'name' => $row->name,
-                    'path' => $row->path ?: null,
+                    'path' => $path,
                     'icon' => $row->icon ?: null,
                     'group_name' => $groupName !== '' ? $groupName : null,
                     'children' => $subMenus,

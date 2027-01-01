@@ -39,21 +39,21 @@
                 {{ wo.status_label || wo.status }}
               </el-tag>
               <el-tag v-if="wo.pending_receipt_qty > 0" size="small" type="warning" effect="plain" class="lk-text" @click.native="$router.push({ path: '/inventory/inbound-confirmations', query: { kind: 'mfg_receipt', keyword: wo.work_order_no } })">待仓库确认 {{ qty(wo.pending_receipt_qty) }} {{ wo.unit_name || '台' }} · 查看申请</el-tag>
-              <el-tag v-if="wo.is_urgent || wo.priority === 4" size="small" :type="wo.priority === 4 ? 'info' : 'danger'" effect="dark" class="urgent-tag">
-                {{ wo.priority_label || '加急' }}
+              <el-tag v-if="showProductionPriority(wo)" size="small" :type="priorityTagType(wo.priority || 2)" effect="dark" class="urgent-tag">
+                {{ priorityText(wo) }}
               </el-tag>
             </div>
             <div class="head-sub-row">
               <span class="source-crumb-tag">
                 <template v-if="wo.source_type === 'sales_order'">
                   <i class="el-icon-tickets text-success" />
-                  关联销售订单：<b class="code-mono lk-text" @click="openOrder">{{ wo.sales_order_no }}</b>
+                  关联销售订单：<b class="code-mono" :class="{ 'lk-text': $can('sales_order.view') }" @click="openOrder">{{ wo.sales_order_no }}</b>
                   <template v-if="wo.sales_order_line_no">（第 {{ wo.sales_order_line_no }} 行）</template>
                   · {{ wo.customer_name }}
                 </template>
                 <template v-else-if="wo.source_type === 'work_order'">
                   <i class="el-icon-box text-muted" />
-                  需求来源：{{ wo.rework_of_work_order_id ? '返工（总装退回的不良件）' : '自制半成品' }}
+                  需求来源：{{ wo.rework_of_work_order_id ? '返工（上级工单退回的不良件）' : '自制半成品' }}
                   <template v-if="wo.rework_of_work_order_id">
                     · 原半成品工单 <b class="code-mono lk-text" @click="openWorkOrder(wo.rework_of_work_order_id)">{{ wo.rework_of_work_order_no }}</b>
                   </template>
@@ -63,7 +63,7 @@
                 </template>
                 <template v-else>
                   <i class="el-icon-box text-muted" />
-                  需求来源：备货 · {{ wo.stock_reason_label || '常规备货' }}
+                  需求来源：备货生产 · <work-order-stock-reason :order="wo" />
                 </template>
               </span>
             </div>
@@ -212,7 +212,7 @@
               <template v-if="wo.sales_order">
                 <div class="spec-kv-row">
                   <span class="kv-label">销售订单号</span>
-                  <span class="kv-val code-mono lk-text" @click="openOrder">
+                  <span class="kv-val code-mono" :class="{ 'lk-text': $can('sales_order.view') }" @click="openOrder">
                     {{ wo.sales_order.sales_order_no }}
                   </span>
                 </div>
@@ -233,9 +233,13 @@
                   <span class="kv-label">约定交付日期</span>
                   <span class="kv-val code-mono">{{ wo.sales_order.required_delivery_date || '—' }}</span>
                 </div>
-                <div v-if="wo.special_requirement" class="spec-kv-row">
-                  <span class="kv-label">定制要求</span>
-                  <span class="kv-val">{{ wo.special_requirement }}</span>
+                <div v-if="wo.is_custom || wo.special_requirement" class="spec-kv-row">
+                  <span class="kv-label">{{ wo.is_custom ? '定制要求' : '特殊要求' }}</span>
+                  <span class="kv-val">{{ wo.special_requirement || customDescription || '未填写定制说明' }}</span>
+                </div>
+                <div v-if="customDescription && wo.special_requirement && !wo.special_requirement.includes(customDescription)" class="spec-kv-row">
+                  <span class="kv-label">销售定制说明</span>
+                  <span class="kv-val">{{ customDescription }}</span>
                 </div>
                 <template v-if="wo.sales_order.funding">
                   <div class="spec-kv-row">
@@ -252,7 +256,7 @@
               <template v-else>
                 <div v-if="wo.source_type === 'stock'" class="spec-kv-row">
                   <span class="kv-label">备货原因</span>
-                  <span class="kv-val font-medium">{{ wo.stock_reason_label || '常规备货' }}</span>
+                  <span class="kv-val font-medium"><work-order-stock-reason :order="wo" /></span>
                 </div>
                 <div class="spec-kv-row">
                   <span class="kv-label">计划开工日期</span>
@@ -308,8 +312,9 @@
                 </div>
               </template>
               <div v-for="r in (wo.shipment_repairs || [])" :key="'sr' + r.id" class="spec-kv-row">
-                <span class="kv-label" :class="{ 'text-danger': r.state !== 'returned' }">试水返修</span>
+                <span class="kv-label" :class="{ 'text-danger': r.state !== 'returned' }">发货返修</span>
                 <span class="kv-val">
+                  <div v-if="r.stage_name || r.operation_name">{{ [r.stage_name, r.operation_name].filter(Boolean).join(' · ') }}</div>
                   <span class="code-mono">{{ r.serial_no }}</span> · {{ r.state_label }}
                   <div class="text-muted" style="font-size: 12px;">{{ r.shipment_no }} · {{ r.created_at }} · {{ r.reason }}</div>
                 </span>
@@ -332,15 +337,23 @@
             <div class="card-header">
               <div class="header-title">
                 <i class="el-icon-picture-outline" />
-                <h2>加工 / 焊接图纸</h2>
+                <h2>加工图纸</h2>
               </div>
               <work-order-drawing-files
                 v-if="canManageDrawings" compact :disabled="saving"
                 @input="uploadDrawings($event)"
               />
             </div>
-            <p v-if="wo.source_type === 'work_order'" class="drawing-note">图纸将同步显示在车间看板与小程序焊接任务页</p>
-            <div v-if="!orderDrawings.length" class="drawing-empty">暂无工单图纸</div>
+            <p v-if="wo.source_type === 'work_order'" class="drawing-note">图纸将同步显示在车间看板与小程序对应工序的任务页</p>
+            <div v-if="!orderDrawings.length && !salesFiles.length && !(wo.technical_drawings && wo.technical_drawings.length)" class="drawing-empty">暂无工单图纸或销售技术附件</div>
+            <div v-for="file in salesFiles" :key="file.id" class="order-drawing">
+              <div class="drawing-info">
+                <button type="button" class="action-link-theme" @click="openDrawing($event, file)">
+                  <i class="el-icon-paperclip" /> {{ file.name }}
+                </button>
+                <span class="drawing-meta">{{ file.source }}{{ file.version ? ' · V' + file.version : '' }}</span>
+              </div>
+            </div>
             <div v-for="drawing in orderDrawings" :key="drawing.id" class="order-drawing">
               <div class="drawing-info">
                 <button
@@ -581,14 +594,15 @@
                 <thead>
                   <tr class="table-group-header">
                     <th class="col-sn">产品序列号 (SN)</th>
-                    <th :colspan="prodOps.length || 1" class="col-grp-prod">车间制造工序（本制令工单）</th>
-                    <th v-if="shipOps.length" :colspan="shipOps.length" class="col-grp-ship">仓配与发货工序（销售交付阶段）</th>
+                    <th v-for="group in matrixStages" :key="group.index" :colspan="group.operations.length"
+                        :class="group.context === 'shipment' ? 'col-grp-ship' : 'col-grp-prod'">{{ group.name }}</th>
                   </tr>
                   <tr class="table-col-header">
                     <th class="col-sn-sub">序列号 / 状态 / 绑定部件</th>
-                    <th v-for="op in prodOps" :key="op.id" class="op-th">{{ op.operation_name }}</th>
-                    <th v-if="!prodOps.length" class="op-th">—</th>
-                    <th v-for="op in shipOps" :key="op.id" class="op-th ship-th">{{ op.operation_name }}</th>
+                    <th v-for="op in matrixColumns" :key="op.id" class="op-th">
+                      {{ op.operation_name }}
+                      <small v-if="op.execution_context === 'shipment'" class="capability-note">{{ capabilitySummary(op) }}</small>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -620,17 +634,12 @@
                         </span>
                       </div>
                     </td>
-                    <td v-for="(op, i) in prodOps" :key="op.id" class="matrix-cell-td">
-                      <div :class="['matrix-cell', cellState(u, i)]">
-                        {{ cellText(u, i) }}
+                    <td v-for="op in matrixColumns" :key="op.id" class="matrix-cell-td">
+                      <div v-if="op.productionIndex !== null" :class="['matrix-cell', cellState(u, op.productionIndex)]">
+                        {{ cellText(u, op.productionIndex) }}
                       </div>
-                    </td>
-                    <td v-if="!prodOps.length" class="matrix-cell-td">
-                      <div class="matrix-cell">—</div>
-                    </td>
-                    <td v-for="op in shipOps" :key="op.id" class="matrix-cell-td ship-td">
-                      <div class="matrix-cell cell-dash">
-                        {{ u.status === 'stored' ? '待开发货单' : '—' }}
+                      <div v-else class="matrix-cell cell-dash">
+                        {{ u.status === 'stored' && op.execution_context === 'shipment' ? '随发货单执行' : '—' }}
                       </div>
                     </td>
                   </tr>
@@ -669,9 +678,11 @@
             </div>
 
             <div class="table-wrap">
-              <el-table :data="prodOps" size="small" border class="ops-summary-table">
+              <el-table :data="prodOps" size="small" border class="ops-summary-table"
+                :style="{ '--action-width': (canDispatch || canEditSupervisorNotes ? operationActionWidth : 0) + 'px' }">
                 <el-table-column fixed="left" label="工序" width="126">
                   <template slot-scope="{ row }">
+                    <small class="stage-name">{{ stageDisplayName(row) }}</small>
                     <span class="font-medium">{{ row.operation_name }}</span>
                     <el-tag size="mini" :type="opTagType(row)" effect="plain" class="op-status-tag">
                       {{ row.work_status_label || opStatus(row.status) }}
@@ -679,25 +690,29 @@
                   </template>
                 </el-table-column>
                 <el-table-column label="在制 / 滞留" width="108" align="center">
-                  <template slot-scope="{ row }">
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
                     <span class="code-mono font-medium">{{ row.here_qty || 0 }} {{ wo.unit_name || '台' }}</span>
                     <span v-if="row.rework_qty" class="text-danger ml-1">· 返工 {{ row.rework_qty }}</span>
                   </template>
                 </el-table-column>
                 <el-table-column label="完工进度" width="116" align="center">
-                  <template slot-scope="{ row }">
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
                     <span class="code-mono font-medium text-success">{{ qty(row.completed_qty) }}</span>
                     <span class="code-mono text-muted"> / {{ qty(wo.planned_qty) }}</span>
                   </template>
                 </el-table-column>
                 <el-table-column prop="owner_name" label="工序负责人" width="110" align="center">
-                  <template slot-scope="{ row }">
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
                     <span v-if="dispatchLanes(row).includes('normal')">{{ row.owner_name || '待指派' }}</span>
                     <div v-if="row.rework_owner_name || dispatchLanes(row).includes('rework')" class="text-danger op-rework-owner">返工：{{ row.rework_owner_name || '待指派' }}</div>
                   </template>
                 </el-table-column>
                 <el-table-column label="作业人员 / 历史" min-width="200">
-                  <template slot-scope="{ row }">
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
                     <span v-if="row.timing_names && row.timing_names.length" class="text-primary font-medium">
                       <i class="el-icon-user" /> {{ row.timing_names.join('、') }}
                     </span>
@@ -707,18 +722,25 @@
                   </template>
                 </el-table-column>
                 <el-table-column label="累计投入工时" width="130" align="center">
-                  <template slot-scope="{ row }">
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
                     <span class="code-mono font-medium">{{ (row.normal_minutes != null ? row.normal_minutes : row.labor_minutes) ? hours(row.normal_minutes != null ? row.normal_minutes : row.labor_minutes) : '—' }}</span>
                     <div v-if="row.rework_minutes" class="text-danger op-rework-owner" title="返工工时单独记，不算提成">返工 {{ hours(row.rework_minutes) }}</div>
                   </template>
                 </el-table-column>
                 <el-table-column label="销售备注" min-width="180">
-                  <template slot-scope="{ row }"><div class="operation-note-content">{{ row.sales_note && row.sales_note.content || '无' }}</div></template>
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
+                    <div class="operation-note-content">{{ row.sales_note && row.sales_note.content || '无' }}</div>
+                  </template>
                 </el-table-column>
                 <el-table-column label="主管备注" min-width="180">
-                  <template slot-scope="{ row }"><div class="operation-note-content">{{ row.supervisor_note && row.supervisor_note.content || '无' }}</div></template>
+                  <template slot-scope="{ row, column }">
+                    <small class="operation-label">{{ column.label }}</small>
+                    <div class="operation-note-content">{{ row.supervisor_note && row.supervisor_note.content || '无' }}</div>
+                  </template>
                 </el-table-column>
-                <el-table-column v-if="canDispatch || canEditSupervisorNotes" fixed="right" label="操作" :width="operationActionWidth" align="center">
+                <el-table-column v-if="canDispatch || canEditSupervisorNotes" fixed="right" class-name="operation-actions-cell" label="操作" :width="operationActionWidth" align="center">
                   <template slot-scope="{ row }">
                     <div class="operation-note-actions">
                       <template v-if="canDispatch && row.status !== 'done'">
@@ -783,7 +805,7 @@
                 >
                   <div class="kitting-op-head">
                     <div class="kitting-op-title-group">
-                      <span class="op-title font-medium">{{ k.operation_name }}</span>
+                      <span class="op-title font-medium">{{ kittingTitle(k) }}</span>
                       <el-tag
                         size="mini"
                         :type="k.status === 'short' ? 'danger' : (k.status === 'ready' ? 'success' : 'info')"
@@ -859,7 +881,7 @@
                           <td class="col-mat-state">
                             <div class="material-sub-badges">
                               <span v-if="m.in_production_qty > 0" class="mat-sub-tag">在做 {{ qty(m.in_production_qty) }}</span>
-                              <span v-if="m.held_qty > 0" class="mat-sub-tag" title="总装退回的不良件，入库冻结待处置或正在返工，不算缺口">退回待处置/返工 {{ qty(m.held_qty) }}</span>
+                              <span v-if="m.held_qty > 0" class="mat-sub-tag" title="上级工单退回的不良件，入库冻结待处置或正在返工，不算缺口">退回待处置/返工 {{ qty(m.held_qty) }}</span>
                               <span v-if="queueHint(m)" class="text-danger mat-queue-hint">{{ queueHint(m) }}</span>
                               <span v-if="!(m.in_production_qty > 0) && !queueHint(m)" class="text-muted">
                                 {{ !m.participates_in_kitting ? '—' : (m.shortage_qty > 0 ? `缺 ${qty(m.shortage_qty)} ${m.unit_name || ''}` : '已齐套') }}
@@ -894,7 +916,7 @@
                 </span>
                 <div class="no-mat-bar-tags">
                   <span v-for="k in noMaterialKittingOps" :key="k.operation_key" class="no-mat-op-pill">
-                    <b>{{ k.operation_name }}</b>
+                    <b>{{ kittingTitle(k) }}</b>
                     <span class="text-muted">· {{ kitLabel(k) }}</span>
                   </span>
                 </div>
@@ -1012,17 +1034,7 @@
     >
       <el-form label-position="top" size="small" class="adj-form">
         <el-form-item label="生产负责人">
-          <el-select
-            v-model="adjust.owner_legacy_id"
-            filterable
-            remote
-            clearable
-            :remote-method="searchOwners"
-            placeholder="搜索生产负责人姓名"
-            @focus="searchOwners('')"
-          >
-            <el-option v-for="u in owners" :key="u.id" :label="u.name" :value="u.id" />
-          </el-select>
+          <production-person-select v-if="adjust.visible" ref="owner" v-model="adjust.owner_legacy_id" :initial-name="wo.owner_name" />
         </el-form-item>
         <el-form-item label="计划开工日期">
           <el-date-picker v-model="adjust.planned_start_date" type="date" value-format="yyyy-MM-dd" placeholder="选择计划开工日期" />
@@ -1031,9 +1043,10 @@
           <el-date-picker v-model="adjust.planned_finish_date" type="date" value-format="yyyy-MM-dd" placeholder="选择计划完工日期" />
         </el-form-item>
         <el-form-item label="优先级">
-          <el-radio-group v-model="adjust.priority" size="small" :disabled="priorityLocked">
-            <el-radio-button :label="1">特急</el-radio-button><el-radio-button :label="2">加急</el-radio-button><el-radio-button :label="3">普通</el-radio-button><el-radio-button :label="4">可延后</el-radio-button>
-          </el-radio-group>
+          <el-select v-model="adjust.priority" size="small" :disabled="priorityLocked" :title="priorityRule(adjust.priority).description">
+            <el-option v-for="p in priorityOptions" :key="p.level" :value="p.level" :label="p.label" />
+          </el-select>
+          <div class="field-hint">{{ priorityRule(adjust.priority).description }}</div>
           <div v-if="priorityLocked" class="field-hint">订单工单跟着订单走，请销售负责人在订单上调整。</div>
         </el-form-item>
         <el-form-item v-if="wo && wo.source_type === 'stock' && wo.status === 'planned'" label="生产计划数量">
@@ -1161,18 +1174,7 @@
       :close-on-click-modal="false"
     >
       <p class="dialog-hint">{{ dispatch.title }}。前道还没交过来也可以先派，设备到了接单人就能开始。</p>
-      <el-select
-        v-model="dispatch.employee"
-        filterable
-        remote
-        :remote-method="searchDispatchPeople"
-        size="small"
-        placeholder="输入姓名搜索能做这道工序的人"
-        style="width: 100%"
-        @focus="searchDispatchPeople('')"
-      >
-        <el-option v-for="p in dispatch.people" :key="p.id" :label="p.name" :value="p.id" />
-      </el-select>
+      <production-person-select v-if="dispatch.visible" v-model="dispatch.employee" :operation-id="dispatch.op" size="small" />
       <span slot="footer">
         <el-button size="small" @click="dispatch.visible = false">取消</el-button>
         <el-button size="small" type="success" class="btn-theme-create" :loading="saving" :disabled="!dispatch.employee" @click="saveDispatch">确认派工</el-button>
@@ -1204,15 +1206,20 @@
 </template>
 
 <script>
+import salesRulesMixin from '@/components/sales/salesRulesMixin'
+import { capabilitySummary } from '@/utils/shipmentCapabilities'
+import { operationStageGroups, stageDisplayName } from '@/utils/operationStages'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import EntityDetailDialogHost from '@/components/common/EntityDetailDialogHost.vue'
 import FilePreviewDialog from '@/components/common/FilePreviewDialog.vue'
-import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, uploadWorkOrderDrawings, deleteWorkOrderDrawing, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, listTaskPeople, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
-import { HERO_PILL, qty, money, shortDate, bomLabel, errorText, isCancel, searchProductionUsers } from './mfg-helpers'
+import { getWorkOrder, getWorkOrderOptions, updateWorkOrder, releaseWorkOrder, pauseWorkOrder, resumeWorkOrder, cancelWorkOrder, uploadWorkOrderDrawings, deleteWorkOrderDrawing, receiveOperationMaterials, getOperationSerialOptions, swapUnitComponents, assignUnitComponent, settleWorkOrderScrap, cancelMaterialReturn, materialDeliveryAction, taskAction, updateWorkOrderOperationSupervisorNote } from '../../../api/erp/production'
+import { HERO_PILL, qty, money, shortDate, bomLabel, errorText, isCancel } from './mfg-helpers'
+import ProductionPersonSelect from './ProductionPersonSelect.vue'
 import WorkOrderCuttingPanel from './WorkOrderCuttingPanel.vue'
 import WorkOrderDrawingFiles from './WorkOrderDrawingFiles.vue'
 import SemiWorkOrderDialog from './SemiWorkOrderDialog.vue'
 import CancellationDispositions from '@/components/production/CancellationDispositions.vue'
+import WorkOrderStockReason from './WorkOrderStockReason.vue'
 import SystemRecordPicker from '@/components/system/SystemRecordPicker.vue'
 import MaterialReturnDialog from './MaterialReturnDialog.vue'
 import ShortagePurchaseDialog from '../purchase/ShortagePurchaseDialog.vue'
@@ -1231,8 +1238,8 @@ const STEPS = [
 
 export default {
   name: 'WorkOrderDetail',
-  components: { EntityDetailDialogHost, FilePreviewDialog, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, WorkOrderDrawingFiles, SemiWorkOrderDialog },
-  mixins: [unitOptionsMixin, cachedPageRoute, createTabRefreshMixin(function () {
+  components: { EntityDetailDialogHost, FilePreviewDialog, CancellationDispositions, SystemRecordPicker, WorkOrderCuttingPanel, MaterialReturnDialog, ShortagePurchaseDialog, TechnicalDrawingSourcePanel, WorkOrderDrawingFiles, WorkOrderStockReason, SemiWorkOrderDialog, ProductionPersonSelect },
+  mixins: [salesRulesMixin, unitOptionsMixin, cachedPageRoute, createTabRefreshMixin(function () {
     if (!this.loading && !this.workOrderEditing) this.load({ preserveView: true })
   })],
   data: () => ({
@@ -1241,7 +1248,6 @@ export default {
     drawingBusy: false,
     wo: null,
     supervisorNote: { visible: false, saving: false, workOrderId: null, operationId: null, operationName: '', salesContent: '', content: '' },
-    owners: [],
     unitLimit: 50,
     serialReceive: { visible: false, opId: null, unitRows: [], rows: [], picked: {}, loading: false, error: '' },
     receiveUnitPicker: false,
@@ -1249,7 +1255,7 @@ export default {
     swap: { visible: false, unitId: null, unitSerial: '', component: null, targetId: null },
     assign: { visible: false, component: null, unitId: null },
     returnDialog: { visible: false, opId: 0, opName: '' },
-    dispatch: { visible: false, op: null, lane: null, title: '', employee: null, people: [] },
+    dispatch: { visible: false, op: null, lane: null, title: '', employee: null },
     shortageDialog: false,
     steps: STEPS,
     today: new Date().toISOString().slice(0, 10),
@@ -1278,6 +1284,8 @@ export default {
       return [name, at].filter(Boolean).join(' · ')
     },
     orderDrawings() { return this.wo?.work_order_drawings || [] },
+    salesFiles() { return (this.wo?.workshop_reference?.files || []).filter(file => file.source_kind === 'order_upload') },
+    customDescription() { return this.wo?.workshop_reference?.notes?.find(note => note.label === '定制要求')?.text },
     additionalTechDrawings() {
       const directIds = new Set(this.orderDrawings.map(drawing => drawing.id))
       return (this.wo?.tech?.drawings || []).filter(drawing => !directIds.has(drawing.id))
@@ -1374,8 +1382,16 @@ export default {
     prodOps() {
       return (this.wo.operations || []).filter(o => o.execution_context === 'production')
     },
-    shipOps() {
-      return (this.wo.operations || []).filter(o => o.execution_context !== 'production')
+    matrixColumns() {
+      // 车间过站进度按车间工序索引计算，路线中的发货节点不占报工序号。
+      const indices = new Map(this.prodOps.map((op, index) => [op.id, index]))
+      return (this.wo.operations || []).map(op => ({ ...op, productionIndex: indices.get(op.id) ?? null }))
+    },
+    matrixStages() {
+      return operationStageGroups(this.matrixColumns)
+    },
+    stagesByOperationKey() {
+      return new Map(this.prodOps.map(op => [op.key, stageDisplayName(op)]))
     },
     visibleUnits() {
       return (this.wo.units || []).slice(0, this.unitLimit)
@@ -1412,6 +1428,11 @@ export default {
     this.load()
   },
   methods: {
+    capabilitySummary,
+    stageDisplayName,
+    kittingTitle(row) {
+      return [this.stagesByOperationKey.get(row.operation_key), row.operation_name].filter(Boolean).join(' · ')
+    },
     openSupervisorNote(row) {
       if (!this.canEditSupervisorNotes || row.status === 'done' || row.work_status === 'done') return
       this.supervisorNote = { visible: true, saving: false, workOrderId: this.wo.id, operationId: row.id, operationName: row.operation_name, salesContent: row.sales_note?.content || '', content: row.supervisor_note?.content || '' }
@@ -1489,16 +1510,7 @@ export default {
     openDispatch(row, lane) {
       const owner = lane === 'rework' ? row.rework_owner_name : row.owner_name
       const title = `${row.operation_name}（${lane === 'rework' ? '返工' : '正常生产'}） · ${owner ? '现在是 ' + owner + ' 在做' : '还没人接'}`
-      this.dispatch = { visible: true, op: row.id, lane, title, employee: null, people: [] }
-    },
-    async searchDispatchPeople(keyword) {
-      if (!this.dispatch.op) return
-      try {
-        const { data } = await listTaskPeople(this.dispatch.op, { keyword: keyword || undefined })
-        this.dispatch.people = data.data || []
-      } catch {
-        this.dispatch.people = []
-      }
+      this.dispatch = { visible: true, op: row.id, lane, title, employee: null }
     },
     async saveDispatch() {
       this.saving = true
@@ -1585,7 +1597,7 @@ export default {
       return k.status === 'ready' ? '物料齐套' : '免领料工序'
     },
     openOrder() {
-      if (this.wo.sales_order_id) {
+      if (this.wo.sales_order_id && this.$can('sales_order.view')) {
         this.$router.push(`/sales/orders/${this.wo.sales_order_id}/detail`)
       }
     },
@@ -1740,13 +1752,6 @@ export default {
         this.$router.push({ path: '/production/serials', query: { sn } })
       }
     },
-    async searchOwners(keyword) {
-      try {
-        this.owners = await searchProductionUsers(keyword)
-      } catch {
-        this.owners = []
-      }
-    },
     async run(fn, okText) {
       this.saving = true
       try {
@@ -1823,7 +1828,6 @@ export default {
         bomOptions: [],
         routingOptions: []
       })
-      this.owners = wo.owner_legacy_id ? [{ id: wo.owner_legacy_id, name: wo.owner_name }] : []
       if (!wo.started) {
         try {
           const { data } = await getWorkOrderOptions(wo.id)
@@ -1835,13 +1839,12 @@ export default {
       }
     },
     async saveAdjust() {
+      if (!this.$refs.owner.validateOwner()) return
       const a = this.adjust
       const wo = this.wo
       const payload = { expected_version: wo.business_version }
-      const owner = this.owners.find(u => u.id === a.owner_legacy_id)
       if (a.owner_legacy_id !== wo.owner_legacy_id) {
         payload.owner_legacy_id = a.owner_legacy_id || null
-        payload.owner_name = owner ? owner.name : null
       }
       ;['planned_start_date', 'planned_finish_date', 'remark'].forEach(f => {
         if ((a[f] || '') !== (wo[f] || '')) payload[f] = a[f] || null
@@ -1888,6 +1891,60 @@ export default {
 .ops-summary-table ::v-deep .cell {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.table-wrap {
+  container-type: inline-size;
+}
+.operation-label {
+  display: none;
+}
+/* 明细列总宽超过容器时复用正文单元格。固定列的镜像要成对收起，避免覆盖原操作入口。 */
+@container (max-width: 1364px) {
+  .ops-summary-table ::v-deep .el-table__header-wrapper,
+  .ops-summary-table ::v-deep colgroup,
+  .ops-summary-table ::v-deep .el-table__fixed,
+  .ops-summary-table ::v-deep .el-table__fixed-right,
+  .ops-summary-table ::v-deep .el-table__fixed-right-patch {
+    display: none;
+  }
+  .ops-summary-table ::v-deep .el-table__body,
+  .ops-summary-table ::v-deep tbody {
+    display: block;
+    width: 100% !important;
+  }
+  .ops-summary-table ::v-deep .el-table__row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) var(--action-width);
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .ops-summary-table ::v-deep td {
+    min-width: 0;
+    padding: 5px 0;
+    border: 0;
+    text-align: left;
+  }
+  .ops-summary-table ::v-deep td.is-hidden > .cell {
+    visibility: visible;
+  }
+  .ops-summary-table ::v-deep .operation-actions-cell {
+    grid-column: 5;
+    grid-row: 1 / 3;
+    align-self: center;
+  }
+  .operation-label {
+    display: block;
+    color: #64748b;
+    font-size: 12px;
+  }
+}
+@container (max-width: 580px) {
+  .ops-summary-table ::v-deep .el-table__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ops-summary-table ::v-deep .operation-actions-cell {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
 }
 .operation-note-actions {
   display: flex;
@@ -2470,6 +2527,7 @@ export default {
 }
 
 .unit-matrix-table th {
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: #64748b;
   padding: 6px 8px;
@@ -2494,6 +2552,19 @@ export default {
 
 .table-group-header .col-grp-ship {
   color: #0f766e;
+}
+.stage-name,
+.capability-note {
+  display: block;
+  min-width: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: #008b4b;
+}
+.capability-note {
+  color: #64748b;
+  margin-top: 3px;
+  font-weight: 400;
 }
 
 .table-col-header th {

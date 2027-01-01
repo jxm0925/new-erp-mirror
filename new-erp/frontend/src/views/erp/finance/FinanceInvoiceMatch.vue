@@ -3,25 +3,34 @@
     <header class="page-head">
       <div class="head-left">
         <div class="title-row">
-          <h1 class="page-title">进项发票匹配</h1>
+          <h1 class="page-title">{{ isSales ? '销项' : '进项' }}发票匹配</h1>
           <span class="doc-pill">{{ invoice.document_no || '—' }}</span>
           <el-tag size="small" :type="isFullyMatched ? 'success' : 'warning'">
             {{ isFullyMatched ? '已足额匹配' : '待完成匹配' }}
           </el-tag>
         </div>
-        <p class="page-desc">将进项发票与采购结算单进行金额核销匹配，匹配完成后方可确认发票并进入现金付款分配。</p>
+        <p class="page-desc">按发票币种匹配{{ sourceLabel }}，足额匹配后可确认发票。</p>
       </div>
       <div class="head-actions">
-        <el-button size="small" icon="el-icon-back" @click="$router.push('/finance/invoices')">返回发票列表</el-button>
+        <el-button size="small" icon="el-icon-back" @click="$router.push({ path: '/finance/invoices', query: { tab: invoice.invoice_direction } })">返回发票列表</el-button>
         <el-button size="small" icon="el-icon-view" @click="$router.push(`/finance/invoices/${id}`)">查看详情</el-button>
         <el-button v-if="canMatch" size="small" icon="el-icon-check" :loading="saving" :disabled="isFullyMatched" @click="saveMatches()">保存匹配</el-button>
         <el-button v-if="canConfirm" size="small" type="success" class="green-button" icon="el-icon-circle-check" :loading="saving" @click="confirmMatches">确认匹配</el-button>
       </div>
     </header>
 
+    <el-alert v-if="confirmError" key="confirm-error" class="invoice-alert" :title="confirmError" type="error" show-icon @close="confirmError = ''" />
+    <el-alert v-if="missingInvoiceScan" key="missing-scan" class="invoice-alert" type="warning" show-icon :closable="false">
+      <template slot="title">
+        该采购进项发票尚未上传发票扫描件，无法确认匹配
+        <el-button v-if="invoice.red_invoice_of_id == null && $can('finance.invoice.edit_draft')" size="mini" type="text" icon="el-icon-upload2"
+          @click="$router.push(`/finance/invoices/${invoice.id}/edit`)">去上传扫描件</el-button>
+      </template>
+    </el-alert>
+
     <div class="erp-page-tip">
       <i class="el-icon-info" />
-      <span>发票匹配以「价税合计」为口径；税额随采购结算来源一并匹配，不可单独追加。勾选下方可匹配结算来源后可按需调整本次匹配金额。</span>
+      <span>发票按价税合计匹配，税额随来源一并分摊。勾选{{ sourceLabel }}后可调整本次匹配金额。</span>
     </div>
 
     <section class="invoice-summary">
@@ -36,7 +45,7 @@
         </b>
       </div>
       <div class="summary-item">
-        <span class="summary-label">供应商名称</span>
+        <span class="summary-label">{{ isSales ? '客户' : '供应商' }}名称</span>
         <b class="summary-val" :title="invoice.party_name_snapshot">{{ invoice.party_name_snapshot || '—' }}</b>
       </div>
       <div class="summary-item">
@@ -44,16 +53,16 @@
         <b class="summary-val">{{ invoice.invoice_date || '—' }}</b>
       </div>
       <div class="summary-item metric">
-        <span class="summary-label">发票价税合计 (CNY)</span>
-        <strong class="summary-num">¥{{ money(invoice.amount_incl_tax) }}</strong>
+        <span class="summary-label">发票价税合计 ({{ invoice.currency }})</span>
+        <strong class="summary-num">{{ money(invoice.amount_incl_tax) }}</strong>
       </div>
       <div class="summary-item metric">
-        <span class="summary-label">已匹配金额 (CNY)</span>
-        <strong class="summary-num green">¥{{ money(currentMatched) }}</strong>
+        <span class="summary-label">已匹配金额 ({{ invoice.currency }})</span>
+        <strong class="summary-num green">{{ money(currentMatched) }}</strong>
       </div>
       <div class="summary-item metric">
-        <span class="summary-label">待匹配余额 (CNY)</span>
-        <strong class="summary-num" :class="unmatchedAmount > 0 ? 'red' : 'muted'">¥{{ money(unmatchedAmount) }}</strong>
+        <span class="summary-label">待匹配余额 ({{ invoice.currency }})</span>
+        <strong class="summary-num" :class="unmatchedAmount > 0 ? 'red' : 'muted'">{{ money(unmatchedAmount) }}</strong>
       </div>
     </section>
 
@@ -62,12 +71,10 @@
         <div class="filter-grid">
           <div class="filter-field">
             <span class="field-label">匹配来源</span>
-            <el-select v-model="sourceType">
-              <el-option label="采购结算单" value="purchase_settlement_source" />
-            </el-select>
+            <el-input :value="sourceLabel" disabled />
           </div>
           <div class="filter-field">
-            <span class="field-label">供应商</span>
+            <span class="field-label">{{ isSales ? '客户' : '供应商' }}</span>
             <el-input :value="invoice.party_name_snapshot" disabled />
           </div>
           <div class="filter-field">
@@ -82,10 +89,10 @@
             />
           </div>
           <div class="filter-field">
-            <span class="field-label">结算来源单号</span>
-            <el-input v-model.trim="filters.settlement_source_no" clearable placeholder="输入结算单号" @keyup.enter.native="search" />
+            <span class="field-label">{{ isSales ? '销售订单号' : '结算来源单号' }}</span>
+            <el-input v-model.trim="filters.settlement_source_no" clearable :placeholder="isSales ? '输入销售订单号' : '输入结算单号'" @keyup.enter.native="search" />
           </div>
-          <div class="filter-field">
+          <div v-if="!isSales" class="filter-field">
             <span class="field-label">采购订单号</span>
             <el-input v-model.trim="filters.purchase_order_no" clearable placeholder="输入采购订单号" @keyup.enter.native="search" />
           </div>
@@ -97,16 +104,16 @@
       </el-form>
 
       <div class="section-head">
-        <h2>可匹配结算来源（已勾选 <b>{{ selectedCount }}</b> 条）</h2>
+        <h2>可匹配{{ sourceLabel }}（已勾选 <b>{{ selectedCount }}</b> 条）</h2>
         <div class="summary-pills">
-          <span class="pill-item">可匹配应付合计：<b>¥{{ money(summary.payable_amount) }}</b></span>
-          <span class="pill-item">已开票合计：<b>¥{{ money(summary.invoiced_amount) }}</b></span>
-          <span class="pill-item">可用余额合计：<b>¥{{ money(summary.available_amount) }}</b></span>
-          <span class="pill-item active">本次勾选匹配：<b>¥{{ money(selectedTotal) }}</b></span>
+          <span class="pill-item">可匹配{{ isSales ? '应收' : '应付' }}合计：<b>{{ invoice.currency }} {{ money(summary.payable_amount) }}</b></span>
+          <span class="pill-item">已开票合计：<b>{{ invoice.currency }} {{ money(summary.invoiced_amount) }}</b></span>
+          <span class="pill-item">可用余额合计：<b>{{ invoice.currency }} {{ money(summary.available_amount) }}</b></span>
+          <span class="pill-item active">本次勾选匹配：<b>{{ invoice.currency }} {{ money(selectedTotal) }}</b></span>
         </div>
       </div>
 
-      <el-table :data="rows" row-key="id" border stripe fit size="small" class="source-table" empty-text="当前供应商暂无可匹配的采购结算来源">
+      <el-table :data="rows" row-key="id" border stripe fit size="small" class="source-table" :empty-text="'当前币种暂无可匹配的' + sourceLabel">
         <el-table-column width="48" align="center">
           <template slot="header">
             <el-checkbox :value="allPageSourcesSelected" :disabled="!matchableRows.length || isFullyMatched" @change="togglePageSelection" />
@@ -119,18 +126,22 @@
             />
           </template>
         </el-table-column>
-        <el-table-column prop="settlement_source_no" label="结算来源单号" min-width="145" show-overflow-tooltip>
+        <el-table-column :label="isSales ? '销售订单 / 业务日期' : '结算来源 / 业务日期'" min-width="138">
           <template slot-scope="{ row }">
-            <span class="mono-strong">{{ row.settlement_source_no || '—' }}</span>
+            <div class="mono-strong">{{ row.settlement_source_no || '—' }}</div>
+            <div v-if="!isSales" class="sub-hint">采购 {{ row.purchase_order_no || '—' }}</div>
+            <div v-if="!isSales" class="sub-hint">收货 {{ row.receipt_no || '—' }}</div>
+            <div class="sub-hint">{{ row.business_date || '—' }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="purchase_order_no" label="采购订单号" min-width="135" show-overflow-tooltip />
-        <el-table-column prop="receipt_no" label="收货单号" min-width="135" show-overflow-tooltip />
-        <el-table-column prop="business_date" label="业务日期" min-width="104" />
-        <amount-column label="当前应付 (价税合计 CNY)" prop="current_payable_amount" />
-        <amount-column label="已开票金额 (CNY)" prop="invoiced_amount" />
-        <amount-column label="可用金额 (CNY)" prop="available_amount" />
-        <el-table-column label="本次匹配金额 (CNY)" min-width="155" align="right">
+        <el-table-column :label="'来源金额（' + invoice.currency + '）'" min-width="161">
+          <template slot-scope="{ row }">
+            <div class="source-amount"><span>{{ isSales ? '当前应收' : '当前应付' }}</span><b>{{ money(row.current_payable_amount) }}</b></div>
+            <div class="source-amount"><span>已开票</span><b>{{ money(row.invoiced_amount) }}</b></div>
+            <div class="source-amount green"><span>可用金额</span><b>{{ money(row.available_amount) }}</b></div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="'本次匹配金额 (' + invoice.currency + ')'" min-width="155" align="right">
           <template slot-scope="{ row }">
             <el-input
               v-if="selected[row.id]"
@@ -164,11 +175,13 @@
         <span class="sub-hint">展示当前发票已保存的匹配分配记录</span>
       </div>
       <el-table :data="invoice.allocations || []" border stripe fit size="small" empty-text="暂无匹配记录">
-        <el-table-column prop="source_document_no" label="结算来源单号" min-width="170" show-overflow-tooltip />
-        <el-table-column prop="source_business_type" label="来源类型" min-width="150" show-overflow-tooltip />
-        <el-table-column label="已保存匹配金额 (CNY)" min-width="150" align="right">
+        <el-table-column prop="source_document_no" :label="isSales ? '销售订单号' : '结算来源单号'" min-width="170" show-overflow-tooltip />
+        <el-table-column label="来源类型" min-width="140">
+          <template slot-scope="{ row }">{{ row.source_business_type === 'sales_order' ? '销售订单' : '采购结算单' }}</template>
+        </el-table-column>
+        <el-table-column :label="'已保存匹配金额 (' + invoice.currency + ')'" min-width="150" align="right">
           <template slot-scope="{ row }">
-            <b class="green">¥{{ money(row.allocated_amount) }}</b>
+            <b class="green">{{ money(row.allocated_amount) }}</b>
           </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" min-width="110" align="center">
@@ -190,16 +203,16 @@
         </div>
       </div>
       <div class="foot-metric">
-        <span>已保存匹配金额 (CNY)</span>
-        <b class="green">¥{{ money(currentMatched) }}</b>
+        <span>已保存匹配金额 ({{ invoice.currency }})</span>
+        <b class="green">{{ money(currentMatched) }}</b>
       </div>
       <div class="foot-metric">
-        <span>本次勾选匹配金额 (CNY)</span>
-        <b class="green">¥{{ money(selectedTotal) }}</b>
+        <span>本次勾选匹配金额 ({{ invoice.currency }})</span>
+        <b class="green">{{ money(selectedTotal) }}</b>
       </div>
       <div class="foot-metric">
-        <span>保存后剩余未匹配金额 (CNY)</span>
-        <b :class="Math.abs(remainingAfterSelection) < 0.0001 ? 'green' : 'red'">¥{{ money(remainingAfterSelection) }}</b>
+        <span>保存后剩余未匹配金额 ({{ invoice.currency }})</span>
+        <b :class="Math.abs(remainingAfterSelection) < 0.0001 ? 'green' : 'red'">{{ money(remainingAfterSelection) }}</b>
       </div>
     </section>
   </section>
@@ -207,34 +220,27 @@
 
 <script>
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import { getFinanceInvoice, listInvoiceMatchingSources, saveFinanceInvoiceMatches, confirmFinanceInvoice } from '../../../api/erp/finance'
 import { roundInvoiceAmount } from '../../../utils/financeInvoiceAmount'
 
 export default {
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, createTabRefreshMixin(function () {
+    // 在编辑页补传扫描件后返回，刷新发票事实，同时保留尚未保存的勾选。
+    if (!this.loading && !this.saving) this.init()
+  })],
   name: 'FinanceInvoiceMatch',
-  components: {
-    AmountColumn: {
-      props: ['label', 'prop'],
-      methods: {
-        f(v) {
-          return displayMoney(v || 0)
-        }
-      },
-      template: '<el-table-column :label="label" min-width="126" align="right"><template slot-scope="{row}">¥{{f(row[prop])}}</template></el-table-column>'
-    }
-  },
   data: () => ({
     loading: false,
     saving: false,
+    confirmError: '',
     invoice: {},
     rows: [],
     total: 0,
     page: 1,
     perPage: 10,
     summary: {},
-    sourceType: 'purchase_settlement_source',
     businessDateRange: [],
     filters: {
       settlement_source_no: '',
@@ -246,8 +252,18 @@ export default {
     id() {
       return Number(this.pageRoute.params.id)
     },
+    isSales() {
+      return this.invoice.invoice_direction === 'sales'
+    },
+    missingInvoiceScan() {
+      return this.invoice.invoice_direction === 'purchase' && this.invoice.status === 'draft' &&
+        !(this.invoice.attachments || []).some(file => file.attachment_type === 'invoice_scan' && file.status === 'active')
+    },
+    sourceLabel() {
+      return this.isSales ? '销售订单' : '采购结算单'
+    },
     canMatch() {
-      return this.invoice.status === 'draft' && this.invoice.invoice_direction === 'purchase' &&
+      return this.invoice.status === 'draft' &&
         this.invoice.red_invoice_of_id == null && this.$can('finance.invoice.match')
     },
     canConfirm() {
@@ -285,7 +301,9 @@ export default {
     this.init()
   },
   methods: {
+    roundInvoiceAmount,
     async init() {
+      this.confirmError = ''
       this.loading = true
       try {
         const r = await getFinanceInvoice(this.id)
@@ -352,7 +370,7 @@ export default {
     toggleSelection(row, checked) {
       if (checked) {
         this.$set(this.selected, row.id, {
-          source_business_type: 'purchase_settlement_source',
+          source_business_type: row.source_business_type,
           source_document_id: row.id,
           allocated_amount: roundInvoiceAmount(row.available_amount || 0)
         })
@@ -373,7 +391,7 @@ export default {
       }
       if (amount > Number(roundInvoiceAmount(row.available_amount))) {
         item.allocated_amount = roundInvoiceAmount(row.available_amount)
-        this.$message.warning(`本次匹配金额不能超过 ${this.money(row.available_amount)} CNY`)
+        this.$message.warning(`本次匹配金额不能超过 ${this.money(row.available_amount)} ${this.invoice.currency}`)
       }
     },
     normalizeMatch(row) {
@@ -418,6 +436,7 @@ export default {
     async confirmMatches() {
       // 确认前可能先落一笔匹配，必须在执行任一写操作前确认两项权限。
       if (!this.canConfirm || this.saving || this.loading) return
+      this.confirmError = ''
       if (!this.validateCentDraft()) return
       const persistedComplete = Math.abs(Number(this.invoice.amount_incl_tax || 0) - Number(this.invoice.matched_amount || 0)) < 0.0001 && Number(this.invoice.amount_incl_tax || 0) > 0
       if (!this.matchComplete && !persistedComplete) {
@@ -431,10 +450,11 @@ export default {
       try {
         await confirmFinanceInvoice(this.id)
         this.$message.success('发票匹配已确认')
-        if (this.isPageRouteActive) this.$router.push('/finance/invoices')
+        if (this.isPageRouteActive) this.$router.push({ path: '/finance/invoices', query: { tab: this.invoice.invoice_direction } })
         else this.$emit('form-finished', this.$vnode.key)
       } catch (e) {
-        this.$message.error((persistedComplete ? '' : '匹配已保存，发票尚未确认。') + (e.userMessage || '确认匹配失败'))
+        this.confirmError = (persistedComplete ? '' : '匹配已保存，发票尚未确认。') + (e.userMessage || '确认匹配失败')
+        this.$message.error({ message: this.confirmError, showClose: true, duration: 6000 })
       } finally {
         this.saving = false
       }
@@ -450,6 +470,14 @@ export default {
   background: #f4f6f8;
   color: #17233b;
   box-sizing: border-box;
+}
+
+.invoice-alert {
+  margin-bottom: 12px;
+}
+.invoice-alert .el-button {
+  padding: 0;
+  color: #008b4b;
 }
 
 .page-head {
@@ -554,6 +582,20 @@ export default {
   border-radius: 6px;
 }
 
+.source-amount {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.source-amount span {
+  flex-shrink: 0;
+}
+.source-amount b {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
 .summary-item {
   padding: 8px 10px;
   background: #f8fafc;
@@ -588,6 +630,7 @@ export default {
 }
 
 .summary-num {
+  overflow-wrap: anywhere;
   display: block;
   margin-top: 3px;
   font-size: 17px;

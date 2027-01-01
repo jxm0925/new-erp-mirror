@@ -11,9 +11,12 @@ use App\Http\Controllers\Api\V1\Erp\BusinessStaffController;
 use App\Http\Controllers\Api\V1\Erp\DepartmentController;
 use App\Http\Controllers\Api\V1\Erp\DocumentNumberController;
 use App\Http\Controllers\Api\V1\Erp\FinanceController;
+use App\Http\Controllers\Api\V1\Erp\SystemSettingController;
 use App\Http\Controllers\Api\V1\Erp\PaymentRequestController;
 use App\Http\Controllers\Api\V1\Erp\PaymentRequestAttachmentController;
 use App\Http\Controllers\Api\V1\Erp\PaymentRequestDingTalkController;
+use App\Http\Controllers\Api\V1\Erp\AttendanceController;
+use App\Http\Controllers\Api\V1\Erp\AnnualLeaveController;
 use App\Http\Controllers\Api\V1\Erp\GlobalSearchController;
 use App\Http\Controllers\Api\V1\Erp\InventoryAdjustmentController;
 use App\Http\Controllers\Api\V1\Erp\InventoryStocktakeController;
@@ -74,6 +77,67 @@ require __DIR__.'/erp_notifications.php';
 Route::get('v1/erp/console/dashboard', [\App\Http\Controllers\Api\V1\Erp\ConsoleDashboardController::class, 'show']);
 Route::get('v1/erp/global-search', [GlobalSearchController::class, 'index'])->name('erp.global-search');
 
+Route::prefix('v1/erp/attendance')->controller(AttendanceController::class)->group(function () {
+    Route::get('meta', 'meta');
+    Route::get('holidays', 'holidays');
+    Route::get('company/calendar', 'companyCalendar');
+    Route::post('company/day-overrides', 'companyDayOverrides');
+    Route::get('daily', 'daily');
+    Route::get('daily/matrix', 'dailyMatrix');
+    Route::get('daily/{id}', 'detail')->whereNumber('id');
+    Route::post('daily/{id}/verify', 'verify')->whereNumber('id');
+    Route::get('monthly', 'monthly');
+    Route::get('monthly/export', 'export');
+    Route::post('sync', 'sync');
+    Route::post('sync/stream', 'syncStream');
+    Route::get('dingtalk-rules/preview', 'previewDingTalkRules');
+    Route::post('dingtalk-rules/apply', 'applyDingTalkRules');
+    Route::get('rules', 'rules');
+    Route::post('rules/simulate', 'simulate');
+    Route::post('rules/day-overrides', 'dayOverrides');
+    Route::post('rules/day-headcounts', 'dayHeadcounts');
+    Route::post('rules', 'saveRule');
+    Route::post('ai/chat', 'aiChat');
+    Route::post('ai/guide-rule', 'guideRule');
+    Route::get('ai/memories', 'aiMemories');
+    Route::post('ai/memories', 'addAiMemory');
+    Route::delete('ai/memories/{id}', 'removeAiMemory');
+    Route::get('schedules', 'schedules');
+    Route::post('schedules/review', 'reviewSchedule');
+    Route::put('schedules/day', 'saveDay');
+    Route::post('schedules/batch', 'saveBatch');
+    Route::post('ai/suggest-schedule', 'suggestSchedule');
+    Route::get('comp-leave/summary', 'balances');
+    Route::get('comp-leave/logs', 'logs');
+    Route::post('comp-leave/adjust', 'adjust');
+    Route::get('staff-candidates', 'candidates');
+
+    Route::prefix('annual-leave')->controller(AnnualLeaveController::class)
+        ->where(['userLegacyId' => '[0-9]+', 'planId' => '[0-9]+'])->group(function () {
+            Route::get('rules', 'rules');
+            Route::put('rules', 'saveRules');
+            Route::get('ledger', 'ledger');
+            Route::get('logs', 'logs');
+            Route::post('adjust', 'adjust');
+            Route::get('profiles/{userLegacyId}', 'profile');
+            Route::put('profiles/{userLegacyId}', 'saveProfile');
+            Route::post('profiles/{userLegacyId}/proof', 'uploadProof');
+            Route::get('profiles/{userLegacyId}/proof', 'previewProof');
+            Route::get('resign-preview/{userLegacyId}', 'resignPreview');
+            Route::post('resign-settle/{userLegacyId}', 'resignSettle');
+            Route::get('year-end-preview', 'yearEndPreview');
+            Route::post('year-end-close', 'yearEndClose');
+            Route::get('plans', 'plans');
+            Route::post('plans', 'createPlan');
+            Route::get('plans/{planId}', 'showPlan');
+            Route::put('plans/{planId}', 'updatePlan');
+            Route::delete('plans/{planId}', 'deletePlan');
+            Route::put('plans/{planId}/items/{userLegacyId}', 'saveItemOverride');
+            Route::post('plans/{planId}/commit', 'commitPlan');
+            Route::post('plans/{planId}/revert', 'revertPlan');
+        });
+});
+
 Route::prefix('v1/erp/approvals')->group(function () {
     Route::get('forms', [ApprovalFormController::class, 'index']);
     Route::get('forms/summary', [ApprovalFormController::class, 'summary']);
@@ -109,6 +173,8 @@ Route::prefix('v1/erp/approvals')->group(function () {
     Route::get('registry/candidates', [ApprovalController::class, 'registryCandidates']);
     Route::get('registry/candidate', [ApprovalController::class, 'registryCandidate']);
     Route::post('registry/business-objects', [ApprovalController::class, 'registerBusinessObject']);
+    Route::get('registry/business-objects/{code}', [ApprovalController::class, 'showRegisteredBusinessObject'])->where('code', '[A-Z][A-Z0-9_]*');
+    Route::put('registry/business-objects/{code}', [ApprovalController::class, 'updateRegisteredBusinessObject'])->where('code', '[A-Z][A-Z0-9_]*');
     Route::post('flows/validate', [ApprovalController::class, 'validateFlow']);
     Route::post('flows/validate-batch', [ApprovalController::class, 'validateFlows']);
     Route::get('flows', [ApprovalController::class, 'flows']);
@@ -124,6 +190,7 @@ Route::prefix('v1/erp/approvals')->group(function () {
 
 
 Route::prefix('v1/erp/purchase')->group(function () {
+    Route::get('currencies', [PurchaseController::class, 'currencies']);
     // 生产缺料：未结束工单外购件缺口汇总，勾选后转采购需求
     Route::get('production-shortages', [MfgShortageController::class, 'index']);
     Route::post('production-shortages/requests', [MfgShortageController::class, 'store']);
@@ -223,6 +290,7 @@ Route::prefix('v1/erp/document-numbers')->group(function () {
 });
 
 Route::prefix('v1/erp/finance')->group(function () {
+    Route::get('rules', [SystemSettingController::class, 'financeRules']);
     Route::prefix('payment-requests')->group(function () {
         Route::get('meta', [PaymentRequestController::class, 'meta']);
         Route::get('/', [PaymentRequestController::class, 'index']);
@@ -236,6 +304,7 @@ Route::prefix('v1/erp/finance')->group(function () {
         Route::get('my-payee', [PaymentRequestAttachmentController::class, 'myPayee']);
         Route::put('my-payee', [PaymentRequestAttachmentController::class, 'saveMyPayee']);
         Route::get('dingtalk/config', [PaymentRequestDingTalkController::class, 'config']);
+        Route::get('dingtalk/templates', [PaymentRequestDingTalkController::class, 'templates']);
         Route::put('dingtalk/config', [PaymentRequestDingTalkController::class, 'updateConfig']);
         Route::post('dingtalk/sync', [PaymentRequestDingTalkController::class, 'sync']);
         Route::get('{id}', [PaymentRequestController::class, 'show'])->whereNumber('id');
@@ -323,6 +392,7 @@ Route::prefix('v1/erp/finance')->group(function () {
 });
 
 Route::prefix('v1/erp/inventory')->group(function () {
+    Route::get('dictionaries', [SystemSettingController::class, 'inventoryDictionaries']);
     Route::get('shipment-outbound-applications', [ShipmentOutboundApplicationController::class, 'index']);
     Route::get('shipment-outbound-applications/{id}', [ShipmentOutboundApplicationController::class, 'show'])->whereNumber('id');
     Route::post('shipment-outbound-applications/{id}/review', [ShipmentOutboundApplicationController::class, 'review'])->whereNumber('id');
@@ -436,6 +506,7 @@ Route::prefix('v1/erp/bom')->group(function () {
 
 Route::get('v1/erp/sales-orders/{id}/change-production-units', [SalesOrderController::class, 'changeProductionUnits'])->whereNumber('id');
 Route::prefix('v1/erp/crm')->group(function () {
+    Route::get('rules', [SystemSettingController::class, 'crmRules'])->name('erp.crm.rules');
     Route::get('progress-catalog', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'catalog']);
     Route::get('customer-pools/catalog', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'catalog']);
     Route::get('customer-pools', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'index']);
@@ -444,6 +515,7 @@ Route::prefix('v1/erp/crm')->group(function () {
     Route::post('customer-pools/{id}/status', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'status']);
     Route::delete('customer-pools/{id}', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerPoolController::class, 'destroy']);
     Route::post('customers/{id}/progress', [\App\Http\Controllers\Api\V1\Erp\CrmCustomerController::class, 'progress'])->whereNumber('id');
+    Route::post('opportunities/suggest-name', [\App\Http\Controllers\Api\V1\Erp\CrmOpportunityController::class, 'suggestName']);
     Route::post('opportunities/{id}/progress', [\App\Http\Controllers\Api\V1\Erp\CrmOpportunityController::class, 'progress'])->whereNumber('id');
     Route::post('leads/{id}/progress', [\App\Http\Controllers\Api\V1\Erp\CrmLeadController::class, 'progress'])->whereNumber('id');
     Route::get('drawing-requests/metadata', [\App\Http\Controllers\Api\V1\Erp\CrmDrawingRequestController::class, 'metadata']);
@@ -545,6 +617,7 @@ Route::prefix('v1/erp/crm')->group(function () {
 });
 
 Route::prefix('v1/erp/sales')->group(function () {
+    Route::get('rules', [SystemSettingController::class, 'salesRules'])->name('erp.sales.rules');
     Route::get('orders/{id}/legacy-history', [SalesOrderController::class, 'legacyHistory'])->whereNumber('id');
     Route::get('customers', [SalesCustomerController::class, 'index']);
     Route::get('customers/regions', [SalesCustomerController::class, 'regions']);
@@ -578,6 +651,7 @@ Route::prefix('v1/erp/sales')->group(function () {
     Route::get('orders', [SalesOrderController::class, 'orders']);
     Route::post('orders', [SalesOrderController::class, 'storeDraft']);
     Route::get('orders/skus/search', [SalesOrderController::class, 'searchOrderSkus']);
+    Route::post('orders/bom-options/preview', [SalesOrderController::class, 'previewBomOptions'])->name('erp.sales.bom-options.preview');
     Route::get('orders/interface-contract', [SalesOrderController::class, 'interfaceContract']);
     Route::get('orders/options', [SalesOrderController::class, 'options']);
     Route::post('orders/attachments/upload', [SalesOrderController::class, 'uploadDraftAttachment']);
@@ -661,6 +735,8 @@ Route::prefix('v1/erp/sales')->group(function () {
 });
 
 Route::prefix('v1/erp/production')->group(function () {
+    Route::get('sales-attachments/{id}/download', [SalesOrderController::class, 'downloadWorkshopAttachment'])
+        ->whereNumber('id')->middleware('signed:relative')->name('erp.production.sales-attachment.download');
     Route::get('order-confirmations', [SalesOrderController::class, 'productionOrderConfirmations']);
     Route::get('order-progress', [MfgOrderProgressController::class, 'index']);
     Route::get('order-progress/{id}', [MfgOrderProgressController::class, 'show'])->whereNumber('id');
@@ -693,6 +769,9 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::post('performance/orders/{id}/share-settlement', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'settle'])->whereNumber('id');
     Route::get('performance/share-rule', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'rule']);
     Route::put('performance/share-rule', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'saveRule']);
+    Route::post('performance/share-rule/overrides', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'saveOverride']);
+    Route::put('performance/share-rule/overrides/{id}', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'saveOverride'])->whereNumber('id');
+    Route::delete('performance/share-rule/overrides/{id}', [\App\Http\Controllers\Api\V1\Erp\ProductionShareController::class, 'deleteOverride'])->whereNumber('id');
     Route::get('performance/batches', [ProductionPerformanceStatsController::class, 'batch']);
     Route::get('performance/months', [ProductionPerformanceStatsController::class, 'month']);
     Route::get('performance/production', [ProductionPerformanceStatsController::class, 'production']);
@@ -703,6 +782,7 @@ Route::prefix('v1/erp/production')->group(function () {
     Route::get('performance/templates/{id}', [ProductionPerformanceTemplateController::class, 'show'])->whereNumber('id');
     Route::put('performance/templates/{id}', [ProductionPerformanceTemplateController::class, 'update'])->whereNumber('id');
     Route::delete('performance/templates/{id}', [ProductionPerformanceTemplateController::class, 'destroy'])->whereNumber('id');
+    Route::delete('performance-templates/{id}', [ProductionPerformanceTemplateController::class, 'destroy'])->whereNumber('id');
     Route::post('performance/templates/{id}/categories', [ProductionPerformanceTemplateController::class, 'bindCategories'])->whereNumber('id');
     Route::put('performance/templates/{id}/categories', [ProductionPerformanceTemplateController::class, 'syncCategories'])->whereNumber('id');
     Route::post('performance/templates/{id}/categories/unbind', [ProductionPerformanceTemplateController::class, 'unbindCategories'])->whereNumber('id');
@@ -860,6 +940,9 @@ $shipmentPackingRoutes = function () {
     Route::get('shipment-packing/operations/{id}/dispatch-choices', [ShipmentPackingController::class, 'dispatchChoices'])->whereNumber('id');
     Route::post('shipment-packing/operations/{id}/actions', [ShipmentPackingController::class, 'action'])->whereNumber('id');
     Route::get('shipment-packing/operations/{id}/people', [ShipmentPackingController::class, 'people'])->whereNumber('id');
+    Route::get('shipment-packing/operations/{id}/actual-materials/candidates', [ShipmentPackingController::class, 'actualMaterialCandidates'])->whereNumber('id');
+    Route::post('shipment-packing/operations/{id}/actual-materials', [ShipmentPackingController::class, 'recordActualMaterial'])->whereNumber('id');
+    Route::delete('shipment-packing/operations/{id}/actual-materials/{materialId}', [ShipmentPackingController::class, 'revokeActualMaterial'])->whereNumber(['id', 'materialId']);
     Route::get('shipment-packing/operations/{id}/material-sources', [ShipmentPackingController::class, 'materialSources'])->whereNumber('id');
     Route::get('shipment-packing/operations/{id}/material-identities', [ShipmentPackingController::class, 'materialIdentities'])->whereNumber('id');
 };
@@ -885,11 +968,14 @@ Route::prefix('v1/erp/auth')->group(function () {
     Route::post('login', [AuthController::class, 'login']);
     Route::post('sso', [AuthController::class, 'sso']);
     Route::get('me', [AuthController::class, 'me']);
+    Route::post('password', [AuthController::class, 'changePassword']);
     Route::post('logout', [AuthController::class, 'logout']);
 });
 
 Route::prefix('v1/erp/rbac')->group(function () {
     Route::get('permissions', [RbacController::class, 'permissions']);
+    Route::get('permissions/{id}', [RbacController::class, 'permission'])->whereNumber('id');
+    Route::put('permissions/sort', [RbacController::class, 'sortPermissions']);
     Route::post('permissions', [RbacController::class, 'savePermission']);
     Route::delete('permissions/{id}', [RbacController::class, 'deletePermission'])->whereNumber('id');
     Route::get('roles', [RbacController::class, 'roles']);
@@ -924,7 +1010,14 @@ Route::prefix('v1/erp/system/storage-files')->controller(\App\Http\Controllers\A
     Route::post('cleanup', 'cleanup')->middleware('throttle:10,1,storage-cleanup');
 });
 
+Route::prefix('v1/erp/system')->controller(\App\Http\Controllers\Api\V1\Erp\SystemSettingController::class)->group(function () {
+    Route::get('brand-profile', 'brandProfile');
+    Route::get('settings/{group}', 'show')->whereIn('group', ['brand', 'finance', 'finance_rules', 'inventory', 'auth', 'org', 'crm_rules', 'sales_rules', 'aftersales_rules']);
+    Route::put('settings/{group}', 'save')->whereIn('group', ['brand', 'finance', 'finance_rules', 'inventory', 'auth', 'org', 'crm_rules', 'sales_rules', 'aftersales_rules']);
+});
+
 Route::prefix('v1/erp/system/third-party-services')->group(function () {
+    Route::get('catalog', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'catalog']);
     Route::get('crm-ai', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'showAi']);
     Route::put('crm-ai', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'saveAi']);
     Route::post('crm-ai/check', [\App\Http\Controllers\Api\V1\Erp\ThirdPartyServiceController::class, 'checkAi'])->middleware('throttle:6,1');
@@ -940,6 +1033,7 @@ Route::prefix('v1/erp/system/third-party-services')->group(function () {
 
     Route::prefix('dingtalk')->controller(\App\Http\Controllers\Api\V1\Erp\DingTalkController::class)->group(function () {
         Route::get('', 'show');
+        Route::get('holidays', 'holidays');
         Route::put('', 'save');
         Route::post('rotate-secret', 'rotateSecret');
         Route::post('check-connection', 'checkConnection');
@@ -956,6 +1050,8 @@ Route::prefix('v1/erp/system/third-party-services')->group(function () {
 Route::prefix('v1/erp/business-staff')->group(function () {
     Route::get('', [BusinessStaffController::class, 'index']);
     Route::get('options', [BusinessStaffController::class, 'options']);
+    Route::get('types', [BusinessStaffController::class, 'types']);
+    Route::put('types', [BusinessStaffController::class, 'saveTypes']);
     Route::post('', [BusinessStaffController::class, 'store']);
     Route::put('{id}', [BusinessStaffController::class, 'update'])->whereNumber('id');
     Route::delete('{id}', [BusinessStaffController::class, 'destroy'])->whereNumber('id');
@@ -963,6 +1059,7 @@ Route::prefix('v1/erp/business-staff')->group(function () {
 
 Route::prefix('v1/erp/departments')->group(function () {
     Route::get('', [DepartmentController::class, 'index']);
+    Route::get('{legacyId}', [DepartmentController::class, 'show'])->whereNumber('legacyId');
     Route::post('', [DepartmentController::class, 'store']);
     Route::put('{legacyId}', [DepartmentController::class, 'update'])->whereNumber('legacyId');
     Route::delete('{legacyId}', [DepartmentController::class, 'destroy'])->whereNumber('legacyId');
@@ -971,6 +1068,7 @@ Route::prefix('v1/erp/departments')->group(function () {
 });
 
 Route::prefix('v1/erp/aftersales')->group(function () {
+    Route::get('rules', [SystemSettingController::class, 'aftersalesRules'])->name('erp.aftersales.rules');
     Route::get('order-sources', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'orderSources'])->name('erp.aftersales.order-sources');
     Route::get('claim-suppliers', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'claimSuppliers'])->name('erp.aftersales.claim-suppliers');
     Route::get('cases', [\App\Http\Controllers\Api\V1\Erp\AftersalesController::class, 'index']);

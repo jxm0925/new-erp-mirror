@@ -17,22 +17,22 @@ use Illuminate\Validation\ValidationException;
  */
 final class AftersalesActionApplicationService
 {
-    private const ACTION_TYPES = ['refund', 'exchange', 'record', 'reship', 'compensation'];
+    private const ACTION_TYPES = AftersalesAction::TYPES;
     private const RETURN_TYPES = ['refund', 'exchange'];
-    private const COMPENSATION_METHODS = ['cash', 'wechat', 'alipay', 'bank_transfer', 'other'];
-    private const RETURN_METHODS = ['customer_ship', 'pickup', 'with_reship'];
-    private const FREIGHT_PAYERS = ['company', 'customer', 'carrier'];
     private const DISPOSITIONS = ['defective', 'restock', 'scrap'];
     private const RESHIP_TIMINGS = ['return_first', 'ship_first'];
 
     public function __construct(
         private readonly SalesReturnApplicationService $returns,
         private readonly AftersalesCaseApplicationService $cases,
+        private readonly SystemSettingService $settings,
     ) {}
 
     public function add(int $caseId, array $payload, object $actor): AftersalesAction
     {
         return DB::transaction(function () use ($caseId, $payload, $actor): AftersalesAction {
+            $type = (string) ($payload['action_type'] ?? '');
+            $rules = in_array($type, self::RETURN_TYPES, true) ? $this->settings->aftersalesRules() : [];
             $case = $this->cases->lockCase($caseId);
             if ($case->status === 'pending') {
                 $case->update(['status' => 'processing', 'accepted_by_legacy_id' => (int) $actor->legacy_id, 'accepted_at' => now()]);
@@ -41,15 +41,19 @@ final class AftersalesActionApplicationService
             if (! in_array($case->status, ['processing', 'ready_to_close'], true)) {
                 throw ValidationException::withMessages(['status' => '已关闭或已取消的售后单不能再添加处理。']);
             }
-            $type = (string) ($payload['action_type'] ?? '');
             if (! in_array($type, self::ACTION_TYPES, true)) {
                 throw ValidationException::withMessages(['action_type' => '本期处理方式只支持退货退款、换货、仅记录、补发和赔付记录。']);
             }
             if ($type === 'compensation') {
                 $amount = (float) ($payload['compensation_amount'] ?? 0);
                 if ($amount <= 0) throw ValidationException::withMessages(['compensation_amount' => '赔付金额必须大于 0。']);
-                if (! in_array($payload['compensation_method'] ?? '', self::COMPENSATION_METHODS, true)) {
-                    throw ValidationException::withMessages(['compensation_method' => '赔付方式不正确。']);
+                // 锁定付款方式直到登记完成。数据库排序规则可能忽略大小写，必须与主数据编码精确一致。
+                $code = $payload['compensation_method'] ?? null;
+                $method = is_string($code) && $code !== '' ? DB::table('erp_payment_methods')
+                    ->where('method_code', $code)->where('status', 'enabled')->where('available_for_payment', 1)
+                    ->sharedLock()->first(['method_code', 'method_name']) : null;
+                if (! $method || $method->method_code !== $code) {
+                    throw ValidationException::withMessages(['compensation_method' => '请选择已启用且可用于付款的补偿方式。']);
                 }
                 if (empty($payload['compensated_at'])) throw ValidationException::withMessages(['compensated_at' => '付款时间必填。']);
                 if (trim((string) ($payload['record_content'] ?? '')) === '') {
@@ -58,12 +62,10 @@ final class AftersalesActionApplicationService
             }
             $returnFields = [];
             if (in_array($type, self::RETURN_TYPES, true)) {
-                if (isset($payload['return_method']) && ! in_array($payload['return_method'], self::RETURN_METHODS, true)) {
-                    throw ValidationException::withMessages(['return_method' => '退回方式不正确。']);
-                }
-                if (isset($payload['freight_payer']) && ! in_array($payload['freight_payer'], self::FREIGHT_PAYERS, true)) {
-                    throw ValidationException::withMessages(['freight_payer' => '运费承担不正确。']);
-                }
+                $this->cases->assertOptions([
+                    'return_method' => $payload['return_method'] ?? null,
+                    'freight_payer' => $payload['freight_payer'] ?? null,
+                ], $rules);
                 $disposition = $payload['planned_disposition'] ?? 'defective';
                 if (! in_array($disposition, self::DISPOSITIONS, true)) {
                     throw ValidationException::withMessages(['planned_disposition' => '退回件计划处置不正确。']);
@@ -100,17 +102,17 @@ final class AftersalesActionApplicationService
                 $content = trim((string) ($payload['record_content'] ?? ''));
                 if ($content === '') throw ValidationException::withMessages(['record_content' => '处理说明必填。']);
                 $action->update(['record_content' => $content, 'status' => 'completed', 'completed_at' => now()]);
-                // 赔付是公司直接付给客户的账外记录：不冲应收、不出财务单据、不进统计核算。
+                // 仅借用付款方式主数据登记账外赔付，不冲应收、不创建财务单据或资金流水。
                 if ($type === 'compensation') {
                     $amount = number_format((float) $payload['compensation_amount'], 2, '.', '');
                     $action->update([
                         'compensation_amount' => $payload['compensation_amount'],
-                        'compensation_method' => $payload['compensation_method'],
+                        'compensation_method' => $method->method_code,
                         'compensated_at' => $payload['compensated_at'],
                         'compensation_payee' => trim((string) ($payload['compensation_payee'] ?? '')) ?: null,
                     ]);
                     $this->cases->log($case, 'action_add', null, 'completed',
-                        "赔付记录：¥{$amount}（{$this->compensationMethodLabel($payload['compensation_method'])}）".($action->compensation_payee ? "，收款人 {$action->compensation_payee}" : ''), $actor, $action->id);
+                        "赔付记录：¥{$amount}（{$method->method_name}）".($action->compensation_payee ? "，收款人 {$action->compensation_payee}" : ''), $actor, $action->id);
                 } else {
                     $this->cases->log($case, 'action_add', null, 'completed', "添加处理：仅记录，{$content}", $actor, $action->id);
                 }
@@ -130,7 +132,7 @@ final class AftersalesActionApplicationService
                     'aftersales_case_id' => $case->id,
                     'aftersales_action_id' => $action->id,
                     'return_type' => $type === 'exchange' ? 'exchange' : 'refund',
-                    'return_reason' => $this->cases->issueTypeLabel($case->issue_type),
+                    'return_reason' => $this->cases->issueTypeLabel($case->issue_type, $rules),
                     'remark' => "售后单 {$case->case_no}".(! empty($payload['remark']) ? '；'.$payload['remark'] : ''),
                     'items' => $items['return_items'],
                 ], (int) $actor->legacy_id, (string) $actor->name);
@@ -298,14 +300,6 @@ final class AftersalesActionApplicationService
             'action_items' => $actionItems,
             'case_item_map' => $caseItemMap,
         ];
-    }
-
-    private function compensationMethodLabel(string $method): string
-    {
-        return match ($method) {
-            'cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝',
-            'bank_transfer' => '银行转账', default => '其他',
-        };
     }
 
     /** 独立补发：任选物料+数量；case_item_id 只作关联参考，不占退货额度。 */

@@ -3,6 +3,8 @@
 namespace App\Services\Erp;
 
 use App\Services\Erp\Inventory\PurchaseInventoryPosting;
+use App\Services\Erp\Notification\ErpNotificationService;
+use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\PurchaseDefectHandling;
 use App\Models\Erp\PurchaseDefectHandlingLog;
 use App\Models\Erp\PurchaseLog;
@@ -14,6 +16,11 @@ use Illuminate\Validation\ValidationException;
 
 class PurchaseDefectApplicationService
 {
+    // 沿用已授权的处置权限。独立审批权限仅在角色实际获授时生效，不为此创建角色或流程。
+    public const APPROVAL_PERMISSIONS = ['purchase.quality.approve', 'purchase.quality.handle'];
+    private const APPROVAL_CATEGORY = 'purchase_defect_approval';
+    private const APPROVAL_OBJECT = 'PURCHASE_DEFECT_HANDLING';
+
     public function __construct(
         private readonly DocumentNumberService $numbers,
         private readonly PurchaseReturnApplicationService $returns,
@@ -21,16 +28,65 @@ class PurchaseDefectApplicationService
         private readonly PurchaseSettlementSourceApplicationService $settlementSources,
         private readonly PurchaseExchangeApplicationService $exchanges,
         private readonly PurchaseFinancialFactService $finance,
+        private readonly ErpNotificationService $notifications,
+        private readonly ApprovalTriggerEngine $triggers,
     ) {
     }
 
-    public function create(array $data, ?int $operatorId, ?string $operatorName): PurchaseDefectHandling
+    public static function approvalSummary(array $permissions, bool $super): ?array
     {
-        return DB::transaction(function () use ($data, $operatorId, $operatorName): PurchaseDefectHandling {
+        if (!$super && (!in_array('purchase.quality.view', $permissions, true)
+            || !array_intersect(self::APPROVAL_PERMISSIONS, $permissions))) return null;
+
+        $pending = PurchaseDefectHandling::query()->pendingApproval()
+            ->whereHas('receipt', fn ($receipt) => $receipt->where('confirm_status', 'confirmed'))
+            // 工作台已按审批任务计数，旧入口只统计仍由采购直接审批的处置单。
+            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('erp_approval_tasks')
+                ->where('business_object_code', self::APPROVAL_OBJECT)->where('task_status', 'PENDING')
+                ->whereColumn('business_id', 'erp_purchase_defect_handlings.id'))
+            ->selectRaw('COUNT(*) AS total, MIN(id) AS first_id')->first();
+
+        return [
+            'total' => (int) $pending->total,
+            'single_id' => (int) $pending->total === 1 ? (int) $pending->first_id : null,
+        ];
+    }
+
+    private function notifyApproval(PurchaseDefectHandling $handling, PurchaseReceipt $receipt): void
+    {
+        // 通知服务的权限数组取并集。收件人必须同时能进处置页、能审批，不能只凭通用审核权限收到采购单据。
+        $recipients = array_intersect(
+            $this->notifications->resolveRecipientIdsByPermissions(['purchase.quality.view']),
+            $this->notifications->resolveRecipientIdsByPermissions(self::APPROVAL_PERMISSIONS)
+        );
+        $method = $handling->handling_method === 'concession' ? '让步接收' : '报废';
+        $this->notifications->notifyUsers($recipients, [
+            'event_group_key' => self::APPROVAL_CATEGORY.':'.$handling->id,
+            'category' => self::APPROVAL_CATEGORY,
+            'title' => "不合格品{$method}待审批",
+            'content' => "到货单 {$receipt->receipt_no} 的{$method}申请待审批",
+            'business_type' => 'purchase_defect_handling',
+            'business_id' => $handling->id,
+            'business_no' => $handling->business_doc_no,
+            'target_route' => '/purchase/defects?handling_id='.$handling->id,
+            'action_label' => '去审批',
+        ]);
+    }
+
+    public function create(array $data, ?int $operatorId, ?string $operatorName, ?object $operatorUser = null): PurchaseDefectHandling
+    {
+        return DB::transaction(function () use ($data, $operatorId, $operatorName, $operatorUser): PurchaseDefectHandling {
             abort_unless($operatorId > 0, 401, '未登录或登录已过期。');
             $command = $this->beginCommand($data, $operatorId);
             if ($command instanceof PurchaseDefectHandling) return $command;
             unset($data['client_command_id']);
+
+            // 先按原始请求重放已有命令，避免字典后来停用导致重试失败。新单与日志都保留采购端中文名称。
+            $party = app(SystemSettingService::class)->qualityResponsiblePartyLabel($data['responsible_party'] ?? null, true);
+            if ($party === null) {
+                throw ValidationException::withMessages(['responsible_party' => '请选择已启用的质检责任方。']);
+            }
+            $data['responsible_party'] = $party;
 
             $receipt = PurchaseReceipt::query()
                 ->where('id', PurchaseReceiptItem::query()->select('receipt_id')->whereKey($data['receipt_item_id']))
@@ -74,6 +130,21 @@ class PurchaseDefectApplicationService
             ]);
 
             $this->log($handling, 'create', null, $step, $operatorName, '创建不合格品处理单，等待后续业务动作。', $data);
+            $task = null;
+            if (in_array($step, PurchaseDefectHandling::APPROVAL_STEPS, true)) {
+                // created_by 是显示名，不能用它反查账号。命中流程后仅由审核中心通知当前节点。
+                $initiator = $operatorUser ?? DB::table('erp_legacy_admin_users')->where('legacy_id', $operatorId)->first();
+                if (!$initiator || (int) $initiator->legacy_id !== $operatorId) {
+                    throw ValidationException::withMessages(['initiator' => '不合格品处置缺少有效发起人，不能启动审核。']);
+                }
+                $method = $handling->handling_method === 'concession' ? '让步接收' : '报废';
+                $task = $this->triggers->submitIfRegistered(
+                    self::APPROVAL_OBJECT, (int) $handling->id, $initiator,
+                    "采购不合格品{$method} {$handling->handling_no}", 'submit_approval',
+                    ['business_no' => $handling->handling_no, 'source_route' => '/purchase/defects?handling_id='.$handling->id],
+                );
+                if (!$task) $this->notifyApproval($handling, $receipt);
+            }
 
             if ($handling->handling_method === 'return_supplier') {
                 $purchaseReturn = $this->returns->createRejectedFromDefect($line, $handling, $quantity, $operatorId, $operatorName);
@@ -95,6 +166,13 @@ class PurchaseDefectApplicationService
             }
 
             $result = $this->load($handling);
+            if ($task) {
+                // 处置权限不等于审核详情权限，命令重放和首提仅返回任务摘要。
+                $task->setAttribute('current_node_name', $task->nodes->firstWhere('node_status', 'PENDING')?->node_name);
+                $result->setAttribute('approval_task', $task->setVisible([
+                    'id', 'task_no', 'task_status', 'current_node_name', 'business_object_code', 'business_id',
+                ]));
+            }
             if (isset($purchaseReturn)) {
                 $result->setAttribute('purchase_return_status', $purchaseReturn->return_status);
                 $result->setAttribute('approval_task', $purchaseReturn->getAttribute('approval_task'));
@@ -141,7 +219,9 @@ class PurchaseDefectApplicationService
             $handling = $this->load($handling);
             if ($handling->business_doc_type === 'purchase_return') {
                 $handling->setAttribute('purchase_return_status', $result['purchase_return_status']);
-                $handling->setAttribute('approval_task', $result['approval_task']);
+            }
+            if ($handling->business_doc_type === 'purchase_return' || isset($result['approval_task'])) {
+                $handling->setAttribute('approval_task', $result['approval_task'] ?? null);
             }
             return $handling;
         }
@@ -150,45 +230,114 @@ class PurchaseDefectApplicationService
     public function action(int $id, string $action, array $payload, ?string $operatorName, ?int $operatorId = null): PurchaseDefectHandling
     {
         return DB::transaction(function () use ($id, $action, $payload, $operatorName, $operatorId): PurchaseDefectHandling {
-            // 先锁同一到货单再读处置占用，防止两次转合格各自按旧快照重算整单结算。
-            $receipt = PurchaseReceipt::query()
-                ->where('id', PurchaseDefectHandling::query()->select('receipt_id')->whereKey($id))
-                ->lockForUpdate()->firstOrFail();
-            $handling = PurchaseDefectHandling::query()->where('receipt_id', $receipt->id)->lockForUpdate()->findOrFail($id);
-            $line = $this->lockLine($receipt, (int) $handling->receipt_item_id);
-            $handling->setRelation('receiptItem', $line);
-            $this->assertAvailable($line, (float) $handling->handling_qty, $id);
-            $from = (string) $handling->current_step;
-
-            match ($action) {
-                'approve_concession' => $this->approveConcession($handling, $payload, $operatorName),
-                'start_repair' => $this->startRepair($handling, $operatorName),
-                'complete_repair' => $this->completeRepair($handling, $payload, $operatorName),
-                'approve_scrap' => $this->approveScrap($handling, $operatorName),
-                'confirm_scrap' => $this->confirmScrap($handling, $payload, $operatorName),
-                default => throw ValidationException::withMessages(['action' => '未知或当前阶段未开放的处理动作。']),
-            };
-
-            $handling->refresh();
-            $this->log(
-                $handling,
-                $action,
-                $from,
-                $handling->current_step,
-                $operatorName,
-                $payload['result_description'] ?? $this->actionContent($action),
-                $payload,
-            );
-            $this->settlements->refresh($handling->receipt_id);
-            $this->settlementSources->syncReceipt($handling->receipt_id, $operatorId, $operatorName);
-            // 混合到货即使表头已过账，非库存行也只更新结算，绝不进入库存补入库。
-            if ($line->is_stock_item_snapshot && $receipt->stock_post_status === 'posted'
-                && in_array($handling->current_step, ['concession_completed', 'repair_completed'], true)) {
-                app(PurchaseInventoryPosting::class)->postPurchaseReceiptQualityRelease((int) $handling->receipt_item_id, $operatorId, $handling);
+            $handling = $this->lockHandling($id);
+            if (in_array($action, ['approve_concession', 'approve_scrap'], true)) {
+                $this->assertDefectApprovalOwner($id);
             }
-
+            $this->applyAction($handling, $action, $payload, $operatorName, $operatorId);
             return $this->load($handling);
         }, 5);
+    }
+
+    private function assertDefectApprovalOwner(int $id): void
+    {
+        if (ApprovalTask::query()->where('business_object_code', self::APPROVAL_OBJECT)
+            ->where('business_id', $id)->where('task_status', 'PENDING')->exists()) {
+            throw ValidationException::withMessages([
+                'approval_task' => '该不合格品处置单已进入审核中心，请在审核工作台处理，不能从不合格品页面绕过流程直接审批。',
+            ]);
+        }
+    }
+
+    public function approveFromApproval(int $id, string $operatorName, ?ApprovalTask $task = null, ?string $comment = null): array
+    {
+        return $this->decideFromApproval($id, $operatorName, $task, $comment, true);
+    }
+
+    public function rejectFromApproval(int $id, string $operatorName, ?ApprovalTask $task = null, ?string $comment = null): array
+    {
+        return $this->decideFromApproval($id, $operatorName, $task, $comment, false);
+    }
+
+    private function decideFromApproval(int $id, string $operatorName, ?ApprovalTask $task, ?string $comment, bool $approved): array
+    {
+        return DB::transaction(function () use ($id, $operatorName, $task, $comment, $approved): array {
+            $handling = $this->lockHandling($id);
+            if ($task && ($task->business_object_code !== self::APPROVAL_OBJECT || (int) $task->business_id !== $id || $task->task_status !== 'PENDING')) {
+                throw ValidationException::withMessages(['approval_task' => '审核任务与当前不合格品处置单不匹配。']);
+            }
+            $from = (string) $handling->current_step;
+            $method = match ($from) {
+                'concession_pending_approval' => 'concession',
+                'scrap_pending_approval' => 'scrap',
+                default => throw ValidationException::withMessages(['action' => '只有待审批的让步接收或报废处置单可以审核。']),
+            };
+
+            // 自动节点或失败重试可能代为执行，结算和库存仍要记录实际决策人。
+            $decision = $task?->latestDecisionForResult($approved ? 'approved' : 'rejected');
+            $operatorName = $decision?->approver_name ?: $operatorName;
+            $comment = trim((string) ($decision?->comment ?? $comment));
+            $payload = $task ? ['approval_task_id' => $task->id, 'task_no' => $task->task_no] : [];
+            if ($approved) {
+                if ($comment !== '') $payload['result_description'] = $comment;
+                $this->applyAction($handling, 'approve_'.$method, $payload, $operatorName, $decision?->approver_id);
+            } else {
+                $this->assertStep($handling, $method, $from);
+                // 驳回仅取消本次占用，原始不合格量不变，quantityFacts 会自动释放可处置余量。
+                $payload['result_description'] = $comment ?: '审批已驳回';
+                $handling->update([
+                    'handling_status' => 'cancelled', 'current_step' => $method.'_rejected',
+                    'result_description' => $payload['result_description'], 'completed_at' => now(), 'updated_by' => $operatorName,
+                ]);
+                $this->finishAction($handling, 'reject_'.$method, $from, $payload, $operatorName, $decision?->approver_id);
+            }
+
+            return $handling->only(['id', 'handling_no', 'handling_status', 'current_step', 'result_description']);
+        }, 5);
+    }
+
+    private function lockHandling(int $id): PurchaseDefectHandling
+    {
+        // 两个入口先锁同一到货单，再锁处置单、明细和占用，避免并发转合格各自按旧快照重算结算。
+        $receipt = PurchaseReceipt::query()
+            ->where('id', PurchaseDefectHandling::query()->select('receipt_id')->whereKey($id))
+            ->lockForUpdate()->firstOrFail();
+        $handling = PurchaseDefectHandling::query()->where('receipt_id', $receipt->id)->lockForUpdate()->findOrFail($id);
+        return $handling->setRelation('receiptItem', $this->lockLine($receipt, (int) $handling->receipt_item_id));
+    }
+
+    private function applyAction(PurchaseDefectHandling $handling, string $action, array $payload, ?string $operatorName, ?int $operatorId): void
+    {
+        $this->assertAvailable($handling->receiptItem, (float) $handling->handling_qty, (int) $handling->id);
+        $from = (string) $handling->current_step;
+        match ($action) {
+            'approve_concession' => $this->approveConcession($handling, $payload, $operatorName),
+            'start_repair' => $this->startRepair($handling, $operatorName),
+            'complete_repair' => $this->completeRepair($handling, $payload, $operatorName),
+            'approve_scrap' => $this->approveScrap($handling, $operatorName),
+            'confirm_scrap' => $this->confirmScrap($handling, $payload, $operatorName),
+            default => throw ValidationException::withMessages(['action' => '未知或当前阶段未开放的处理动作。']),
+        };
+        $this->finishAction($handling, $action, $from, $payload, $operatorName, $operatorId);
+    }
+
+    private function finishAction(PurchaseDefectHandling $handling, string $action, string $from, array $payload, ?string $operatorName, ?int $operatorId): void
+    {
+        $line = $handling->receiptItem;
+        $this->log($handling, $action, $from, $handling->current_step, $operatorName,
+            $payload['result_description'] ?? $this->actionContent($action), $payload);
+        $this->settlements->refresh($handling->receipt_id);
+        $this->settlementSources->syncReceipt($handling->receipt_id, $operatorId, $operatorName);
+        // 混合到货即使表头已过账，非库存行也只更新结算，绝不进入库存补入库。
+        if ($line->is_stock_item_snapshot && $line->receipt->stock_post_status === 'posted'
+            && in_array($handling->current_step, ['concession_completed', 'repair_completed'], true)) {
+            app(PurchaseInventoryPosting::class)->postPurchaseReceiptQualityRelease((int) $handling->receipt_item_id, $operatorId, $handling);
+        }
+
+        // 审批、结算和可能的补入库全部成功才消警。报废转实物确认时审批待办已结束。
+        if (in_array($from, PurchaseDefectHandling::APPROVAL_STEPS, true)) {
+            $this->notifications->resolveByBusiness('purchase_defect_handling', $handling->id, [self::APPROVAL_CATEGORY]);
+        }
     }
 
     private function approveConcession(PurchaseDefectHandling $handling, array $payload, ?string $operatorName): void
@@ -333,7 +482,7 @@ class PurchaseDefectApplicationService
         return match ($method) {
             'return_supplier' => ['processing', 'return_creating_order', 'purchase_return', null],
             'exchange' => ['processing', 'exchange_pending_original_return', 'exchange_order', 'PEX'],
-            'concession' => ['processing', 'concession_pending_approval', 'concession_acceptance', 'PAC'],
+            'concession' => ['processing', 'concession_pending_approval', 'concession_acceptance', 'PDC'],
             'repair' => ['processing', 'repair_pending_start', 'repair_order', 'PRR'],
             'scrap' => ['processing', 'scrap_pending_approval', 'scrap_order', 'PSC'],
             default => ['pending', 'pending_decision', 'pending_decision', null],

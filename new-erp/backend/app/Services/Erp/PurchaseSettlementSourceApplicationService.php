@@ -147,20 +147,28 @@ class PurchaseSettlementSourceApplicationService
         $unallocated = Money::maxZero(Money::sub($payableAfterOffset, $allocated));
         $invoiceUnmatched = Money::maxZero(Money::sub($payableAfterOffset, Money::settle($invoiceMatched)));
         $status = $this->status($eligible, $frozen, $apOffset, $allocated, $unallocated);
+        $snapshot = app(PurchaseCurrencyService::class)->frozen($receipt);
+        $rates = app(FinanceExchangeRateService::class);
+        $amounts = [
+            'original_amount' => $original, 'eligible_amount' => $eligible,
+            'frozen_amount' => $frozen, 'ap_offset_amount' => $apOffset,
+            'allocated_amount' => $allocated, 'unallocated_amount' => $unallocated,
+        ];
+        $baseAmounts = [];
+        foreach ($amounts as $key => $amount) {
+            $baseAmounts['base_'.$key] = $rates->convert($amount, $snapshot['business_exchange_rate'], 4);
+        }
 
         return [
             'purchase_order_id' => $receipt->order_id,
             'purchase_order_no_snapshot' => $receipt->order?->purchase_order_no,
             'supplier_id' => $receipt->supplier_id,
             'supplier_name_snapshot' => $receipt->supplier?->supplier_name ?: '供应商',
-            'currency' => $receipt->currency_snapshot ?: 'CNY',
+            'currency' => $receipt->currency_snapshot ?: $snapshot['base_currency'],
+            ...$snapshot,
             'business_date' => $receipt->receipt_date ?: now()->toDateString(),
-            'original_amount' => $original,
-            'eligible_amount' => $eligible,
-            'frozen_amount' => $frozen,
-            'ap_offset_amount' => $apOffset,
-            'allocated_amount' => $allocated,
-            'unallocated_amount' => $unallocated,
+            ...$amounts,
+            ...$baseAmounts,
             'invoice_matched_amount' => $invoiceMatched,
             'invoice_unmatched_amount' => $invoiceUnmatched,
             'status' => $status,

@@ -140,6 +140,7 @@
                   <el-tag size="mini" :type="selected.status === 'enabled' ? 'success' : 'info'" effect="plain">
                     {{ selected.status === 'enabled' ? '正常启用' : '已停用' }}
                   </el-tag>
+                  <el-tag v-if="selected.is_default_packing_material_category" size="mini" type="success" effect="plain">默认包装耗材</el-tag>
                   <span class="code-chip">
                     <i class="el-icon-postcard" />
                     <strong class="code-mono">{{ selected.category_code }}</strong>
@@ -289,6 +290,7 @@
                       <i :class="row.is_leaf ? 'el-icon-document leaf-icon' : 'el-icon-folder folder-icon'" />
                       <strong>{{ row.category_name }}</strong>
                     </span>
+                    <el-tag v-if="row.is_default_packing_material_category" size="mini" type="success" effect="plain">默认包装耗材</el-tag>
                   </template>
                 </el-table-column>
 
@@ -438,6 +440,18 @@
           </el-form-item>
         </div>
 
+        <el-form-item v-if="form.management_scope === 'factory'" label="默认包装耗材分类">
+          <div class="packing-default-setting">
+            <el-switch
+              v-model="form.is_default_packing_material_category"
+              aria-label="默认包装耗材分类"
+              active-color="#008b4b"
+              :disabled="saving || numberLoading"
+            />
+            <span>包装工序未单独配置现场实耗时，默认可选此分类及其下级的物料。仅启用的分类生效。</span>
+          </div>
+        </el-form-item>
+
         <el-form-item label="类目备注说明">
           <el-input
             v-model="form.remark"
@@ -488,6 +502,7 @@ const flattenCategories = tree => (tree || []).flatMap(row => [row, ...flattenCa
 const emptyForm = () => ({
   id: null,
   management_scope: 'factory',
+  is_default_packing_material_category: false,
   category_code: '',
   category_name: '',
   parent_id: null,
@@ -728,6 +743,7 @@ export default {
         return
       }
       this.form.management_scope = validScope(scope) || 'factory'
+      if (this.form.management_scope !== 'factory') this.form.is_default_packing_material_category = false
       this.form.parent_id = null
       this.lockedFormScope = this.form.management_scope
       await Promise.all([this.ensureParentOptions(this.form.management_scope), this.generateNumber()])
@@ -1557,6 +1573,8 @@ export default {
 
 .category-name-cell {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 8px;
   color: #1e293b;
@@ -1669,8 +1687,27 @@ export default {
 
 .dialog-grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+}
+
+.packing-default-setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.packing-default-setting .el-switch {
+  flex: none;
+}
+
+.packing-default-setting span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .full-width {

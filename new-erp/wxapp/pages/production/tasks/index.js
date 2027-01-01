@@ -1,54 +1,22 @@
 const production = require('../../../services/production');
-const packing = require('../../../services/packing');
 const view = require('../../../utils/warehouse-page');
 const nav = require('../../../utils/production-nav');
 const display = require('../../../utils/production-display');
 const { fileUrl } = require('../../../components/workshop-reference/files');
-
-const PACK_STATUS = { READY: '待作业', WAITING: '等待前序', IN_PROGRESS: '作业中', WAIT_QUALITY: '待质检', COMPLETED: '已完成', CANCELLED: '已取消' };
-function packMinutes(m) { const v = Number(m || 0); return v >= 60 ? `${Math.floor(v / 60)}时${Math.round(v % 60)}分` : `${Math.round(v)}分`; }
-
-// 发货作业（试水 / 打包 / 装车）和生产工序放在同一个「我的待做」「可接工序」里
-function decoratePack(row, tab, quality) {
-  const contents = row.contents || [];
-  const configTags = display.configTags(row.order_info, row);
-  const owner = (row.participants || []).find(p => p.role === 'OWNER');
-  const my = row.my || {};
-  const salesOrderNo = (row.order_info && row.order_info.sales_order_no) || row.sales_order_no || '';
-  return {
-    id: row.id,
-    station: row.shipment_operation_type === 'water_test' ? 'water_test' : (row.shipment_operation_type === 'loading' ? 'dispatch' : 'pack'),
-    shipmentId: row.shipment_id,
-    title: row.operation_name,
-    canInspect: Boolean(quality && row.allowed_actions && row.allowed_actions.inspect && ['water_test', 'packing'].includes(row.shipment_operation_type)),
-    statusLabel: tab === 'mine' && row.status === 'COMPLETED' ? '待出库' : PACK_STATUS[row.status] || row.status,
-    timing: Boolean(my.timing),
-    salesOrderNo,
-    configTags,
-    pendingChange: display.pendingChange(row.order_info),
-    appliedChange: display.appliedChangeLine(row.order_info),
-    lineConfigs: configTags.length ? '' : display.lineConfigText(contents),
-    product: contents.map(c => c.product_name || c.item_name).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、'),
-    specText: contents.map(c => c.specification || c.item_spec || c.sku_name).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('、'),
-    line: [row.shipment_no, row.package_no && '包裹 ' + row.package_no, row.order_info?.customer_name].filter(Boolean).join(' · '),
-    ownerName: owner ? owner.name : '',
-    myText: packMinutes(my.closed_minutes),
-    repair: (row.serial_results || []).filter(s => s.repair && s.repair.state !== 'returned').length,
-  };
-}
 
 const TABS = [{ key: 'mine', label: '我的待做' }, { key: 'available', label: '可接工序' }, { key: 'done', label: '已完工' }, { key: 'progress', label: '订单进度' }];
 const REVIEW_TAB = { key: 'review', label: '待审核' };
 
 function tabsFor(counts, tab) {
   const can = view.permissions();
-  if (!can('production.task.view') && !can('production.task.execute') && !can('sales_order.shipment.packing.execute')) {
-    const tabs = [];
-    if (can('sales_order.shipment.packing.quality')) tabs.push({ key: 'mine', label: '发货待办' });
-    if (can('production.scrap.approve')) tabs.push(REVIEW_TAB);
-    return tabs.concat(TABS.find(item => item.key === 'progress'));
+  const execute = can('production.task.execute');
+  const approve = can('production.scrap.approve');
+  if (!can('production.task.view') && !execute) {
+    const progress = TABS.find(item => item.key === 'progress');
+    return approve ? [REVIEW_TAB, progress] : [progress];
   }
-  return (counts && counts.review > 0) || tab === 'review' || can('production.scrap.approve')
+  // 生产负责人也可审核自己工单的申请，待审数量由后端按本人范围计算。
+  return approve || (execute && (counts.review > 0 || tab === 'review'))
     ? TABS.concat([REVIEW_TAB])
     : TABS;
 }
@@ -119,7 +87,7 @@ function decorate(row, tab, canExecute) {
     order_info: display.orderInfo(row.order_info, row),
     flags: display.flags(row.order_info, { ...row, specText }, false),
     opNote: row.current_op_note || row.sales_note || null,
-    myHours: view.quantity(row.my_labor_hours || 0),
+    myText: display.formatMinutes(row.my_labor_minutes ?? Number(row.my_labor_hours) * 60),
     buttonText,
   });
 }
@@ -153,9 +121,9 @@ function buildGroups(rows, expandedMap) {
         order_info: card.order_info,
         pendingChange: display.pendingChange(card.order_info),
         appliedChange: display.appliedChangeLine(card.order_info),
-        badges: card.flags.filter(tag => tag.tone !== 'config' && (tag.tone !== 'gray' || card.source_type === 'stock')),
+        badges: card.flags.filter(tag => tag.tone !== 'config'),
         configTags: card.flags.filter(tag => tag.tone === 'config'),
-        stock_reason_text: card.stock_reason_text,
+        stock_reason_text: card.stock_reason_text || card.stock_reason_label,
         customer_name: card.order_info?.customer_name || card.customer_name,
         sales_order_no: card.order_info?.sales_order_no || card.sales_order_no,
         plannedText: card.plannedText,
@@ -296,6 +264,7 @@ function reviewMedia(media, photos) {
 
 function decorateReview(row, kind) {
   row = Object.assign({}, row, {
+    stockBadge: row.source_type === 'stock' ? display.stockBadge(row) : null,
     order_info: display.orderInfo(row.order_info, row),
     configTags: display.configTags(row.order_info, row),
     pendingChange: display.pendingChange(row.order_info),
@@ -326,34 +295,31 @@ function decorateReview(row, kind) {
 
 Page({
   data: {
-    tabs: TABS,
+    tabs: [],
     tab: 'mine',
     counts: { mine: 0, available: 0 },
     rows: [],
     groups: [],
     expandedMap: {},
     reviews: [],
-    packs: [],
-    packCounts: { mine: 0, available: 0 },
     page: 1,
     lastPage: 1,
     total: 0,
-    packPage: 1,
-    packLastPage: 1,
-    packError: '',
     loading: true,
     busy: false,
     error: '',
     keyword: '',
     canExecute: false,
-    progressScope: 'sales',
+    progressScopes: display.progressScopes,
+    progressScope: display.progressScopes[0].key,
     progressRows: [],
   },
   onLoad(options) {
-    const tabs = tabsFor(this.data.counts, options && options.tab);
+    const tab = String((options && options.tab) || '').trim();
+    const tabs = tabsFor(this.data.counts, tab);
     this.setData({
       tabs,
-      tab: options && tabs.some(t => t.key === options.tab) ? options.tab : tabs[0].key,
+      tab: tabs.some(t => t.key === tab) ? tab : tabs[0].key,
       keyword: options && options.keyword ? decodeURIComponent(options.keyword) : '',
     });
   },
@@ -367,18 +333,16 @@ Page({
     this.setData({ loading: true, error: '' });
     if (this.data.tab === 'review') return this.loadReviews(sequence);
     if (this.data.tab === 'progress') return this.loadProgress(sequence);
-    const packs = this.loadPacks(sequence);
-    // 发货质检可独立授权。没有生产作业查看权时只加载本人的发货作业。
-    const can = view.permissions();
-    if (!can('production.task.view') && !can('production.task.execute')) {
-      return Promise.resolve(packs).finally(() => { if (sequence === this.sequence) this.setData({ loading: false }); });
-    }
-    const tasks = production.tasks({ tab: this.data.tab, page: this.data.page, per_page: 10, keyword: this.data.keyword }).then(response => {
-      if (sequence !== this.sequence) return;
+    const tab = this.data.tab;
+    return production.tasks({ tab, page: this.data.page, per_page: 10, keyword: this.data.keyword }).then(response => {
+      if (sequence !== this.sequence || tab !== this.data.tab) return;
       const paged = view.rows(response);
       const canExecute = Boolean(response.permissions && response.permissions.execute);
-      const counts = response.counts || this.data.counts;
-      const rows = paged.rows.map(row => decorate(row, this.data.tab, canExecute));
+      const counts = response.counts || response.data?.counts || {
+        mine: tab === 'mine' ? paged.total || paged.rows.length : this.data.counts.mine,
+        available: 0,
+      };
+      const rows = paged.rows.map(row => decorate(row, tab, canExecute));
       const groups = buildGroups(rows, this.data.expandedMap);
       this.setData({
         rows,
@@ -388,10 +352,10 @@ Page({
         total: paged.total,
         canExecute,
         counts,
-        tabs: tabsFor(counts, this.data.tab),
+        tabs: tabsFor(counts, tab),
       });
-    }).catch(error => { if (sequence === this.sequence) this.setData({ error: view.errorText(error) }); });
-    return Promise.all([tasks, packs]).finally(() => { if (sequence === this.sequence) this.setData({ loading: false }); });
+    }).catch(error => { if (sequence === this.sequence) this.setData({ error: view.errorText(error) }); })
+      .finally(() => { if (sequence === this.sequence) this.setData({ loading: false }); });
   },
   hideProductImage(event) {
     const { index, url } = event.currentTarget.dataset;
@@ -415,12 +379,13 @@ Page({
   },
   // 车间公共订单进度：所有登录员工可看，不按接单人筛选。
   loadProgress(sequence) {
-    return production.orderProgress({ scope: this.data.progressScope, keyword: this.data.keyword, page: this.data.page, per_page: 10 }).then(response => {
+    const filters = display.progressFilters(this.data.progressScope);
+    return production.orderProgress({ ...filters, keyword: this.data.keyword, page: this.data.page, per_page: 10 }).then(response => {
       if (sequence !== this.sequence) return;
       const paged = view.rows(response);
       if (paged.page > paged.lastPage && paged.lastPage >= 1) { this.setData({ page: paged.lastPage }); return this.loadProgress(sequence); }
       this.setData({
-        progressRows: paged.rows.map(display.progressRow), rows: [], groups: [], packs: [], reviews: [],
+        progressRows: paged.rows.map(row => display.progressRow(row, filters.scope)), rows: [], groups: [], reviews: [],
         page: paged.page, lastPage: paged.lastPage, total: paged.total,
         loading: false,
       });
@@ -429,39 +394,11 @@ Page({
   pickProgressScope(event) {
     const scope = event.currentTarget.dataset.scope;
     if (scope === this.data.progressScope) return;
-    this.setData({ progressScope: scope, page: 1, progressRows: [] });
+    this.setData({ progressScope: scope, page: 1, lastPage: 1, total: 0, progressRows: [] });
     this.load();
   },
   openProgress(event) {
-    wx.navigateTo({ url: '/pages/production/order-progress/index?id=' + Number(event.currentTarget.dataset.id) + '&scope=' + this.data.progressScope });
-  },
-  loadPacks(sequence) {
-    const can = view.permissions();
-    const tab = this.data.tab;
-    this.setData({ packError: '' });
-    const execute = can('sales_order.shipment.packing.execute');
-    const quality = can('sales_order.shipment.packing.quality');
-    if (!execute && !quality) {
-      this.setData({ packs: [], packCounts: { mine: 0, available: 0 }, packLastPage: 1 });
-      return;
-    }
-    if (!execute && tab === 'available') {
-      this.setData({ packs: [], 'packCounts.available': 0, packLastPage: 1 });
-      return;
-    }
-    return packing.operations({ scope: tab, page: this.data.packPage, per_page: 10, keyword: this.data.keyword, include_counts: 1 }).then(response => {
-      if (sequence !== this.sequence) return;
-      const paged = view.rows(response);
-      if (paged.page > paged.lastPage) { this.setData({ packPage: paged.lastPage }); return this.loadPacks(sequence); }
-      const packCounts = Object.assign({}, response.counts || this.data.packCounts);
-      if (!execute) packCounts.available = 0;
-      this.setData({ packs: paged.rows.map(row => decoratePack(row, tab, quality)), packPage: paged.page, packLastPage: paged.lastPage, packCounts });
-    }).catch(error => { if (sequence === this.sequence) this.setData({ packs: [], packCounts: { mine: 0, available: 0 }, packLastPage: 1, packError: view.errorText(error) }); });
-  },
-  openPack(event) {
-    const row = this.data.packs.find(item => Number(item.id) === Number(event.currentTarget.dataset.id));
-    if (!row) return;
-    wx.navigateTo({ url: '/pages/production/shipment-station/index?station=' + row.station + '&id=' + (row.station === 'water_test' ? row.id : row.shipmentId) + '&operation_id=' + row.id });
+    wx.navigateTo({ url: display.progressDetailUrl(event.currentTarget.dataset.id, this.data.progressScope) });
   },
   loadReviews(sequence) {
     this.setData({ reviews: [] });
@@ -518,20 +455,16 @@ Page({
   },
   pickTab(event) {
     const tab = event.currentTarget.dataset.tab;
-    if (tab === this.data.tab) return;
-    this.setData({ tab, page: 1, lastPage: 1, total: 0, packPage: 1, packLastPage: 1, packError: '', packs: [], rows: [], groups: [], reviews: [], progressRows: [] });
+    if (tab === this.data.tab || !this.data.tabs.some(item => item.key === tab)) return;
+    this.setData({ tab, page: 1, lastPage: 1, total: 0, rows: [], groups: [], reviews: [], progressRows: [] });
     this.load();
   },
   keywordInput(event) { this.setData({ keyword: event.detail.value }); },
   clearKeyword() {
-    this.setData({ keyword: '', page: 1, packPage: 1 });
+    this.setData({ keyword: '', page: 1 });
     this.load();
   },
-  search() { this.setData({ page: 1, packPage: 1 }); this.load(); },
-  turnPackPage(event) {
-    const page = this.data.packPage + Number(event.currentTarget.dataset.delta);
-    if (!this.data.loading && page > 0 && page <= this.data.packLastPage) { this.setData({ packPage: page }); this.load(); }
-  },
+  search() { this.setData({ page: 1 }); this.load(); },
   turnPage(event) {
     const page = this.data.page + Number(event.currentTarget.dataset.delta);
     if (!this.data.loading && page > 0 && page <= this.data.lastPage) { this.setData({ page }); this.load(); }

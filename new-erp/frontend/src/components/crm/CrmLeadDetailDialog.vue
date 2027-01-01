@@ -28,6 +28,18 @@
           </el-button>
         </div>
 
+        <div v-if="lead.status === 'pending_acceptance'" class="review-banner">
+          <div class="review-banner-text">
+            <i class="el-icon-time" />
+            <span>
+              正等待{{ lead.pending_user_name || '指定销售' }}接收线索，接收后才能跟进。
+              <template v-if="allowed.accept || allowed.return">你可以{{ [allowed.accept && '接收', allowed.return && '填写原因退回'].filter(Boolean).join('或') }}。</template>
+              <template v-if="allowed.assign">如需更换销售，请点「改派线索」。</template>
+              <template v-if="allowed.recycle">如需撤回，请在「更多」中选择「回收到公海」。</template>
+            </span>
+          </div>
+        </div>
+
         <section class="lead-metrics">
           <div class="metric-item" :class="statusTone">
             <div class="m-label">当前状态</div>
@@ -52,7 +64,7 @@
           <div class="metric-item" :class="{ 'is-red': isOverdue }">
             <div class="m-label">下次联系计划</div>
             <div class="m-value" :class="{ 'crm-overdue': isOverdue }">{{ date(lead.next_contact_at) }}</div>
-            <div class="m-sub">最近联系：{{ date(lead.last_contact_at) }}</div>
+            <div class="m-sub">最近联系：{{ date(lead.latest_followup_at || lead.last_contact_at) }}</div>
           </div>
         </section>
 
@@ -110,7 +122,7 @@
                   </div>
                   <div class="kv-row full">
                     <span>详细地址</span>
-                    <span>{{ lead.detail_address || lead.full_address || '—' }}</span>
+                    <span>{{ lead.detail_address || (!lead.region_id && !lead.province && !lead.city && !lead.district && lead.full_address) || '—' }}</span>
                   </div>
                   <div class="kv-row">
                     <span>客户等级</span>
@@ -224,6 +236,10 @@
                   <span>初次沟通内容</span>
                   <span class="pre-text">{{ lead.content || '—' }}</span>
                 </div>
+                <div v-if="lead.latest_followup_summary" class="kv-row full">
+                  <span>最近跟进</span>
+                  <span class="pre-text">{{ lead.latest_followup_summary }}</span>
+                </div>
                 <div class="kv-row full">
                   <span>下次联系计划</span>
                   <span>
@@ -253,6 +269,9 @@
                 >
                   <div class="followup-card">
                     <div class="followup-head">
+                      <span class="head-pill" :class="{ 'is-green': item.subject_type === 'opportunity' }">
+                        {{ item.subject_type_label || (item.subject_type === 'opportunity' ? '商机阶段' : '线索阶段') }}
+                      </span>
                       <span class="method-badge">{{ item.method }}</span>
                       <b>对接人：{{ item.contact_name || '—' }}</b>
                       <el-tag size="mini" type="success">{{ item.result }}</el-tag>
@@ -303,7 +322,7 @@
     <div slot="footer" class="crm-footer">
       <el-button v-if="allowed.edit" size="small" icon="el-icon-edit" @click="$refs.form.open(lead.id)">编辑</el-button>
       <el-button v-if="allowed.return" size="small" icon="el-icon-refresh-left" @click="act('return')">退回</el-button>
-      <el-button v-if="allowed.assign" size="small" type="success" icon="el-icon-s-promotion" @click="act('assign')">分配线索</el-button>
+      <el-button v-if="allowed.assign" size="small" type="success" icon="el-icon-s-promotion" @click="act('assign')">{{ lead.status === 'pending_acceptance' ? '改派线索' : '分配线索' }}</el-button>
       <el-button v-if="allowed.accept" size="small" type="success" icon="el-icon-check" :loading="quickActionId === lead.id" @click="act('accept')">接收线索</el-button>
       <el-button v-if="allowed.claim" size="small" type="success" icon="el-icon-thumb" :loading="quickActionId === lead.id" @click="act('claim')">领取线索</el-button>
       <el-button v-if="allowed.follow" size="small" type="success" icon="el-icon-chat-line-round" @click="editFollowup()">记录跟进</el-button>
@@ -383,12 +402,16 @@ export default {
       return !!(this.lead.next_contact_at && this.lead.status === 'active' && new Date(this.lead.next_contact_at).getTime() < Date.now())
     }
   },
+  watch: {
+    '$route.fullPath': 'close'
+  },
+  deactivated() { this.close() },
   beforeDestroy() { this.session += 1 },
   methods: {
     openEntity(type, id, onChanged) { this.$emit('open-entity', { type, args: [id], onChanged }) },
     date: crmDate,
     money(value, currency) {
-      return value === null || value === undefined ? '—' : `${currency || 'CNY'} ${Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
+      return value === null || value === undefined ? '—' : `${currency || this.lead.base_currency || '—'} ${Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
     },
     copyNo(text) {
       if (!text) return
@@ -402,6 +425,8 @@ export default {
       this.lead = {}
       this.logs = []
       this.followups = []
+      this.logTotal = 0
+      this.followupTotal = 0
       this.logPage = 1
       this.followupPage = 1
       this.activeRecordTab = 'content'
@@ -455,21 +480,24 @@ export default {
       }
     },
     close() {
+      if (!this.visible) return
       this.session += 1
       this.visible = false
+      this.quickActionId = null
     },
     act(action) {
       this.$refs.action.open(action, this.lead)
     },
     editFollowup(row) {
       this.$refs.follow.open({
-        subject_type: 'lead',
-        subject_id: this.lead.id,
+        subject_type: row ? row.subject_type : 'lead',
+        subject_id: row ? row.subject_id : this.lead.id,
         customer_id: this.lead.customer_id,
         customer_name: this.lead.customer_name,
         lead_no: this.lead.lead_no,
-        delegated: this.lead.delegated,
-        contact_name: this.lead.contact_name
+        opportunity_name: (this.lead.source_opportunity || {}).name,
+        delegated: row ? row.delegated : this.lead.delegated,
+        contact_name: row ? row.contact_name : this.lead.contact_name
       }, row)
     },
     showCustomer() {
@@ -565,6 +593,9 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
 }
 .review-banner-text i {
   font-size: 18px;
@@ -688,11 +719,26 @@ export default {
   border: 1px solid #e2e8f0;
   border-radius: 6px;
 }
+.followup-card {
+  overflow-wrap: anywhere;
+}
 .followup-head {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.followup-head > *,
+.follow-next > * {
+  min-width: 0;
+}
+.followup-head .el-tag {
+  height: auto;
+  white-space: normal;
+}
+.followup-head .head-pill,
+.followup-head .edit-btn {
+  flex: none;
 }
 .method-badge {
   padding: 1px 8px;

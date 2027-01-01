@@ -121,15 +121,15 @@
                 />
               </el-form-item>
 
-              <!-- 物料类型 -->
-              <el-form-item label="物料类型" prop="item_type" required>
+              <!-- 管理范围切换会同时重置类型和类目，按范围重建两项，避免把清空旧值当成新范围的用户操作。 -->
+              <el-form-item :key="'item-type-' + managementScope" label="物料类型" prop="item_type" required>
                 <el-select v-model="form.item_type" class="full-width" placeholder="请选择物料类型">
                   <el-option v-for="type in itemTypes" :key="type.value" :label="type.label" :value="type.value" />
                 </el-select>
               </el-form-item>
 
               <!-- 物料类目 -->
-              <el-form-item label="物料类目" prop="category_id" required>
+              <el-form-item :key="'category-' + managementScope" label="物料类目" prop="category_id" required>
                 <el-select v-model="form.category_id" :loading="categoriesLoading" filterable clearable class="full-width" placeholder="请选择末级类目">
                   <el-option v-for="row in categories" :key="row.id" :label="row.full_path" :value="row.id" :disabled="!!row.legacy_scope_mismatch" />
                 </el-select>
@@ -138,7 +138,12 @@
 
               <!-- 库存基本单位 -->
               <el-form-item label="库存基本单位" prop="unit_id" required>
-                <paged-record-select v-model="form.unit_id" :disabled="form.base_unit_locked" class="full-width" placeholder="请选择基本计量单位" entity="units" title="选择基本计量单位" :params="{ status: 'enabled' }" :selected-rows.sync="units" :clearable="false" />
+                <template slot="label">
+                  库存基本单位
+                  <span v-if="!isOffice && roleLabel" class="cutting-role">{{ roleLabel }}</span>
+                  <i v-if="form.base_unit_locked" class="el-icon-lock" title="该物料已有业务引用，库存基本单位已锁定" aria-label="库存基本单位已锁定" />
+                </template>
+                <paged-record-select v-model="form.unit_id" :disabled="form.base_unit_locked" class="full-width" placeholder="请选择基本计量单位" entity="units" title="选择基本计量单位" :params="{ status: 'enabled' }" :selected-rows.sync="units" :clearable="false" @change="clearUnusedDimensions" />
               </el-form-item>
 
               <el-form-item label="存放库位" class="col-span-2">
@@ -149,11 +154,15 @@
 
               <!-- 规格型号 -->
               <el-form-item label="规格型号">
+                <template slot="label">
+                  规格型号
+                  <el-button v-if="sheetMaterial" type="text" size="mini" class="extract-sheet" :disabled="!canExtract" @click="extractSheet">提取板材尺寸</el-button>
+                </template>
                 <el-input v-model.trim="form.spec" clearable :placeholder="isOffice ? '例如：A4 70g 500张/包' : '填写实际型号或尺寸'" />
               </el-form-item>
 
               <el-form-item label="品牌">
-                <el-input v-model.trim="form.brand" clearable maxlength="100" placeholder="选填，如：简谈" />
+                <el-input v-model.trim="form.brand" clearable maxlength="100" :placeholder="'选填，如：' + $brand.short_name" />
               </el-form-item>
 
               <!-- 材质牌号 -->
@@ -197,6 +206,16 @@
                 />
               </el-form-item>
 
+              <el-form-item
+                v-for="field in dimensionFields"
+                :key="field.key"
+                :label="field.label"
+                :prop="field.key"
+                :class="{ 'cutting-dimension': sheetMaterial || form.cutting_mode === 'length', 'col-span-2': dimensionFields.length === 1 }"
+              >
+                <el-input v-model.trim="form[field.key]" inputmode="decimal" clearable :placeholder="'选填，最多 ' + field.scale + ' 位小数'" />
+              </el-form-item>
+
               <el-form-item label="物料图片" class="col-span-2">
                 <div class="item-image-editor">
                   <el-image v-if="form.image_url" class="item-image-preview" :src="ossImageThumbUrl(form.image_url, { width: 320 })" :alt="form.item_name || '物料图片'" fit="contain" :preview-src-list="[form.image_url]" />
@@ -209,7 +228,7 @@
               </el-form-item>
 
               <!-- 物料备注说明 (跨整行) -->
-              <el-form-item label="物料备注说明" :class="form.cutting_mode === 'length' ? 'col-span-full' : 'col-span-2'">
+              <el-form-item label="物料备注说明" class="col-span-2">
                 <el-input
                   v-model="form.remark"
                   type="textarea"
@@ -741,6 +760,8 @@
 
 <script>
 import { ossImageThumbUrl } from '@/utils/legacyMedia'
+import { cuttingUnitRole, sheetDimensions } from '@/utils/cutting-quantity.mjs'
+import { cuttingRoleLabels } from './cuttingRoles'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { erpDateTime } from '../../../utils/dateTime'
 import cachedPageRoute from '../../../utils/cachedPageRoute'
@@ -748,6 +769,19 @@ import { canViewItemList, canEditItemForm } from '../../../utils/masterItemAcces
 import { materialScopes, routeMaterialScope, materialScopeLabel, materialListPath, materialTypesForScope } from '../../../utils/materialManagementScope.mjs'
 import { getItemCategoryTree, getItemIntegratedForm, listItemStorageLocationOptions, saveItemIntegratedForm, uploadItemImage } from '../../../api/erp/master'
 import { clearCreatePageReservation, reserveForCreatePage } from '../../../utils/documentNumberReservation'
+
+const dimensions = [
+  { key: 'standard_sheet_length_mm', label: '标准板长 (mm)', digits: 10, scale: 2 },
+  { key: 'standard_sheet_width_mm', label: '标准板宽 (mm)', digits: 10, scale: 2 },
+  { key: 'standard_thickness_mm', label: '标准厚度 (mm)', digits: 7, scale: 3 },
+  { key: 'unit_weight_kg', label: '参考单重 (kg)', digits: 8, scale: 4 }
+]
+
+function dimensionError (field, value) {
+  if (value == null || value === '') return ''
+  const pattern = new RegExp(`^\\d{1,${field.digits}}(?:\\.\\d{1,${field.scale}})?$`)
+  return pattern.test(value) && Number(value) > 0 ? '' : `请输入正数，最多 ${field.digits} 位整数、${field.scale} 位小数`
+}
 
 const blankItem = () => ({
   management_scope: 'factory',
@@ -764,6 +798,10 @@ const blankItem = () => ({
   cutting_mode: 'none',
   material_management_mode: 'quantity',
   standard_stock_length_mm: null,
+  standard_sheet_length_mm: null,
+  standard_sheet_width_mm: null,
+  standard_thickness_mm: null,
+  unit_weight_kg: null,
   is_length_cut_material: false,
   is_purchase_item: false,
   is_stock_item: false,
@@ -869,6 +907,13 @@ export default {
         }
       ],
       rules: {
+        ...Object.fromEntries(dimensions.map(field => [field.key, [{
+          trigger: 'blur',
+          validator: (rule, value, callback) => {
+            const error = dimensionError(field, value)
+            callback(error ? new Error(error) : undefined)
+          }
+        }]])),
         item_code: [{ required: true, message: '系统未取得 物料编码' }],
         item_name: [{ required: true, message: '请输入物料名称', trigger: 'blur' }],
         item_type: [{ required: true, message: '请选择物料类型', trigger: 'change' }],
@@ -1014,6 +1059,30 @@ export default {
     currentUnit() {
       return this.units.find(x => Number(x.id) === Number(this.form.unit_id)) || this.form.unit
     },
+    unitRole() {
+      return cuttingUnitRole(this.currentUnit)
+    },
+    roleLabel() {
+      return this.unitRole !== 'none' && cuttingRoleLabels[this.unitRole]
+    },
+    sheetMaterial() {
+      return !this.isOffice && (this.form.cutting_mode === 'sheet' || ['area_piece', 'area_measure'].includes(this.unitRole))
+    },
+    incompleteSheet() {
+      const filled = value => String(value ?? '').trim() !== ''
+      return this.sheetMaterial && filled(this.form.standard_sheet_length_mm) !== filled(this.form.standard_sheet_width_mm)
+    },
+    dimensionFields() {
+      if (this.isOffice) return []
+      return dimensions.filter(field => this.sheetMaterial || this.form[field.key] != null ||
+        field.key === 'unit_weight_kg' || (field.key === 'standard_thickness_mm' && this.form.cutting_mode === 'length'))
+    },
+    specDimensions() {
+      return sheetDimensions({ spec: this.form.spec })
+    },
+    canExtract() {
+      return this.specDimensions.length_mm > 0 && this.specDimensions.width_mm > 0
+    },
     unitSymbol() {
       return (this.currentUnit && (this.currentUnit.symbol || this.currentUnit.unit_name)) || '-'
     },
@@ -1061,7 +1130,7 @@ export default {
       const hasBasic = !!(this.form.item_name && this.form.item_type && this.form.category_id && this.form.unit_id)
       const hasLength = this.form.cutting_mode !== 'length' || Number(this.form.standard_stock_length_mm) > 0
       const hasSerial = !!this.policy.serial_tracking_mode
-      return hasBasic && hasLength && hasSerial
+      return hasBasic && hasLength && hasSerial && !this.incompleteSheet && this.dimensionFields.every(field => !dimensionError(field, this.form[field.key]))
     },
     tab2Valid() {
       return !!(
@@ -1200,6 +1269,9 @@ export default {
       this.legacyCategory = null
       this.categories = []
       if (scope === 'office') {
+        if (dimensions.some(({ key }) => this.form[key] != null && this.form[key] !== '')) {
+          this.$message.info('已切换为办公用品，已清空标准板长、标准板宽、标准厚度和参考单重。')
+        }
         if (this.form.item_type !== 'service') this.form.item_type = 'office_consumable'
         this.form.is_production_item = false
         this.form.manufacturing_strategy = 'unspecified'
@@ -1243,6 +1315,9 @@ export default {
           storage_location_ids: this.storageLocations.map(row => row.id),
           cutting_mode: data.item.cutting_mode || (data.item.is_length_cut_material ? 'length' : 'none')
         }
+        for (const { key } of dimensions) {
+          if (this.form[key] != null) this.form[key] = String(Number(this.form[key]))
+        }
         this.normalizeCuttingMode(this.form.cutting_mode)
         this.legacyCategory = data.item.category_scope_mismatch ? data.item.category : null
         const current = data.policy.draft || data.policy.active
@@ -1277,10 +1352,28 @@ export default {
         }
       }
     },
+    extractSheet() {
+      if (!this.canExtract) return
+      const { length_mm: length, width_mm: width, thickness_mm: thickness } = this.specDimensions
+      this.form.standard_sheet_length_mm = String(length)
+      this.form.standard_sheet_width_mm = String(width)
+      if (thickness > 0) this.form.standard_thickness_mm = String(thickness)
+      this.$nextTick(() => this.$refs.form.validateField(['standard_sheet_length_mm', 'standard_sheet_width_mm', 'standard_thickness_mm']))
+    },
     normalizeCuttingMode(value) {
       this.form.is_length_cut_material = value === 'length'
       if (value === 'none') this.form.material_management_mode = 'quantity'
       if (value !== 'length') this.form.standard_stock_length_mm = null
+      this.clearUnusedDimensions()
+    },
+    clearUnusedDimensions() {
+      if (this.sheetMaterial) return
+      this.form.standard_sheet_length_mm = null
+      this.form.standard_sheet_width_mm = null
+      if (this.isOffice) {
+        this.form.standard_thickness_mm = null
+        this.form.unit_weight_kg = null
+      }
     },
     applyTemplate(value) {
       const map = {
@@ -1350,6 +1443,11 @@ export default {
     },
     save(activate) {
       if (!this.canUseForm || this.saving || this.loading || this.uploadingImage || this.categoriesLoading || this.pageError) return
+      this.clearUnusedDimensions()
+      if (this.incompleteSheet) {
+        this.currentTab = 'basic'
+        return this.$message.error('标准板长和标准板宽须同时填写或同时留空。')
+      }
       const error =
         !this.form.item_name
           ? '请输入物料名称'
@@ -1397,6 +1495,9 @@ export default {
         this.saving = true
         try {
           const itemPayload = { ...this.form }
+          for (const { key } of dimensions) {
+            if (itemPayload[key] === '') itemPayload[key] = null
+          }
           delete itemPayload.base_unit_locked
           delete itemPayload.storage_locations
           if (this.isEdit) {
@@ -1799,6 +1900,24 @@ export default {
 
 .fields-grid-4 ::v-deep .el-form-item {
   margin-bottom: 0;
+  min-width: 0;
+}
+
+.fields-grid-4 ::v-deep .el-form-item__error {
+  position: static;
+}
+
+.cutting-role,
+.extract-sheet.el-button {
+  margin-left: 6px;
+  padding: 0;
+  font-size: 12px;
+}
+
+.cutting-role,
+.extract-sheet.el-button:not(.is-disabled),
+.fields-grid-4 .cutting-dimension ::v-deep .el-form-item__label {
+  color: #00763f;
 }
 
 .fields-grid-4 ::v-deep .el-form-item__label {

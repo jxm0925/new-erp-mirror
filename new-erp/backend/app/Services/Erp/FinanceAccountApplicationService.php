@@ -15,11 +15,13 @@ class FinanceAccountApplicationService
     public function __construct(
         private readonly DocumentNumberService $numbers,
         private readonly FinanceExchangeRateService $rates,
+        private readonly SystemSettingService $settings,
     ) {}
 
     public function create(array $data, ?int $operatorId): FinanceAccount
     {
         return DB::transaction(function () use ($data, $operatorId): FinanceAccount {
+            $this->assertAccountType($data['account_type']);
             $currency = $this->rates->assertEnabledCurrency($data['currency'] ?? 'CNY')->currency_code;
             $number = $this->numbers->reservedNumber($data['reservation_token'], 'finance_account', $operatorId, $data['creation_session_id'] ?? null);
             $account = FinanceAccount::create([
@@ -38,6 +40,9 @@ class FinanceAccountApplicationService
     {
         return DB::transaction(function () use ($id, $data, $operatorId): FinanceAccount {
             $account = FinanceAccount::query()->lockForUpdate()->findOrFail($id);
+            if (isset($data['account_type']) && $data['account_type'] !== $account->account_type) {
+                $this->assertAccountType($data['account_type']);
+            }
             // 账户表及 PC 表单使用 currency，传入币种档案的 currency_code 时也必须走同一校验。
             if (isset($data['currency_code'])) {
                 if (isset($data['currency']) && strcasecmp(trim($data['currency']), trim($data['currency_code'])) !== 0) {
@@ -59,6 +64,12 @@ class FinanceAccountApplicationService
                     if (FinanceAccountMovement::query()->where('finance_account_id', $id)->exists()) {
                         throw ValidationException::withMessages(['currency' => '已产生资金流水的账户不能变更币种；请新建对应币种的资金账户。']);
                     }
+                    // 仅登记也会冻结实付或退款币种，不能仅凭没有流水就允许改币。
+                    if (DB::table('erp_payment_requests')->where('pay_account_id', $id)
+                        ->whereNotIn('status', ['withdrawn', 'rejected'])->exists()
+                        || DB::table('erp_payment_request_refunds')->where('refund_account_id', $id)->exists()) {
+                        throw ValidationException::withMessages(['currency' => '该账户已被付款申请或退款记录引用，不能变更币种，请新建对应币种的资金账户。']);
+                    }
                 }
             }
             $account->update(array_filter([
@@ -69,6 +80,13 @@ class FinanceAccountApplicationService
             ], fn ($value) => $value !== null));
             return $account->fresh();
         }, 5);
+    }
+
+    private function assertAccountType(string $code): void
+    {
+        if (!in_array($code, array_column($this->settings->financeAccountTypes(true), 'code'), true)) {
+            throw ValidationException::withMessages(['account_type' => '账户类型不存在或已停用，请重新选择。']);
+        }
     }
 
     /** 预览可只读，保存和入账必须在事务内锁住账户后核对状态及原币。 */

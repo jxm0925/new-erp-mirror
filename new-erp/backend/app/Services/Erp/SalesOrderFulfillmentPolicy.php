@@ -91,7 +91,7 @@ final class SalesOrderFulfillmentPolicy
         return false;
     }
 
-    public static function confirmationRequirements(array $header, array $lines): array
+    public static function confirmationRequirements(array $header, array $lines, ?int $existingRegionId = null): array
     {
         $delivery = self::requiresDelivery($lines);
         $shippingErrors = [];
@@ -99,7 +99,7 @@ final class SalesOrderFulfillmentPolicy
             // 预检与锁单后的正式确认都只认本单快照，不回退到文本地址或客户当前默认地址。
             $regionId = (int) data_get($header, 'shipping_address_snapshot.region_id');
             try {
-                app(CustomerRegionService::class)->assertCompleteForOrder($regionId);
+                app(CustomerRegionService::class)->assertCompleteForOrder($regionId, $existingRegionId);
             } catch (ValidationException $error) {
                 $shippingErrors['shipping_region_id'] = $error->getMessage();
             }
@@ -125,7 +125,10 @@ final class SalesOrderFulfillmentPolicy
                 throw ValidationException::withMessages(['lines' => "第 {$line->line_no} 行缺少特殊定制说明。"]);
             }
         }
-        $requirements = self::confirmationRequirements($order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all());
+        $requirements = self::confirmationRequirements(
+            $order->attributesToArray(), $order->lines->map(fn ($line) => $line->getAttributes())->all(),
+            $order->shipping_address_snapshot['region_id'] ?? null
+        );
         $errors = $requirements['customer_complete'] ? [] : ['customer' => '订单确认前必须填写客户名称及联系电话。'];
         $errors += $requirements['shipping_errors'];
         if ($errors) throw ValidationException::withMessages($errors);

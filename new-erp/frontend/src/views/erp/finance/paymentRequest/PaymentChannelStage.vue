@@ -1,7 +1,7 @@
 <template>
   <section class="pay-stage">
     <div v-if="scan" class="scan-banner">
-      <div>{{ qrFiles.length ? '请核对本次扫码付款金额' : '请核对本次充值金额' }}<b>{{ money(row.amount) }}</b></div>
+      <div>{{ qrFiles.length ? '请核对本次扫码付款金额' : '请核对本次充值金额' }}<b>{{ money(row.amount, row.currency) }}</b></div>
       <span class="pr-pill">{{ payload.qr_type || payload.pay_way || (qrFiles.length ? '扫码支付' : '平台充值') }}</span>
     </div>
     <div v-else class="pr-cash-footer stage-head">
@@ -45,11 +45,11 @@
               <tr v-for="(item, index) in payload.items" :key="index">
                 <td>{{ index + 1 }}</td>
                 <td><strong>{{ item.desc }}</strong><div class="pr-hint">{{ item.related }}</div></td>
-                <td>{{ money(item.amount) }}</td>
+                <td>{{ money(item.amount, row.currency) }}</td>
               </tr>
             </tbody>
           </table>
-          <div class="pr-cash-footer sum"><span>合并应转总额</span><b>{{ money(row.amount) }}</b></div>
+          <div class="pr-cash-footer sum"><span>合并应转总额</span><b>{{ money(row.amount, row.currency) }}</b></div>
           <div v-if="!payee.bank_account && !qrFiles.length" class="pr-cash-alert">原单未留存收款信息，请先与申请人核实。</div>
         </template>
 
@@ -57,7 +57,7 @@
           <div>
             <div class="copy-label">{{ field.label }}</div>
             <b :class="{ amount: field.amount }">{{ field.value }}</b>
-            <b v-if="field.charge" class="charge">充 {{ money(field.charge) }}</b>
+            <b v-if="field.charge" class="charge">充 {{ money(field.charge, row.currency) }}</b>
           </div>
           <el-button
             v-if="field.copy" size="mini" class="pr-cash-soft"
@@ -139,7 +139,7 @@ export default {
         if (cnaps) fields.push({ label: '联行号', value: cnaps, copy: cnaps })
       }
       fields.push({
-        label: this.scan ? '实付核对金额' : '打款金额', amount: true, value: money(this.row.amount),
+        label: this.scan ? '实付核对金额' : '打款金额', amount: true, value: money(this.row.amount, this.row.currency),
         copy: this.row.amount, copyLabel: '金额', button: this.scan ? '复制金额' : '复制'
       })
       return fields
@@ -155,7 +155,7 @@ export default {
         try {
           const qr = await makeQr(url)
           if (!this._isDestroyed && this.payload.url === url) this.qr = qr
-        } catch (error) {
+        } catch {
           if (!this._isDestroyed && this.payload.url === url) this.qrFailed = true
         }
       }

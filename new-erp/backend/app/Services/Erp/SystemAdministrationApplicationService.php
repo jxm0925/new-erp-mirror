@@ -2,6 +2,9 @@
 
 namespace App\Services\Erp;
 
+use App\Services\Erp\Attendance\EmployeeHrProfileService;
+use App\Services\Erp\Crm\CrmNineStepCatalog;
+use App\Services\Erp\Crm\CrmStageTemplateService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
@@ -14,7 +17,7 @@ class SystemAdministrationApplicationService
     {
     }
 
-    public function account(int $id): array
+    public function account(int $id, ?object $actor = null): array
     {
         $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $id)->whereNull('deleted_at')->first();
         abort_unless($user, 404, '管理员不存在或已删除。');
@@ -30,7 +33,39 @@ class SystemAdministrationApplicationService
         $codes = $this->auth->permissionCodes($user);
         $row['permission_summary'] = DB::table('erp_rbac_permissions')->whereIn('code', $codes)->get(['type'])
             ->countBy('type')->all();
+        // 仅详情传入查看人。账号修改也会复用本方法生成审计快照和幂等响应，不能借它们转发人事信息。
+        if ($actor !== null) {
+            $row['hr_profile'] = null;
+            try {
+                if (Schema::hasTable('erp_employee_hr_profiles')) {
+                    $row['hr_profile'] = app(EmployeeHrProfileService::class)->summaryForAdminDetail($id, $actor);
+                }
+            } catch (\Throwable $error) {
+                // 分步升级或考勤服务异常时保留原账号详情，人事信息默认不可见。
+                report($error);
+            }
+        }
         return $row;
+    }
+
+    public function changeOwnPassword(object $actor, string $currentPassword, string $newPassword): void
+    {
+        // 仅使用认证身份。锁定后核对当前密码，防止并发修改覆盖已生效的新密码。
+        DB::transaction(function () use ($actor, $currentPassword, $newPassword) {
+            $id = (int) $actor->legacy_id;
+            $account = $this->lockedAccount($id);
+            abort_unless($this->auth->isActiveUser($account), 403, '该账号已停用。');
+            abort_unless($account->password_hash, 422, '此账号未设置本地密码，请联系管理员。');
+            abort_unless(Hash::check($currentPassword, $account->password_hash), 422, '当前密码不正确。');
+            abort_if(Hash::check($newPassword, $account->password_hash), 422, '新密码不能与当前密码相同。');
+
+            $version = (int) $account->business_version;
+            DB::table('erp_legacy_admin_users')->where('legacy_id', $id)->update([
+                'password_hash' => Hash::make($newPassword), 'business_version' => $version + 1, 'updated_at' => now(),
+            ]);
+            DB::table('erp_auth_tokens')->where('user_legacy_id', $id)->delete();
+            $this->audit('admin_account', $id, 'change_password', ['business_version' => $version], ['business_version' => $version + 1], $actor);
+        });
     }
 
     public function saveAccount(?int $id, array $payload, object $actor, array $permissions, bool $super): array
@@ -176,6 +211,9 @@ class SystemAdministrationApplicationService
                 $this->version($existing, $data);
                 abort_if($existing->code === 'admin' && ! $super, 403, '只有系统管理员可以维护系统管理员角色。');
                 abort_if($existing->is_system && $existing->code !== $data['code'], 422, '系统内置角色编码不能修改。');
+                if ($existing->code !== $data['code'] || !($data['enabled'] ?? true)) {
+                    abort_if(app(SystemSettingService::class)->referencesRole($existing->code), 422, '请先调整 SSO 角色映射，再停用或修改角色编码。');
+                }
                 abort_if($existing->code !== $data['code'] && $this->roleReferenced($existing->code), 422, '角色已被审批流程引用，不能修改编码。');
                 abort_if($existing->code === 'admin' && (! ($data['enabled'] ?? true) || $data['data_scope'] !== 'all'), 422, '系统管理员角色必须保持启用和全部数据范围。');
             }
@@ -214,6 +252,7 @@ class SystemAdministrationApplicationService
             abort_if($role->enabled, 422, '请先停用该角色后再删除。');
             abort_if(DB::table('erp_rbac_user_roles')->where('role_id', $id)->exists()
                 || DB::table('erp_rbac_user_role_sources')->where('role_id', $id)->exists(), 422, '角色仍有关联成员，请先移除成员。');
+            abort_if(app(SystemSettingService::class)->referencesRole($role->code), 422, '请先调整 SSO 角色映射，再删除角色。');
             abort_if($this->roleReferenced($role->code), 422, '角色已被审批流程引用，不能删除。');
             $before = $this->roleSnapshot($id);
             DB::table('erp_rbac_role_permissions')->where('role_id', $id)->delete();
@@ -248,7 +287,7 @@ class SystemAdministrationApplicationService
                 ->whereIn('status', ['normal', 'active'])->count() !== count($added), 422, '新增成员中存在停用或已删除账号。');
             $before = ['manual_user_ids' => $manualIds];
             foreach ($removed as $userId) {
-                if ($role->code === 'admin') abort_if(DB::table('erp_legacy_admin_users')->where('legacy_id', $userId)->where('username', 'admin')->exists(), 422, '不能移除系统默认管理员的系统管理员角色。');
+                if ($role->code === 'admin') abort_if(AuthContextService::isDefaultAdministratorId((int) $userId), 422, '不能移除系统默认管理员的系统管理员角色。');
                 $this->ownership->removeManualRole((int) $userId, $roleId);
                 if ($role->code === 'admin') $this->assertRemainingAdministrator();
             }
@@ -265,8 +304,10 @@ class SystemAdministrationApplicationService
     public function saveDepartment(?int $id, array $payload, object $actor, array $permissions, bool $super): array
     {
         $this->authorize('system.department.save', $permissions, $super);
+        if (array_key_exists('trade_type', $payload) && $payload['trade_type'] === '') $payload['trade_type'] = null;
         $data = Validator::make($payload, ['name' => 'required|string|max:120', 'parent_legacy_id' => 'required|integer|min:0',
             'sort' => 'required|integer|min:-999999|max:999999', 'status' => 'required|in:normal,hidden',
+            'trade_type' => 'nullable|string|in:'.implode(',', CrmNineStepCatalog::TRADE_TYPES),
             'expected_version' => ($id ? 'required' : 'nullable').'|integer|min:1', 'client_command_id' => 'required|string|max:80'])->validate();
         return $this->command($id ? 'department.update:'.$id : 'department.create', $data, $actor, function () use ($id, $data, $actor): array {
             $existing = $id ? $this->lockedDepartment($id) : null;
@@ -285,9 +326,11 @@ class SystemAdministrationApplicationService
             if ($existing && $data['status'] === 'hidden') {
                 abort_if(DB::table('erp_departments')->where('parent_legacy_id', $id)->whereNull('deleted_at')->where('status', 'normal')->exists(), 422, '请先停用下级部门，再停用本部门。');
             }
-            $before = $existing ? (array) $existing : null;
+            $departments = app(CrmStageTemplateService::class);
+            $departments->clearDepartmentCache();
+            $before = $existing ? (array) $existing + ['effective_trade_type' => CrmNineStepCatalog::tradeType($id)] : null;
             $id ??= max(1, (int) DB::table('erp_departments')->max('legacy_id') + 1);
-            $values = [...array_intersect_key($data, array_flip(['name', 'parent_legacy_id', 'sort', 'status'])),
+            $values = [...array_intersect_key($data, array_flip(['name', 'parent_legacy_id', 'sort', 'status', 'trade_type'])),
                 'name' => trim($data['name']), 'local_managed' => true, 'business_version' => ($existing->business_version ?? 0) + 1, 'updated_at' => now()];
             if ($existing) DB::table('erp_departments')->where('legacy_id', $id)->update($values);
             else DB::table('erp_departments')->insert([...$values, 'legacy_id' => $id, 'legacy_payload' => $this->json(['auth_source' => 'local_management']), 'created_at' => now()]);
@@ -296,6 +339,9 @@ class SystemAdministrationApplicationService
                 foreach ($userIds as $userId) $this->refreshDepartmentProjection((int) $userId);
             }
             $after = (array) DB::table('erp_departments')->where('legacy_id', $id)->first();
+            // 改上级或清空归属都会使整棵子树的继承结果变化。
+            $departments->clearDepartmentCache();
+            $after['effective_trade_type'] = CrmNineStepCatalog::tradeType($id);
             $this->audit('department', $id, $existing ? 'update' : 'create', $before, $after, $actor);
             return $after;
         });
@@ -315,6 +361,7 @@ class SystemAdministrationApplicationService
                 'status' => 'deleted', 'deleted_at' => now(), 'deleted_by' => $actor->legacy_id,
                 'local_managed' => true, 'business_version' => $department->business_version + 1, 'updated_at' => now(),
             ]);
+            app(CrmStageTemplateService::class)->clearDepartmentCache();
             $this->audit('department', $id, 'delete', (array) $department, ['legacy_id' => $id, 'status' => 'deleted'], $actor);
             return ['id' => $id, 'message' => '部门已删除。'];
         });
@@ -419,9 +466,9 @@ class SystemAdministrationApplicationService
 
     private function assertRemainingAdministrator(?int $exclude = null): void
     {
-        $users = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')->whereIn('status', ['normal', 'active'])
-            ->when($exclude, fn ($q) => $q->where('legacy_id', '<>', $exclude))->get();
-        abort_unless($users->contains(fn ($row) => $this->auth->isSuperAdmin($row)), 422, '必须保留至少一个启用的系统管理员。');
+        $remaining = AuthContextService::superAdminUsers()
+            ->when($exclude, fn ($q) => $q->where('legacy_id', '<>', $exclude))->exists();
+        abort_unless($remaining, 422, '必须保留至少一个启用的系统管理员。');
     }
 
     private function departmentsForAssignment(array $ids, ?int $userId)

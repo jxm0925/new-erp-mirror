@@ -1,5 +1,5 @@
 <template>
-  <el-dialog title="选择待核销业务" :visible="visible" width="960px" top="5vh" append-to-body
+  <el-dialog v-if="visible" title="选择待核销业务" :visible="visible" width="960px" top="5vh" append-to-body @opened="layoutTable"
     custom-class="finance-source-picker-dialog" :close-on-click-modal="false" @close="$emit('update:visible', false)">
     <div class="source-picker">
       <div class="source-filters">
@@ -9,7 +9,7 @@
         <el-button @click="resetSearch">重置</el-button>
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <el-table v-loading="loading" :data="rows" border size="small" empty-text="暂无符合条件的业务来源">
+      <el-table ref="table" v-loading="loading" :data="rows" :row-key="key" border size="small" :empty-text="loading ? '加载中...' : '暂无符合条件的业务来源'">
         <el-table-column label="选择" width="58" align="center"><template slot-scope="{ row }"><el-checkbox :value="isSelected(row)" :disabled="Boolean(disabledReason(row))" @change="checked => toggle(row, checked)" /></template></el-table-column>
         <el-table-column prop="no" label="业务单号" min-width="150" />
         <el-table-column prop="partyName" label="交易对手" min-width="140" />
@@ -54,10 +54,13 @@ export default {
         this.page = 1
         this.total = 0
         this.error = ''
-        this.loading = false
+        this.loading = open
         if (open) {
           this.sourceType = this.sourceOptions[0]?.value || ''
-          this.load()
+          const revision = this.requestRevision
+          this.$nextTick(() => {
+            if (this.visible && revision === this.requestRevision) this.load()
+          })
         }
       },
     },
@@ -66,6 +69,9 @@ export default {
   methods: {
     money,
     key: sourceKey,
+    layoutTable() {
+      if (this.$refs.table) this.$refs.table.doLayout()
+    },
     isSelected(row) { return this.selected.some(item => sourceKey(item) === sourceKey(row)) },
     disabledReason(row) {
       if (this.existing.some(item => sourceKey(item) === sourceKey(row))) return '已在待核销清单'
@@ -83,17 +89,26 @@ export default {
     changePage(page) { this.page = page; return this.load() },
     async load() {
       const revision = ++this.requestRevision
-      this.rows = []
       this.error = ''
-      if (!this.partyId || !this.sourceType) { this.total = 0; return }
+      if (!this.partyId || !this.sourceType) {
+        this.rows = []
+        this.total = 0
+        this.loading = false
+        return
+      }
+      // 翻页时保留上一页数据和总数，避免分页器因总数归零把当前页重置为第一页。
       this.loading = true
       try {
         const response = await listFinanceSources({ type: this.sourceType, party_id: this.partyId, currency: this.currency, keyword: this.keyword, page: this.page, per_page: 10 })
         if (revision !== this.requestRevision) return
         this.rows = response.data.data || []
         this.total = Number(response.data.total || 0)
+        this.$nextTick(this.layoutTable)
       } catch (error) {
-        if (revision === this.requestRevision) { this.error = error.userMessage || '业务来源加载失败，请重试'; this.total = 0 }
+        if (revision !== this.requestRevision) return
+        this.rows = []
+        this.total = 0
+        this.error = error.userMessage || '业务来源加载失败，请重试'
       } finally { if (revision === this.requestRevision) this.loading = false }
     },
     confirm() {

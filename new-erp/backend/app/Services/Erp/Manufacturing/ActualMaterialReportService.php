@@ -59,8 +59,9 @@ final class ActualMaterialReportService
         if (($config['enabled'] ?? false) !== true) return $off;
         $tree = ItemCategory::query()->where('status', 'enabled')->where('management_scope', 'factory')->where('category_type', 'item')
             ->when(DB::transactionLevel() > 0, fn ($q) => $q->sharedLock())
-            ->orderBy('sort_order')->orderBy('id')->get(['id', 'parent_id', 'category_name']);
+            ->orderBy('sort_order')->orderBy('id')->get(ItemCategory::TREE_COLUMNS);
         $categories = $this->descendants($tree->map(fn ($row) => ['id' => (int) $row->id, 'name' => $row->category_name,
+            'is_default_packing_material_category' => $row->is_default_packing_material_category,
             'parent_id' => (int) $row->parent_id]), $config['category_ids'] ?? []);
         return ['enabled' => true, 'required_before_complete' => ($config['required_before_complete'] ?? false) === true,
             'category_ids' => array_column($categories, 'id'), 'categories' => $categories];

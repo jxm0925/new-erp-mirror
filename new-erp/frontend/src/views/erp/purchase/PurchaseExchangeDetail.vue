@@ -1,7 +1,7 @@
 <template>
   <section v-loading="loading" class="exchange-detail">
-    <div class="crumb">采购管理　/　不合格品处理　/　采购换货单　/　<b>{{ order.exchange_no }}</b></div>
-    <header><div><h1>采购换货单详情</h1><el-button size="small" icon="el-icon-back" @click="$router.push('/purchase/exchanges')">返回列表</el-button><el-button size="small" icon="el-icon-printer" @click="printPage">打印换货单</el-button></div><el-button v-if="nextAction && !scopeIssue && $can('purchase.exchange.manage')" type="success" size="small" @click="executeNext">下一步：{{ nextAction.label }}　›</el-button></header>
+    <div class="crumb">采购管理 / 不合格品处理 / 采购换货单 / <b>{{ order.exchange_no }}</b></div>
+    <header><div><h1>采购换货单详情</h1><el-button size="small" icon="el-icon-back" @click="$router.push('/purchase/exchanges')">返回列表</el-button><el-button size="small" icon="el-icon-printer" @click="printPage">打印换货单</el-button></div><el-button v-if="nextAction && !scopeIssue && $can('purchase.exchange.manage')" type="success" size="small" @click="executeNext">下一步：{{ nextAction.label }} ›</el-button></header>
     <el-alert v-if="scopeIssue" :title="scopeIssue" type="warning" :closable="false" show-icon />
     <div class="steps-scroll"><div class="steps"><div v-for="(step,index) in steps" :key="step.value" class="step-item" :class="{done:stepDone(index),active:order.current_step===step.value}"><i>{{ stepDone(index)?'✓':index+1 }}</i><span>{{ step.label }}<small v-if="stepTime(step.value)">{{ stepTime(step.value) }}</small></span></div></div></div>
 
@@ -14,7 +14,7 @@
     <section v-if="isInventoryExchange && order.source_receipt_item && order.source_receipt_item.item && (order.source_receipt_item.item.serial_tracking_mode === 'required' || order.source_receipt_item.item.is_serial_managed)" class="card serial-card"><h3><i>4</i> 原品与替换品编号对应关系</h3><el-table :data="order.serial_links || []" border size="mini"><el-table-column prop="original_serial_no" label="原品序列号" /><el-table-column label="退回状态"><template slot-scope="{row}">{{ row.original_return_status==='supplier_received'?'供应商已收货':row.original_return_status==='returned'?'已退回':'待退回' }}</template></el-table-column><el-table-column prop="replacement_serial_no" label="替换品序列号" /><el-table-column label="替换到货状态"><template slot-scope="{row}">{{ row.replacement_receipt_status==='accepted'?'已验收':'待到货' }}</template></el-table-column><el-table-column label="关联时间"><template slot-scope="{row}">{{ dateTime(row.linked_at) }}</template></el-table-column></el-table></section>
 
     <div class="double">
-      <section class="card amount"><h3><i>{{ isInventoryExchange && order.source_receipt_item && order.source_receipt_item.item && (order.source_receipt_item.item.serial_tracking_mode === 'required' || order.source_receipt_item.item.is_serial_managed) ? 5 : 4 }}</i> 金额与库存影响</h3><div class="amount-grid"><dl><dt>原采购合同金额</dt><dd>¥{{ money(order.original_contract_amount) }}</dd><dt>原采购应付金额</dt><dd>¥{{ money(order.original_payable_amount) }}</dd><dt>换货新增应付金额</dt><dd class="green">¥{{ money(order.exchange_additional_payable_amount) }}</dd></dl><dl><dt>{{ isInventoryExchange ? '原问题库存数量' : '原不合格入库数量' }}</dt><dd>{{ isInventoryExchange ? qty(order.exchange_base_qty) : 0 }} {{ order.base_unit_name_snapshot }}</dd><dt>替换品合格入库数量</dt><dd>{{ order.current_step==='completed'?qty(order.exchange_base_qty):0 }} {{ order.base_unit_name_snapshot }}</dd><dt>入库成本金额</dt><dd>¥{{ money(order.replacement_inventory_cost) }}</dd></dl></div><el-alert title="本次为换货处理，替换品不增加新应付金额，原合同金额不变。" type="success" :closable="false" show-icon /></section>
+      <section class="card amount"><h3><i>{{ isInventoryExchange && order.source_receipt_item && order.source_receipt_item.item && (order.source_receipt_item.item.serial_tracking_mode === 'required' || order.source_receipt_item.item.is_serial_managed) ? 5 : 4 }}</i> 金额与库存影响</h3><div class="amount-grid"><dl><dt>原采购合同金额</dt><dd>{{ order.currency_snapshot || 'CNY' }} {{ money(order.original_contract_amount) }}</dd><dt>原采购应付金额</dt><dd>{{ order.currency_snapshot || 'CNY' }} {{ money(order.original_payable_amount) }}</dd><dt>换货新增应付金额</dt><dd class="green">{{ order.currency_snapshot || 'CNY' }} {{ money(order.exchange_additional_payable_amount) }}</dd></dl><dl><dt>{{ isInventoryExchange ? '原问题库存数量' : '原不合格入库数量' }}</dt><dd>{{ isInventoryExchange ? qty(order.exchange_base_qty) : 0 }} {{ order.base_unit_name_snapshot }}</dd><dt>替换品合格入库数量</dt><dd>{{ order.current_step==='completed'?qty(order.exchange_base_qty):0 }} {{ order.base_unit_name_snapshot }}</dd><template v-if="$can('inventory.amount.view') && order.replacement_inventory_cost != null"><dt>入库成本金额</dt><dd>{{ order.replacement_receipt?.base_currency || order.source_receipt?.base_currency || 'CNY' }} {{ money(order.replacement_inventory_cost) }}</dd></template></dl></div><el-alert title="本次为换货处理，替换品不增加新应付金额，原合同金额不变。" type="success" :closable="false" show-icon /></section>
       <section class="card operation"><h3><i>{{ isInventoryExchange && order.source_receipt_item && order.source_receipt_item.item && (order.source_receipt_item.item.serial_tracking_mode === 'required' || order.source_receipt_item.item.is_serial_managed) ? 6 : 5 }}</i> 当前节点操作（{{ stepText(order.current_step) }}）</h3>
         <el-alert v-if="order.original_return_block_reason" :title="order.original_return_block_reason" type="warning" :closable="false" show-icon />
         <el-form v-else-if="order.current_step==='pending_original_return'" size="small" label-width="115px"><el-alert v-if="!isInventoryExchange" class="pre-stock-tip" title="该不合格品尚未入库，原货从收货/待验区直接退回；无需填写仓库、库位和原序列号。" type="info" :closable="false" show-icon /><el-alert v-else-if="!(order.source_receipt_item && order.source_receipt_item.item && (order.source_receipt_item.item.serial_tracking_mode === 'required' || order.source_receipt_item.item.is_serial_managed))" class="pre-stock-tip" title="该物料无需序列号；系统按质量事件绑定的仓库、库位、批次和数量执行原品出库。" type="info" :closable="false" show-icon /><el-form-item label="退回数量"><el-input-number v-model="form.returned_base_qty" :min="0" /></el-form-item><el-form-item label="物流公司"><el-input v-model="form.return_logistics_company" /></el-form-item><el-form-item label="运单号"><el-input v-model="form.return_tracking_no" /></el-form-item><el-form-item v-if="isInventoryExchange && order.source_receipt_item && order.source_receipt_item.item && (order.source_receipt_item.item.serial_tracking_mode === 'required' || order.source_receipt_item.item.is_serial_managed)" label="原品序列号"><el-input v-model="form.original_serial_text" type="textarea" :rows="2" placeholder="引用已入库序列号，每行一个" /></el-form-item></el-form>
@@ -54,9 +54,70 @@ export default { name:'PurchaseExchangeDetail', data(){return{loading:false,orde
 
 <style scoped>
 .exchange-detail{box-sizing:border-box;width:100%;min-width:0;min-height:calc(100vh - 52px);padding:12px 20px;background:#f7f8fa;color:#27323b}.crumb{height:30px;font-size:12px;color:#687580}header{min-height:58px;display:flex;justify-content:space-between;align-items:center;gap:12px}header>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}h1{font-size:18px;margin:0 18px 0 0}.steps-scroll{width:100%;min-width:0;overflow:hidden;background:#fff;border:1px solid #dce3e7}.steps{box-sizing:border-box;width:100%;min-height:86px;padding:10px 20px 8px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:start}.step-item{position:relative;z-index:0;min-width:0;display:flex;flex-direction:column;align-items:center;color:#6e7880;text-align:center}.step-item:not(:last-child)::after{content:"";position:absolute;z-index:-1;left:calc(50% + 14px);right:calc(-50% + 14px);top:14px;border-top:2px dashed #ccd3d8}.step-item.done:not(:last-child)::after{border-color:#34aa62;border-style:solid}.step-item i{position:relative;z-index:2;width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;border:1px solid #cbd3d8;border-radius:50%;background:#fff;font-style:normal}.step-item span{position:relative;z-index:1;display:block;min-width:0;max-width:100%;margin-top:6px;line-height:1.2;white-space:normal}.step-item.done i,.step-item.active i{border-color:#20a35d;color:#159b53}.step-item.active{color:#179c54;font-weight:600}.step-item small{display:block;margin-top:4px;font-weight:400;color:#65717a;white-space:nowrap}.cards{margin-top:10px}.triple{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.card,.triple>section{min-width:0;background:#fff;border:1px solid #dce3e7;border-radius:3px}.triple>section{min-height:205px;padding:12px}.card{padding:12px;margin-top:10px}h3{margin:0 0 10px;font-size:13px}h3 i{display:inline-grid;width:18px;height:18px;place-items:center;margin-right:7px;border-radius:3px;background:#13a05b;color:#fff;font-style:normal;font-size:11px}dl{display:grid;grid-template-columns:115px minmax(0,1fr);gap:8px 10px;margin:0;font-size:11px}dt{font-weight:600}dd{min-width:0;margin:0;overflow-wrap:anywhere}.proof-links{display:flex;flex-wrap:wrap;gap:4px 12px}.proof-links a{display:inline-flex;align-items:center;gap:4px;max-width:100%;overflow-wrap:anywhere}.double{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.amount-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-bottom:12px}.amount-grid dl{grid-template-columns:150px minmax(0,1fr)}.green{color:#0aa357;font-weight:600}.ok{color:#0aa357}.operation{min-height:170px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}.operation ::v-deep .el-date-editor,.operation ::v-deep .el-input-number{width:100%}.pre-stock-tip{margin-bottom:12px}.state-tip{padding:22px;background:#f4f7f9;color:#64717b;line-height:1.8}.op-buttons{text-align:center;margin-top:8px}.hidden-file{display:none}.logs{margin-bottom:30px}.serial-card,.logs{overflow:hidden}.serial-card ::v-deep .el-table,.logs ::v-deep .el-table{font-size:11px}a{color:#2674d9;cursor:pointer}.proof-preview-body{height:76vh;min-height:420px;overflow:auto;background:#f5f7fa;border:1px solid #dce3e7}.proof-preview-body>img{display:block;max-width:100%;height:auto;margin:0 auto}.proof-preview-body>iframe{display:block;width:100%;height:100%;border:0;background:#fff}.document-preview,.text-preview{box-sizing:border-box;min-height:100%;margin:0 auto;padding:28px 34px;background:#fff;color:#27323b}.document-preview{max-width:1080px;overflow:auto}.document-preview ::v-deep table{border-collapse:collapse;min-width:100%}.document-preview ::v-deep td,.document-preview ::v-deep th{padding:7px;border:1px solid #dce3e7}.text-preview{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 Consolas,"Microsoft YaHei",sans-serif}.preview-placeholder{padding:50px;text-align:center;color:#87929b}.proof-preview-dialog ::v-deep .el-dialog__body{padding:12px 18px 18px}
-@media(max-width:1500px){.steps{padding:0 14px}.step-item{column-gap:6px}.step-item span{font-size:11px}.step-item small{font-size:10px}.triple>section{padding:10px}dl{grid-template-columns:105px minmax(0,1fr)}}
-@media(max-width:1100px){.exchange-detail{padding:12px}.steps-scroll{overflow-x:auto}.steps{width:960px;padding:0 14px}.triple{grid-template-columns:1fr}.double{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.proof-preview-dialog ::v-deep .el-dialog{width:92%!important}.proof-preview-body{height:72vh}}
-@media(max-width:640px){.exchange-detail{padding:8px}header{align-items:flex-start;flex-direction:column}.steps{width:900px}.proof-preview-dialog ::v-deep .el-dialog{width:96%!important;margin-top:2vh!important}.proof-preview-body{height:78vh;min-height:320px}.document-preview,.text-preview{padding:16px}}
+@media (max-width: 1500px) {
+  .steps {
+    padding: 10px 12px 8px;
+  }
+  .step-item span {
+    font-size: 11px;
+  }
+  .step-item small {
+    font-size: 10px;
+    white-space: normal;
+  }
+  .triple > section {
+    padding: 10px;
+  }
+  dl {
+    grid-template-columns: 105px minmax(0, 1fr);
+  }
+  .amount-grid dl {
+    grid-template-columns: 115px minmax(0, 1fr);
+  }
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1100px) {
+  .exchange-detail {
+    padding: 12px;
+  }
+  .proof-preview-dialog ::v-deep .el-dialog {
+    width: 92% !important;
+  }
+  .proof-preview-body {
+    height: 72vh;
+  }
+}
+@media (max-width: 820px) {
+  .steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 12px;
+  }
+  .step-item:nth-child(3)::after {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .exchange-detail {
+    padding: 8px;
+  }
+  header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .proof-preview-dialog ::v-deep .el-dialog {
+    width: 96% !important;
+    margin-top: 2vh !important;
+  }
+  .proof-preview-body {
+    height: 78vh;
+    min-height: 320px;
+  }
+  .document-preview, .text-preview {
+    padding: 16px;
+  }
+}
 @media print{.crumb,header .el-button,.operation,.proof-preview-dialog{display:none}.exchange-detail{min-width:0;padding:0}.steps-scroll{overflow:visible}.triple{grid-template-columns:repeat(3,1fr)}}
 header, .op-buttons {
   display: flex;

@@ -17,14 +17,17 @@
       <div class="pr-section pr-wide">出纳付款登记与回执上传</div>
       <div class="pr-field">
         <label>出款资金账户 <span class="pr-cash-required">*</span></label>
-        <payment-account v-model="account" :meta="meta" :disabled="saving" />
+        <payment-account v-model="account" :meta="meta" :currency="row.currency" :disabled="saving" @manual="manual = $event" />
+        <el-checkbox v-if="postingEnabled && (account.id || manual)" :value="!!account.id && postToLedger"
+          :disabled="saving || !account.id" @change="postToLedger = $event">同步记入资金账户流水</el-checkbox>
+        <div v-if="manual" class="pr-hint">手填账户名不过账资金流水</div>
       </div>
       <div class="pr-field">
-        <label>实际支付金额 (CNY) <span class="pr-cash-required">*</span></label>
+        <label>实际支付金额 ({{ row.currency }}) <span class="pr-cash-required">*</span></label>
         <el-input v-model.trim="amount" inputmode="decimal" maxlength="19" :disabled="saving" />
         <div v-if="diff === null" class="pr-hint pr-cash-required">请输入正数，最多保留两位小数</div>
-        <div v-else-if="diff.startsWith('-')" class="pr-hint less">实付比申请少 {{ money(diff.slice(1)) }}（按实付入账）</div>
-        <div v-else-if="diff !== '0.00'" class="pr-hint more">实付比申请多 {{ money(diff) }}，请核对是否含手续费</div>
+        <div v-else-if="diff.startsWith('-')" class="pr-hint less">实付比申请少 {{ money(diff.slice(1), row.currency) }}（按实付登记）</div>
+        <div v-else-if="diff !== '0.00'" class="pr-hint more">实付比申请多 {{ money(diff, row.currency) }}，请核对是否含手续费</div>
         <div v-else class="pr-hint">实付金额与申请金额一致</div>
       </div>
       <div class="pr-field pr-wide">
@@ -75,10 +78,12 @@ export default {
   data() {
     return {
       account: { id: null, name: '' }, amount: this.row.amount, remark: '', receipts: [],
+      manual: false, postToLedger: !!this.meta.ledger_posting?.default_checked,
       autoNext: true, saving: false, uploading: false
     }
   },
   computed: {
+    postingEnabled() { return !!this.meta.ledger_posting?.enabled },
     diff() { return validAmount(this.amount) ? subtractMoney(this.amount, this.row.amount) : null },
     busy() { return this.saving || this.uploading }
   },
@@ -90,8 +95,9 @@ export default {
       if (this.diff === null) return this.$message.warning('请核对实付金额，最多保留两位小数')
       const updated = await saveRequest(this, payPaymentRequest, {
         ...accountFields('pay', this.account), paid_amount: this.amount,
+        post_to_ledger: this.postingEnabled && !!this.account.id && this.postToLedger,
         pay_remark: this.remark, receipt_ids: this.receipts
-      }, '已登记付款 ' + money(this.amount))
+      }, '已登记付款 ' + money(this.amount, this.row.currency))
       // 采用操作后的服务端队列，其他出纳可能已处理邻近单据。
       if (updated) this.$emit('saved', this.autoNext ? updated.next_pending_id : null)
     }

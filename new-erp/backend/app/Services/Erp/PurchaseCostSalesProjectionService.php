@@ -4,6 +4,8 @@ namespace App\Services\Erp;
 
 use App\Domain\Finance\Money;
 use App\Models\Erp\SalesOrder;
+use App\Models\Erp\ShipmentPackingMaterial;
+use App\Services\Erp\Inventory\SalesInventoryPosting;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -20,7 +22,8 @@ class PurchaseCostSalesProjectionService
     public function fingerprint(array $movementCosts): string
     {
         $movements = DB::table('erp_inventory_transaction_items')->whereIntegerInRaw('id', array_keys($movementCosts))
-            ->whereIn('source_type', ['sales_shipment', 'sales_shipment_movement', 'sales_return_receipt', 'shipment_packing_operation', 'aftersales_reship'])
+            ->whereIn('source_type', ['sales_shipment', 'sales_shipment_movement', 'sales_return_receipt', 'shipment_packing_operation',
+                'shipment_packing_material_reversal', 'aftersales_reship'])
             ->orderBy('id')->lockForUpdate()->get();
         $lineIds = $movements->whereIn('source_type', ['sales_shipment', 'sales_shipment_movement'])->pluck('source_item_id');
         $lines = DB::table('erp_sales_shipment_lines')->whereIn('id', $lineIds)->orderBy('id')->lockForUpdate()->get();
@@ -64,6 +67,7 @@ class PurchaseCostSalesProjectionService
         if ($movementCosts === []) return [];
         $derived = $this->serialMovementCosts($movementCosts, $serialCosts, $receiptSerialCosts);
         $movementCosts = array_replace($movementCosts, $derived);
+        $derived += $this->packingReversalCosts($movementCosts);
         $outbounds = DB::table('erp_inventory_transaction_items')->whereIntegerInRaw('id', array_keys($movementCosts))
             ->where('source_type', 'sales_shipment')->where('change_qty', '<', 0)->orderBy('id')->lockForUpdate()->get()
             ->filter(fn ($row) => bccomp((string) $row->cost_amount, (string) $movementCosts[$row->id], 4) !== 0 || $this->serialMapChanged($row))->keyBy('id');
@@ -92,6 +96,58 @@ class PurchaseCostSalesProjectionService
             $derived[$inbound->id] = bcsub(CuttingDecimal::share($total, $sourceQty, $nextQty), $before, 4);
             $returnedQuantities[$source->id] = $nextQty;
         }
+        return $derived;
+    }
+
+    /** 通过用料行逐批配对。重估后仍须等量等额冲回，不能按整笔登记的均价重分尾差。 */
+    private function packingReversalCosts(array $movementCosts): array
+    {
+        $read = static fn ($ids) => DB::table('erp_inventory_transaction_items as m')
+            ->join('erp_inventory_transactions as t', 't.id', '=', 'm.transaction_id')
+            ->whereIntegerInRaw('m.id', $ids)
+            ->whereIn('m.source_type', ['shipment_packing_operation', 'shipment_packing_material_reversal'])
+            ->where(fn ($q) => $q->whereNotNull('t.reversed_at')->orWhere('m.source_type', 'shipment_packing_material_reversal'))
+            ->orderBy('m.id')->lockForUpdate()->get(['m.*', 't.transaction_type', 't.posting_status',
+                't.source_type as header_type', 't.source_id as anchor_id'])->keyBy('id');
+        $movements = $read(array_keys($movementCosts));
+        if ($movements->isEmpty()) return [];
+        $materials = ShipmentPackingMaterial::query()->whereIntegerInRaw('id', $movements->pluck('source_item_id'))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        // 上游只传受影响的出库时，沿已冻结的撤销明细 ID 一次补齐对应入库。
+        $missing = $materials->pluck('usage_snapshot.reversal_transaction_item_id')->filter()->diff($movements->keys());
+        if ($missing->isNotEmpty()) $movements = $movements->union($read($missing));
+        $outbounds = $movements->where('source_type', 'shipment_packing_operation');
+        $derived = [];
+        foreach ($movements->where('source_type', 'shipment_packing_material_reversal') as $reversal) {
+            $material = $materials->get($reversal->source_item_id);
+            $usage = $material?->usage_snapshot;
+            $outbound = $outbounds->pull((int) $material?->inventory_transaction_item_id);
+            if (! $material || ! $outbound || ($usage['status'] ?? null) !== 'revoked' || ($usage['mode'] ?? null) !== 'actual_report'
+                || (int) ($usage['reversal_transaction_item_id'] ?? 0) !== (int) $reversal->id
+                || (int) ($usage['reversal_transaction_id'] ?? 0) !== (int) $reversal->transaction_id
+                || (int) $material->inventory_transaction_id !== (int) $outbound->transaction_id
+                || $reversal->transaction_type !== SalesInventoryPosting::PACKING_ACTUAL_MATERIAL_REVERSAL
+                || $outbound->transaction_type !== 'shipment_packing_material_outbound'
+                || $outbound->posting_status !== 'posted' || $reversal->posting_status !== 'posted'
+                || $outbound->header_type !== 'shipment_packing_material' || $reversal->header_type !== $outbound->header_type
+                || (int) $outbound->anchor_id !== (int) $reversal->anchor_id
+                || (int) $outbound->source_item_id !== (int) $material->id || (int) $material->item_id !== (int) $outbound->item_id
+                || (int) $outbound->source_id !== (int) $material->operation_id || (int) $reversal->source_id !== (int) $material->operation_id) {
+                $this->fail('包装材料撤销与原出库的来源不一致。');
+            }
+            if ((int) $outbound->item_id !== (int) $reversal->item_id || (int) $outbound->unit_id !== (int) $reversal->unit_id
+                || (int) $outbound->warehouse_id !== (int) $reversal->warehouse_id || (int) $outbound->location_id !== (int) $reversal->location_id
+                || (int) $outbound->material_lot_id !== (int) $reversal->material_lot_id || (string) $outbound->batch_no !== (string) $reversal->batch_no
+                || bccomp((string) $reversal->change_qty, '0', 8) <= 0 || bccomp((string) $reversal->cost_amount, '0', 4) < 0
+                || bccomp((string) $material->base_qty, (string) $reversal->change_qty, 8) !== 0
+                || bccomp((string) $reversal->change_qty, bcsub('0', (string) $outbound->change_qty, 8), 8) !== 0
+                || bccomp((string) $reversal->cost_amount, bcsub('0', (string) $outbound->cost_amount, 4), 4) !== 0
+                || bccomp((string) $movementCosts[$outbound->id], '0', 4) > 0) {
+                $this->fail('包装材料撤销与原出库的物料、库存批次、数量或金额不一致。');
+            }
+            $derived[$reversal->id] = bcsub('0', (string) $movementCosts[$outbound->id], 4);
+        }
+        if ($outbounds->isNotEmpty()) $this->fail('已撤销的包装材料缺少对应的原批次冲回明细。');
         return $derived;
     }
 
@@ -356,7 +412,10 @@ class PurchaseCostSalesProjectionService
             if ($movement->source_type === 'shipment_packing_operation') {
                 $material = DB::table('erp_shipment_packing_materials')->where('inventory_transaction_item_id', $movement->id)->lockForUpdate()->first();
                 if (! $material || (int) $material->id !== (int) $movement->source_item_id) $this->fail('包装材料耗用缺少对应的实际成本快照。');
-                $this->write('erp_shipment_packing_materials', $material, ['cost_amount_snapshot' => $cost], $evidence);
+                $usage = json_decode($material->usage_snapshot ?: '{}', true, 512, JSON_THROW_ON_ERROR);
+                $this->write('erp_shipment_packing_materials', $material, [
+                    'cost_amount_snapshot' => ($usage['status'] ?? null) === 'revoked' ? '0.0000' : $cost,
+                ], $evidence);
             }
             if ($movement->source_type === 'aftersales_reship') {
                 $rows = DB::table('erp_aftersales_reship_items')->where('transaction_item_id', $movement->id)->orderBy('id')->lockForUpdate()->get();

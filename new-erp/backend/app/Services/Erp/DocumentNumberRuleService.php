@@ -34,7 +34,14 @@ class DocumentNumberRuleService
     public function businessTypes(): array
     {
         return collect(config('erp_document_numbers.business_types', []))
-            ->map(fn ($label, $code) => ['code' => $code, 'label' => $label])
+            ->map(function ($label, $code) {
+                $defaults = config("erp_document_numbers.default_rules.$code");
+                $defaults['date_format'] = $this->formatCode($defaults['date_format']);
+                return [
+                    'code' => $code, 'label' => $label, 'defaults' => $defaults,
+                    'prefix_variants' => config("erp_document_numbers.prefix_variants.$code", []),
+                ];
+            })
             ->values()->all();
     }
 
@@ -165,10 +172,15 @@ class DocumentNumberRuleService
         };
         $current = (int) (DocumentNumber::where('document_type', $rule->document_type)
             ->whereDate('number_date', $numberDate)->value('current_sequence') ?? 0);
+        // 历史默认名称按当前字典显示，编辑时仍回传原始值，避免顺带覆盖名称。
+        $displayName = $rule->name === config("erp_document_numbers.legacy_rule_names.{$rule->document_type}")
+            ? config("erp_document_numbers.default_rules.{$rule->document_type}.name", $rule->name)
+            : $rule->name;
         return [
             'id' => $rule->id, 'document_type' => $rule->document_type,
             'business_type_label' => config("erp_document_numbers.business_types.{$rule->document_type}", $rule->document_type),
-            'name' => $rule->name, 'prefix' => $rule->prefix,
+            'name' => $rule->name, 'display_name' => $displayName, 'prefix' => $rule->prefix,
+            'prefix_variants' => config("erp_document_numbers.prefix_variants.{$rule->document_type}", []),
             'date_format' => $this->formatCode((string) $rule->date_format),
             'sequence_length' => (int) $rule->sequence_length, 'reset_cycle' => $rule->reset_cycle,
             'enabled' => (bool) $rule->enabled, 'current_sequence' => $current,

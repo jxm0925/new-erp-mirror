@@ -30,19 +30,22 @@ final class AftersalesReshipApplicationService
         private readonly InventoryPostingKernel $kernel,
         private readonly InventoryAvailabilityService $availability,
         private readonly AftersalesCaseApplicationService $cases,
+        private readonly SystemSettingService $settings,
     ) {}
 
     /** 在处理新增事务内创建待出库补发单；itemRows 已含快照。 */
     public function createDraft(AftersalesCase $case, AftersalesAction $action, array $itemRows, object $actor): AftersalesReship
     {
-        $snap = $case->customer_snapshot ?: [];
+        $receiver = $this->cases->orderReceiver($case->order()->firstOrFail());
+        // 订单的收货字段可能长于补发单。超长值只在出库表单完整回显供人工修正，建草稿时不可截断地址。
+        foreach (['receiver_name' => 80, 'receiver_phone' => 40, 'receiver_address' => 300] as $field => $limit) {
+            if (mb_strlen((string) $receiver[$field]) > $limit) $receiver[$field] = null;
+        }
         $reship = AftersalesReship::create([
             'reship_no' => $this->numbers->next('aftersales_reship', 'ASD'),
             'case_id' => $case->id, 'action_id' => $action->id, 'sales_order_id' => $case->sales_order_id,
             'status' => 'pending',
-            'receiver_name' => $snap['name'] ?? null,
-            'receiver_phone' => $snap['phone'] ?? null,
-            'receiver_address' => $snap['address'] ?? null,
+            ...$receiver,
             'created_by_legacy_id' => (int) $actor->legacy_id,
         ]);
         foreach ($itemRows as $row) {
@@ -106,6 +109,7 @@ final class AftersalesReshipApplicationService
     public function ship(int $id, array $payload, object $actor): AftersalesReship
     {
         return DB::transaction(function () use ($id, $payload, $actor): AftersalesReship {
+            $rules = $this->settings->aftersalesRules();
             $reship = AftersalesReship::query()->findOrFail($id);
             $case = $this->cases->lockCase($reship->case_id);
             $action = AftersalesAction::query()->whereKey($reship->action_id)->lockForUpdate()->firstOrFail();
@@ -118,6 +122,8 @@ final class AftersalesReshipApplicationService
             $reship->setRelation('case', $case)->setRelation('action', $action);
             [$allowed, $reason] = $this->canShip($reship);
             if (! $allowed) throw ValidationException::withMessages(['reship' => $reason]);
+            $package = array_key_exists('package_method', $payload) ? $payload['package_method'] : $reship->package_method;
+            $this->cases->assertOptions(['package_method' => $package], $rules, $reship);
 
             $items = $reship->items()->lockForUpdate()->get()->keyBy('id');
             if ($items->isEmpty()) throw ValidationException::withMessages(['items' => '补发单没有明细。']);
@@ -215,7 +221,7 @@ final class AftersalesReshipApplicationService
                 'receiver_name' => $payload['receiver_name'] ?? $reship->receiver_name,
                 'receiver_phone' => $payload['receiver_phone'] ?? $reship->receiver_phone,
                 'receiver_address' => $payload['receiver_address'] ?? $reship->receiver_address,
-                'package_count' => $payload['package_count'] ?? null, 'package_method' => $payload['package_method'] ?? null,
+                'package_count' => $payload['package_count'] ?? null, 'package_method' => $package,
                 'shipped_by_legacy_id' => (int) $actor->legacy_id,
                 'inventory_transaction_id' => $transaction->id,
             ]);

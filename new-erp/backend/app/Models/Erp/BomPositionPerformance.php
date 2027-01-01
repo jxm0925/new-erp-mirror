@@ -8,7 +8,8 @@ class BomPositionPerformance extends MasterModel
     public const MODES = ['inherit', 'override', 'zero'];
 
     protected $table = 'erp_bom_position_performance';
-    protected $casts = ['bom_id' => 'integer', 'operation_id' => 'integer', 'occurrence' => 'integer'];
+    protected $casts = ['bom_id' => 'integer', 'operation_id' => 'integer', 'occurrence' => 'integer',
+        'pricing_mode' => 'string', 'fixed_unit_price' => 'decimal:4'];
 
     public function bom() { return $this->belongsTo(Bom::class, 'bom_id')->withTrashed(); }
     public function operation() { return $this->belongsTo(ProductionOperation::class, 'operation_id'); }

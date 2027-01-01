@@ -1,10 +1,45 @@
 <template>
-  <el-table :data="rows" border size="mini" class="combat-table" :empty-text="emptyText">
+  <div v-if="coaching" class="coaching-list">
+    <div v-if="!rows.length" class="daily-muted">{{ emptyText }}</div>
+    <article v-for="row in rows" :key="row.priority" class="coaching-card">
+      <div v-for="col in columns" :key="col.key" class="coaching-field">
+        <span class="daily-muted">{{ col.label }}</span>
+        <el-tag v-if="col.key === 'priority'" size="small" type="success" effect="plain">{{ row.priority }}</el-tag>
+        <span v-else-if="col.money && !showMoney" class="daily-muted">未提供</span>
+        <span v-else-if="!canEdit(col, row)" :class="{ 'tab-num': col.money }">{{ formatDisplay(col, row[col.key], row) }}</span>
+        <el-select
+          v-else-if="col.options"
+          :value="row[col.key]"
+          size="mini"
+          clearable
+          filterable
+          :allow-create="!col.strict"
+          :aria-label="col.label"
+          @input="setField(row, col, $event)"
+        >
+          <el-option v-for="v in fieldOptions(col, row)" :key="v" :value="v" :label="fieldLabel(col, row, v)" />
+        </el-select>
+        <el-input
+          v-else
+          :value="row[col.key]"
+          size="mini"
+          :type="col.money ? 'number' : 'textarea'"
+          :autosize="col.money ? false : { minRows: 1, maxRows: 5 }"
+          :min="col.money ? 0 : undefined"
+          :aria-label="col.label"
+          maxlength="500"
+          @input="setField(row, col, $event)"
+        />
+      </div>
+      <div v-if="$scopedSlots.advice" class="coaching-advice"><slot name="advice" :row="row" /></div>
+    </article>
+  </div>
+  <el-table v-else :data="rows" border size="mini" class="combat-table" :empty-text="emptyText">
     <el-table-column
       v-for="col in columns"
       :key="col.key"
       :label="col.label"
-      :fixed="col.fixed ? 'left' : false"
+      :class-name="col.fixed ? 'combat-sticky-left' : ''"
       :min-width="columnWidth(col)"
       :align="col.money ? 'right' : 'left'"
     >
@@ -62,7 +97,7 @@
     <el-table-column v-if="$scopedSlots.advice" label="AI 建议" min-width="200">
       <template slot-scope="{ row }"><slot name="advice" :row="row" /></template>
     </el-table-column>
-    <el-table-column v-if="removable && editable" label="操作" width="64" align="center" fixed="right">
+    <el-table-column v-if="removable && editable" label="操作" width="64" align="center" class-name="combat-sticky-right">
       <template slot-scope="{ row }"><el-button type="text" size="mini" @click="$emit('remove', row)">移除</el-button></template>
     </el-table-column>
   </el-table>
@@ -85,6 +120,7 @@ export default {
     rows: { type: Array, required: true },
     columns: { type: Array, required: true },
     editable: Boolean,
+    coaching: Boolean,
     showMoney: Boolean,
     removable: Boolean,
     suggestions: Object,
@@ -157,6 +193,57 @@ export default {
 </script>
 
 <style scoped>
+.coaching-card {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #008b4b;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 13px;
+}
+.coaching-card + .coaching-card {
+  margin-top: 12px;
+}
+.coaching-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.coaching-field .el-tag {
+  justify-self: start;
+}
+.coaching-field .el-select {
+  width: 100%;
+}
+.coaching-field ::v-deep .el-textarea__inner {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 12px;
+  resize: vertical;
+}
+.coaching-advice {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.coaching-advice:empty {
+  display: none;
+}
+@media (max-width: 820px) {
+  .coaching-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .coaching-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .grid-customer-link {
   padding: 0;
   white-space: normal;

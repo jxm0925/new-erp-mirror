@@ -32,11 +32,12 @@ class SalesOrderSnapshotService
         $addressSupplied = array_key_exists('full_address', $payload) || array_key_exists('address', $payload);
         $enteredAddress = trim((string) (array_key_exists('full_address', $payload) ? $payload['full_address'] : ($payload['address'] ?? '')));
         $structured = array_key_exists('shipping_region_id', $payload) || array_key_exists('shipping_detail_address', $payload);
+        $existingRegionId = $current?->shipping_address_snapshot['region_id'] ?? null;
         $shipping = null;
         if ($structured) {
             // 先按地区字典生成权威地址，确保新客户查重与最终订单使用同一份地址。
             $shipping = $this->customerDetails->shippingAddress(
-                $payload['shipping_region_id'] ?? null, (string) ($payload['shipping_detail_address'] ?? ''), $enteredAddress
+                $payload['shipping_region_id'] ?? null, (string) ($payload['shipping_detail_address'] ?? ''), $enteredAddress, $existingRegionId
             );
             $enteredAddress = (string) $shipping['full_address'];
         }
@@ -95,7 +96,9 @@ class SalesOrderSnapshotService
         $useAddressRecord = $address && !$structured && (!$addressSupplied || $enteredAddress === trim((string) $address->full_address));
         if ($useAddressRecord) {
             // 仅指定地址簿 ID 时直接取该客户的启用记录，保留街道门牌与完整地址的区别。
-            if ($address->region_id) $this->customerDetails->shippingAddress((int) $address->region_id, (string) $address->detail_address);
+            if ($address->region_id) {
+                $this->customerDetails->shippingAddress((int) $address->region_id, (string) $address->detail_address, existingRegionId: $existingRegionId);
+            }
             $shipping = $address->only(['region_id', 'country', 'province', 'city', 'district', 'detail_address', 'full_address']);
             // 历史纯文本记录的 detail_address 常是完整地址，补选地区后不能重复拼接。
             if (!$address->region_id) {
@@ -125,7 +128,7 @@ class SalesOrderSnapshotService
                 if ($address && $this->customerDetails->matchesAddress($address, $regionId, $detail, $receiver, $phone)) {
                     $addressId = $address->id;
                 } elseif ($canSyncAddress) {
-                    $addressId = $this->customerDetails->syncAddress($customer, $regionId, $detail, $receiver, $phone, $actor)->id;
+                    $addressId = $this->customerDetails->syncAddress($customer, $regionId, $detail, $receiver, $phone, $actor, $existingRegionId)->id;
                 } elseif ($address) {
                     $addressId = null;
                 }
@@ -164,14 +167,12 @@ class SalesOrderSnapshotService
         $channel = !empty($payload['sales_channel_id'])
             ? SalesChannel::query()->where('status', 'enabled')->findOrFail($payload['sales_channel_id'])
             : ($current?->salesChannel ?? SalesChannel::query()->where('status', 'enabled')->where('is_default', true)->orderBy('sort')->firstOrFail());
-        $policy = !empty($payload['funding_policy_id'])
-            ? SalesFundingPolicy::query()->where('status', 'enabled')->findOrFail($payload['funding_policy_id'])
-            : SalesFundingPolicy::query()
-                ->where('status', 'enabled')
-                ->where('policy_type', 'full_prepay')
-                ->orderByRaw('CASE WHEN policy_code = ? THEN 0 ELSE 1 END', ['FULL_PREPAY'])
-                ->orderBy('id')
-                ->firstOrFail();
+        // 仅缺少原条款时回退到全局默认，避免保存旧草稿时因默认切换而意外授信。
+        $policyId = $payload['funding_policy_id'] ?? $current?->funding_policy_id;
+        $policy = SalesFundingPolicy::query()->where('status', 'enabled')
+            ->when($policyId, fn ($query) => $query->whereKey($policyId))
+            ->orderByDesc('is_default')->orderBy('id')->sharedLock()->first();
+        if (!$policy) throw ValidationException::withMessages(['funding_policy_id' => '请先选择启用中的付款条件。']);
         $paymentMethodValue = $payload['payment_method_id'] ?? $payload['pay_type'] ?? null;
         abort_if(blank($paymentMethodValue), 422, '请选择正式付款方式');
         $paymentMethod = $this->paymentMethods->resolveForSales($paymentMethodValue);
@@ -237,7 +238,8 @@ class SalesOrderSnapshotService
             $updates['pay_type'] = $method->method_code;
         }
         if ($order->funding_policy_id) {
-            $policy = SalesFundingPolicy::query()->where('status', 'enabled')->findOrFail($order->funding_policy_id);
+            $policy = SalesFundingPolicy::query()->where('status', 'enabled')->sharedLock()->find($order->funding_policy_id);
+            if (!$policy) throw ValidationException::withMessages(['funding_policy_id' => '付款条件已停用，请重新选择后确认。']);
             $updates['funding_policy_snapshot'] = self::buildFundingTermsSnapshot($policy, (string) ($order->final_receivable_amount ?: $order->total_amount));
             // 正式确认重新冻结付款条件时，保留销售已与客户约定的定金，不被默认比例覆盖。
             $agreedDeposit = data_get($order->funding_policy_snapshot, 'agreed_deposit_amount');

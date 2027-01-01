@@ -19,6 +19,15 @@ export const parseSystemArray = value => {
   } catch (_) { return [] }
 }
 
+// 选择列表和已选回显共用同一响应解析，兼容直接分页、data 包裹分页与选项数组。
+export function recordPickerPage(response) {
+  const body = response?.data ?? response
+  const page = Array.isArray(body?.data) ? body : body?.data ?? body
+  const rows = Array.isArray(page) ? page : page?.data ?? page?.items
+  if (!Array.isArray(rows)) throw new Error('选择列表响应格式不正确')
+  return { rows, total: Number(page.total ?? page.meta?.total ?? response?.total ?? response?.meta?.total ?? rows.length) }
+}
+
 // Tree mode is explicit for organization selectors. Orphan historic nodes stay
 // visible, and malformed cycles cannot recurse indefinitely or hide every node.
 export const departmentTree = (rows, excludedId = null) => {

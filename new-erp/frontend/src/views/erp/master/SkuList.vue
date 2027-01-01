@@ -157,8 +157,7 @@
             </template>
           </el-table-column>
 
-          <!-- 所属商品 (Product) -->
-          <el-table-column label="所属商品 (Product)" min-width="210" show-overflow-tooltip>
+          <el-table-column label="所属商品" min-width="210" show-overflow-tooltip>
             <template slot-scope="{ row }">
               <div v-if="row.product" class="product-cell">
                 <span class="code-mono product-code-tag">{{ row.product.product_code }}</span>

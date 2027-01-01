@@ -3,6 +3,7 @@
 namespace App\Services\Erp\Inventory;
 
 use App\Models\Erp\Item;
+use App\Services\Erp\CuttingQuantityCalculator;
 use App\Services\Erp\MaterialPhysicalService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +20,7 @@ class StockMeasureService
     {
         $ids = collect($itemIds)->filter()->map(fn ($id) => (int) $id)->unique()->values();
         if ($ids->isEmpty()) return [];
-        return Item::query()->with('unit')->whereIn('id', $ids)->get()->mapWithKeys(fn (Item $item) => [(int) $item->id => $this->profile($item)])
+        return Item::query()->with('unit.standardUnit')->whereIn('id', $ids)->get()->mapWithKeys(fn (Item $item) => [(int) $item->id => $this->profile($item)])
             ->filter()->all();
     }
 
@@ -27,25 +28,23 @@ class StockMeasureService
     {
         $mode = $item->cuttingMode();
         if (! in_array($mode, ['length', 'sheet'], true)) return null;
-        $unit = app(\App\Services\Erp\UnitConversionDomainService::class)->canonicalUnit($item->loadMissing('unit.standardUnit')->unit);
-        $code = strtoupper(trim((string) ($unit?->unit_code)));
-        $symbol = strtoupper(str_replace(['²', '㎡', '^'], ['2', 'M2', ''], trim((string) ($unit?->symbol ?: $unit?->unit_symbol))));
-        $kind = match (true) {
-            $code === 'M' || $symbol === 'M' => 'm',
-            in_array($code, ['M2', 'SQM', 'SQUAREMETRE'], true) || in_array($symbol, ['M2', '平方米'], true) => 'm2',
-            $code === 'ROOT' || $symbol === '根' => 'root',
-            $code === 'SHEET' || $symbol === '张' => 'sheet',
-            default => null,
-        };
+        $spec = $item->cuttingSpec();
+        $kind = CuttingQuantityCalculator::geometryKind($spec['cutting_measure_role']);
         $standard = (float) $item->standard_stock_length_mm > 0 ? (float) $item->standard_stock_length_mm : null;
-        return ['mode' => $mode, 'kind' => $kind, 'standard_length_mm' => $standard, 'physical' => $item->materialManagementMode() === 'physical'];
+        $profile = $spec + ['mode' => $mode, 'kind' => $kind, 'standard_length_mm' => $standard, 'physical' => $item->materialManagementMode() === 'physical'];
+        // 档案面积用于数量管理与收货建议。实物及余料的库存面积仍以真实记录为准。
+        if ($mode === 'sheet') {
+            $profile['area_per_sheet_m2'] = isset($spec['standard_sheet_length_mm'], $spec['standard_sheet_width_mm'])
+                ? (float) $spec['standard_sheet_length_mm'] * (float) $spec['standard_sheet_width_mm'] / 1000000 : null;
+        }
+        return $profile;
     }
 
-    /** 管材每个库存单位的米数：按根的取批次实际长度，没有就取物料标准长度；按米的就是 1。 */
+    /** 定长件优先批次实测长度，长度计量单位按档案折合米。 */
     public function metersPerUnit(?array $profile, ?object $lot): ?float
     {
         if (! $profile || $profile['mode'] !== 'length') return null;
-        if ($profile['kind'] === 'm') return 1.0;
+        if ($profile['kind'] === 'm') return (float) CuttingQuantityCalculator::metricFactor($profile);
         if ($profile['kind'] !== 'root') return null;
         $mm = $lot && (float) $lot->cut_length_mm > 0 ? (float) $lot->cut_length_mm : $profile['standard_length_mm'];
         return $mm ? $mm / 1000 : null;
@@ -67,14 +66,24 @@ class StockMeasureService
         $balances = $balances->filter(fn ($b) => isset($profiles[(int) $b->item_id]));
         if ($balances->isEmpty()) return [];
         $lots = $this->lots($balances->pluck('material_lot_id'));
-        $sheetBalanceIds = $balances->filter(fn ($b) => $profiles[(int) $b->item_id]['mode'] === 'sheet')->pluck('id')->map(fn ($id) => (int) $id)->all();
-        $areas = [];
-        if ($sheetBalanceIds) {
+        $pieceIds = $balances->filter(function ($balance) use ($profiles) {
+            $profile = $profiles[(int) $balance->item_id];
+            return $profile['mode'] === 'sheet' || ($profile['physical'] && $profile['kind'] === 'root');
+        })->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $measures = [];
+        if ($pieceIds) {
             DB::table('erp_material_physicals as p')->join('erp_material_holdings as h', 'h.id', '=', 'p.current_holding_id')
-                ->whereIn('h.inventory_balance_id', $sheetBalanceIds)->where('h.position_type', 'WAREHOUSE')->where('p.status', 'AVAILABLE')
-                ->get(['h.inventory_balance_id', 'p.shape', 'p.dimensions'])
-                ->each(function ($row) use (&$areas) {
-                    $areas[(int) $row->inventory_balance_id] = ($areas[(int) $row->inventory_balance_id] ?? 0) + $this->area($row->shape, $row->dimensions);
+                ->whereIn('h.inventory_balance_id', $pieceIds)->where('h.position_type', 'WAREHOUSE')->where('h.status', 'ACTIVE')->where('p.status', 'AVAILABLE')
+                ->get(['h.inventory_balance_id', 'p.item_id', 'p.shape', 'p.dimensions'])
+                ->each(function ($row) use (&$measures, $profiles) {
+                    $id = (int) $row->inventory_balance_id;
+                    $dimensions = json_decode((string) $row->dimensions, true) ?: [];
+                    $measure = ($profiles[(int) $row->item_id]['mode'] ?? null) === 'length'
+                        ? (float) ($dimensions['length_mm'] ?? 0) / 1000 : $this->area($row->shape, $dimensions);
+                    $measures[$id] ??= ['count' => 0, 'total' => 0.0, 'per' => $measure];
+                    $measures[$id]['count']++;
+                    if ($measures[$id]['per'] !== $measure || $measure <= 0) $measures[$id]['per'] = null;
+                    $measures[$id]['total'] = $measure > 0 && $measures[$id]['total'] !== null ? $measures[$id]['total'] + $measure : null;
                 });
         }
         $out = [];
@@ -83,15 +92,34 @@ class StockMeasureService
             $lot = $b->material_lot_id ? $lots->get((int) $b->material_lot_id) : null;
             $row = ['mode' => $profile['mode'], 'kind' => $profile['kind'], 'material_form' => $lot?->material_form,
                 'lot_id' => $lot ? (int) $lot->id : null, 'lot_length_mm' => $lot && (float) $lot->cut_length_mm > 0 ? (float) $lot->cut_length_mm : null];
-            if ($profile['mode'] === 'length') {
+            $onHand = (float) $b->quantity_on_hand;
+            $available = (float) $b->quantity_available;
+            $pieces = $measures[(int) $b->id] ?? null;
+            if ($profile['mode'] === 'length' && $profile['physical'] && $profile['kind'] === 'root') {
+                // 同批次实物长度可以不同，不能用档案标准长度覆盖实测结果。
+                $row += ['per_unit_m' => $pieces['per'] ?? null,
+                    'length_m' => $onHand == 0 ? 0 : ($pieces && $pieces['count'] == $onHand ? $pieces['total'] : null),
+                    'available_length_m' => $available == 0 ? 0 : ($pieces && $pieces['count'] == $available ? $pieces['total'] : null)];
+            } elseif ($profile['mode'] === 'length') {
                 $per = $this->metersPerUnit($profile, $lot);
                 $row += ['per_unit_m' => $per,
-                    'length_m' => $per === null ? null : round((float) $b->quantity_on_hand * $per, 4),
-                    'available_length_m' => $per === null ? null : round((float) $b->quantity_available * $per, 4)];
+                    'length_m' => $per === null ? null : round($onHand * $per, 8),
+                    'available_length_m' => $per === null ? null : round($available * $per, 8)];
             } else {
-                $area = $profile['kind'] === 'm2' ? (float) $b->quantity_on_hand : ($areas[(int) $b->id] ?? 0);
-                $row += ['area_m2' => round($area, 4),
-                    'available_area_m2' => $profile['kind'] === 'm2' ? round((float) $b->quantity_available, 4) : null];
+                if ($profile['kind'] === 'm2') {
+                    $factor = (float) CuttingQuantityCalculator::metricFactor($profile);
+                    $area = round($onHand * $factor, 8);
+                    $availableArea = round($available * $factor, 8);
+                } elseif ($pieces || $profile['physical']) {
+                    // 逐张实物大小可能不同，部分锁定且无法定位到具体板时不能按张数比例推算。
+                    $area = $pieces && $pieces['count'] == $onHand ? $pieces['total'] : null;
+                    $availableArea = $pieces && $pieces['count'] == $available ? $pieces['total'] : null;
+                } else {
+                    $perSheet = $lot?->material_form === 'REMNANT' || $profile['kind'] !== 'sheet' ? null : $profile['area_per_sheet_m2'];
+                    $area = $perSheet === null ? null : $onHand * $perSheet;
+                    $availableArea = $perSheet === null ? null : $available * $perSheet;
+                }
+                $row += ['area_m2' => $onHand == 0 ? 0 : $area, 'available_area_m2' => $available == 0 ? 0 : $availableArea];
             }
             $out[(int) $b->id] = $row;
         }
@@ -128,7 +156,7 @@ class StockMeasureService
         $present = function ($row) use ($item) {
             $d = json_decode((string) $row->dimensions, true) ?: [];
             return ['id' => (int) $row->id, 'physical_no' => $row->physical_no, 'shape' => $row->shape, 'dimensions' => $d, 'status' => $row->status,
-                'area_m2' => round($this->area($row->shape, $d), 4), 'material_form' => $row->material_form, 'batch_no' => $row->batch_no,
+                'area_m2' => round($this->area($row->shape, $d), 8), 'material_form' => $row->material_form, 'batch_no' => $row->batch_no,
                 'length_m' => $item->cuttingMode() === 'length' ? bcdiv((string) ($d['length_mm'] ?? '0'), '1000', 8) : null,
                 'inventory_qty' => app(MaterialPhysicalService::class)->inventoryQuantity($item, $row),
                 'warehouse_id' => (int) $row->warehouse_id, 'warehouse_name' => $row->warehouse_name,
@@ -176,7 +204,7 @@ class StockMeasureService
             $this->log('material_physical_dimensions', 'erp_material_physicals', $id,
                 ['physical_no' => $physical->physical_no, 'shape' => $physical->shape, 'dimensions' => $old],
                 ['physical_no' => $physical->physical_no, 'shape' => 'RECTANGLE', 'dimensions' => $new], $data['reason'] ?? null, $actor);
-            return ['id' => $id, 'physical_no' => $physical->physical_no, 'dimensions' => $new, 'area_m2' => round($this->area('RECTANGLE', $new), 4),
+            return ['id' => $id, 'physical_no' => $physical->physical_no, 'dimensions' => $new, 'area_m2' => round($this->area('RECTANGLE', $new), 8),
                 'business_version' => (int) $physical->business_version + 1];
         });
     }
@@ -217,8 +245,9 @@ class StockMeasureService
     private function mm($value, string $field): string
     {
         $value = trim((string) $value);
-        if (! preg_match('/^\d{1,8}(?:\.\d{1,2})?$/', $value) || bccomp($value, '0', 2) <= 0) $this->fail($field, '尺寸必须大于 0（单位毫米），最多两位小数。');
-        return bcadd($value, '0', 2);
+        $scale = str_ends_with($field, 'thickness_mm') ? 3 : 2;
+        if (! preg_match('/^\d{1,8}(?:\.\d{1,'.$scale.'})?$/D', $value) || bccomp($value, '0', $scale) <= 0) $this->fail($field, "尺寸必须大于 0（单位毫米），最多 {$scale} 位小数。");
+        return bcadd($value, '0', $scale);
     }
 
     private function log(string $action, string $table, int $id, array $old, array $new, ?string $reason, object $actor): void

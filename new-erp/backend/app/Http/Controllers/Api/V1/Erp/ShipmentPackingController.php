@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
 use App\Models\Erp\InventoryBalance;
+use App\Models\Erp\ItemCategory;
 use App\Models\Erp\SalesShipment;
 use App\Models\Erp\SalesShipmentLine;
 use App\Models\Erp\ShipmentPackingOperation;
@@ -12,11 +13,16 @@ use App\Models\Erp\TechnicalDrawingUsage;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\ItemManagementScopeService;
+use App\Services\Erp\Manufacturing\OrderBrief;
 use App\Services\Erp\Manufacturing\WorkshopReferenceService;
 use App\Services\Erp\PendingShipmentWorkerQuery;
 use App\Services\Erp\SalesOrderVisibilityService;
+use App\Services\Erp\ShipmentOperationCapabilities;
 use App\Services\Erp\ShipmentOutboundApplicationService;
+use App\Services\Erp\ShipmentPackingActualMaterialService;
 use App\Services\Erp\ShipmentPackingApplicationService;
+use App\Services\Erp\ShipmentPackingMaterialUsagePolicy;
+use App\Services\Erp\ShipmentPackingReadContext;
 use App\Services\Erp\ProductionMediaService;
 use App\Services\Erp\OperationNoteService;
 use App\Services\Erp\ShipmentPickTaskService;
@@ -43,24 +49,36 @@ class ShipmentPackingController extends Controller
         $shipment = $this->visibleShipment($id, $actor, true);
         $laborFilters = $this->laborFilters($request);
         $operations = $shipment->packingOperations()->orderBy('package_id')->orderBy('sequence')->paginate($this->pageSize($request));
-        $operations->setCollection($operations->getCollection()->map(fn ($op) => $service->projection($op, (int) $actor->legacy_id,
-            $request->integer('labor_operation_id') === (int) $op->id ? $laborFilters : [])));
-        $packages = $shipment->packages()->orderBy('id')->paginate($this->pageSize($request), ['*'], 'packages_page');
+        $actorId = (int) $actor->legacy_id;
+        $facts = new ShipmentPackingReadContext($operations->getCollection(), $actorId, true);
+        $previews = app(ShipmentWorkstationService::class)->operationPreviews($operations->getCollection(), $facts, $actor);
+        $operations->setCollection($operations->getCollection()->map(fn ($op) => ($request->integer('labor_operation_id') === (int) $op->id
+            ? $service->projection($op, $actorId, $laborFilters) : $service->listProjection($op, $actorId, $facts))
+            + ['station' => ShipmentWorkstationService::stationFor($op), 'next_step' => $previews[$op->id] ?? null]));
+        $packagesQuery = $shipment->packages()->with(['packingContents' => fn ($q) => $q->current()])->orderBy('id');
+        $packages = (clone $packagesQuery)->paginate($this->pageSize($request), ['*'], 'packages_page');
         $packages->setCollection($packages->getCollection()->map(fn ($row) => [
             'id' => (int) $row->id, 'package_no' => $row->package_no, 'package_status' => $row->package_status,
             'carrier_name' => $row->carrier_name, 'tracking_no' => $row->tracking_no,
             'weight' => $row->weight, 'volume' => $row->volume,
-            'contents' => $row->packingContents()->current()->get()->map(fn ($content) => ['shipment_line_id' => $content->shipment_line_id,
+            'contents' => $row->packingContents->map(fn ($content) => ['shipment_line_id' => $content->shipment_line_id,
                 'base_qty' => $content->base_qty, 'packaging_scheme_id' => $content->packaging_scheme_id,
                 'inventory_serial_ids' => $content->serial_snapshot['inventory_serial_ids'] ?? []])->all(),
         ]));
-        // 已开工或已发出的包裹重设时原样保留，前端只读显示、不再提交
+        // 首道包装前的作业均已完成且后续尚未开工时可续包，旧接口继续返回 water_test_passed。
         $locked = $request->boolean('plan') ? $service->keptPackageIds($shipment) : [];
-        $plan = $request->boolean('plan') ? $shipment->packages()->where('package_status', '!=', 'cancelled')->orderBy('id')->get()->map(fn ($row) => [
+        $resumable = $request->boolean('plan') ? $service->completedWaterPackages($shipment) : collect();
+        $prePackages = $resumable->pluck('id')->all();
+        $inspected = $resumable->filter(fn ($pkg) => $pkg->packingOperations->contains(fn ($op) => $op->status === 'COMPLETED'
+            && ShipmentOperationCapabilities::supportsInspectComplete($op) && $op->quality_result === 'passed'))->pluck('id')->all();
+        $locked = array_diff($locked, $prePackages);
+        $plan = $request->boolean('plan') ? $packagesQuery->where('package_status', '!=', 'cancelled')->get()->map(fn ($row) => [
             'id' => (int) $row->id, 'locked' => in_array((int) $row->id, $locked, true), 'package_status' => $row->package_status,
+            'pre_packing_completed' => in_array((int) $row->id, $prePackages, true),
+            'water_test_passed' => in_array((int) $row->id, $inspected, true),
             'package_no' => $row->package_no, 'carrier_name' => $row->carrier_name, 'tracking_no' => $row->tracking_no,
             'weight' => $row->weight, 'volume' => $row->volume,
-            'contents' => $row->packingContents()->current()->get()->map(fn ($content) => ['shipment_line_id' => (int) $content->shipment_line_id,
+            'contents' => $row->packingContents->map(fn ($content) => ['shipment_line_id' => (int) $content->shipment_line_id,
                 'base_qty' => (float) $content->base_qty, 'packaging_scheme_id' => $content->packaging_scheme_id,
                 'inventory_serial_ids' => $content->serial_snapshot['inventory_serial_ids'] ?? []])->all(),
         ])->all() : null;
@@ -123,17 +141,31 @@ class ShipmentPackingController extends Controller
         return response()->json(['data' => $query->detail($id, (int) $actor->legacy_id)]);
     }
 
-    public function workstations(Request $request, \App\Services\Erp\ShipmentWorkstationService $workstations)
+    private const OPERATION_FILTERS = [
+        'stage_id' => 'nullable|integer|min:1',
+        'operation_id' => 'nullable|integer|min:1',
+        'capability' => 'nullable|string|in:supports_inspect_complete,requires_packaging,is_dispatch_step,custom',
+    ];
+
+    public function workstations(Request $request, ShipmentWorkstationService $workstations)
     {
         $filters = $request->validate([
-            'station' => 'required|in:pick,water_test,pack,dispatch',
+            'station' => 'nullable|required_without_all:stage_id,operation_id,capability|in:pick,water_test,pack,dispatch',
             'keyword' => 'nullable|string|max:100',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',
             'include_counts' => 'nullable|boolean',
-        ]);
-        $actor = $this->authorizeStation($request, $filters['station']);
-        return response()->json(['data' => $workstations->workstations($filters['station'], $filters, $actor)]);
+            'include_quality_count' => 'nullable|boolean',
+        ] + self::OPERATION_FILTERS);
+        $station = $filters['station'] ?? '';
+        $actor = $station === '' ? $this->authorizeAny($request, ['sales_order.shipment.packing.execute',
+            'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view', 'sales_order.shipment.post',
+            'sales_order.shipment.dispatch'], '没有发货工位查看权限。') : $this->authorizeStation($request, $station);
+        // 质检按作业计数，与按单汇总的工位有重叠，不能并入 station_counts。
+        $qualityCount = $request->boolean('include_quality_count') ? $this->qualityQuery($actor, $filters['keyword'] ?? '')->count() : null;
+        $data = $workstations->workstations($station, $filters, $actor);
+        if ($qualityCount !== null) $data['quality_count'] = $qualityCount;
+        return response()->json(['data' => $data]);
     }
 
     public function workstationDetail(Request $request, string $station, int $id, ShipmentWorkstationService $workstations)
@@ -142,14 +174,12 @@ class ShipmentPackingController extends Controller
         $data = $request->validate(['operation_id' => 'nullable|integer|min:1', 'dispatch_id' => 'nullable|integer|min:1']);
         $projection = null;
         if (!empty($data['operation_id'])) {
-            $operationType = match ($station) {
-                'water_test' => 'water_test', 'pack' => 'packing', 'dispatch' => 'loading', default => null,
-            };
-            abort_unless($operationType, 422, '该工位不支持指定发货作业。');
-            $query = ShipmentPackingOperation::query()->where('shipment_operation_type_snapshot', $operationType);
+            abort_unless(in_array($station, ['water_test', 'pack', 'dispatch'], true), 422, '该工位不支持指定发货作业。');
+            $query = ShipmentPackingOperation::query();
             if ($station === 'water_test') $query->whereKey($id);
             else $query->where('shipment_id', $id);
             $operation = $query->findOrFail($data['operation_id']);
+            abort_unless(ShipmentWorkstationService::stationFor($operation) === $station, 404);
             $projection = $this->operationData($request, (int) $operation->id,
                 app(ShipmentPackingApplicationService::class), app(ShipmentOutboundApplicationService::class));
         }
@@ -207,11 +237,9 @@ class ShipmentPackingController extends Controller
     public function workstationOperationDetail(Request $request, int $id, ShipmentWorkstationService $workstations)
     {
         $this->authorizeAny($request, ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality',
-            'sales_order.shipment.packing.view', 'sales_order.shipment.view'], '没有发货作业查看权限。');
+            'sales_order.shipment.packing.view', 'sales_order.shipment.view', 'sales_order.shipment.post'], '没有发货作业查看权限。');
         $operation = ShipmentPackingOperation::query()->findOrFail($id);
-        $station = match ($operation->shipment_operation_type_snapshot) {
-            'water_test' => 'water_test', 'packing' => 'pack', 'loading' => 'dispatch', default => abort(404),
-        };
+        $station = ShipmentWorkstationService::stationFor($operation);
         $actor = $this->authorizeStation($request, $station);
         $stationId = $station === 'water_test' ? $id : (int) $operation->shipment_id;
         $projection = $this->operationData($request, $id,
@@ -266,7 +294,7 @@ class ShipmentPackingController extends Controller
 
     public function startWorkstationLoading(Request $request, int $id, ShipmentWorkstationService $workstations)
     {
-        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有装车计时权限。');
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有发运计时权限。');
         $data = $request->validate([
             'client_command_id' => 'required|string|max:100', 'expected_version' => 'required|integer|min:1',
             'package_ids' => 'nullable|array|max:200', 'package_ids.*' => 'integer|min:1|distinct',
@@ -274,26 +302,26 @@ class ShipmentPackingController extends Controller
             'confirm_kitting' => 'nullable|boolean',
             'companion_employee_ids' => 'nullable|array|max:50', 'companion_employee_ids.*' => 'integer|min:1|distinct',
         ]);
-        return response()->json(['message' => '已开始装车计时。', 'data' => $workstations->startLoading($id, $data, $actor)]);
+        return response()->json(['message' => '已开始发运计时。', 'data' => $workstations->startLoading($id, $data, $actor)]);
     }
 
     public function pauseWorkstationLoading(Request $request, int $id, ShipmentWorkstationService $workstations)
     {
-        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有装车计时权限。');
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有发运计时权限。');
         $data = $request->validate(['client_command_id' => 'required|string|max:100']);
-        return response()->json(['message' => '已暂停装车计时。', 'data' => $workstations->pauseLoading($id, $data, $actor)]);
+        return response()->json(['message' => '已暂停发运计时。', 'data' => $workstations->pauseLoading($id, $data, $actor)]);
     }
 
     public function loadingCollaborators(Request $request, int $id, ShipmentWorkstationService $workstations)
     {
-        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有维护装车协同人员的权限。');
+        $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('dispatch'), '没有维护发运协同人员的权限。');
         $data = $request->validate([
             'client_command_id' => 'required|string|max:100',
             'expected_version' => 'required|integer|min:1',
             'package_ids' => 'required|array|min:1|max:200', 'package_ids.*' => 'integer|min:1|distinct',
             'employee_legacy_ids' => 'present|array|max:50', 'employee_legacy_ids.*' => 'integer|min:1|distinct',
         ]);
-        return response()->json(['message' => '装车协同人员已更新。', 'data' => $workstations->loadingCollaborators($id, $data, $actor)]);
+        return response()->json(['message' => '发运协同人员已更新。', 'data' => $workstations->loadingCollaborators($id, $data, $actor)]);
     }
 
     public function saveSupervisorNotes(Request $request, int $id, OperationNoteService $notes)
@@ -302,7 +330,7 @@ class ShipmentPackingController extends Controller
         $shipment = $this->visibleShipment($id, $actor);
         $data = $request->validate([
             'packing_operation_id' => 'nullable|integer|min:1', 'pick_task_id' => 'nullable|integer|min:1',
-            'stage_key' => 'nullable|in:pick,water_test,packing,loading',
+            'stage_key' => 'nullable|string|max:64',
             'content' => 'present|nullable|string|max:1000',
         ]);
         $notes->saveShipmentSupervisorNote($shipment, $data, $actor);
@@ -314,6 +342,7 @@ class ShipmentPackingController extends Controller
         $actor = $this->authorizeAny($request, ShipmentWorkstationService::executionPermissions('pick'), '没有拣配移至待发区的权限。');
         $data = $request->validate([
             'client_command_id' => 'required|string|max:100',
+            'expected_version' => 'sometimes|integer|min:1',
             'staging_location_id' => 'required|integer|min:1',
             'sales_order_id' => 'nullable|integer|min:1',
             'shipment_id' => 'nullable|integer|min:1',
@@ -354,7 +383,7 @@ class ShipmentPackingController extends Controller
             'companion_employee_ids.*' => 'integer|min:1|distinct',
             'remark' => 'nullable|string|max:500',
         ]);
-        return response()->json(['message' => '已建包并开始打包计时。', 'data' => $workstations->startPacking($id, $data, $actor)]);
+        return response()->json(['message' => '已建包并开始包装计时。', 'data' => $workstations->startPacking($id, $data, $actor)]);
     }
 
     public function dispatchWorkstation(Request $request, int $id, \App\Services\Erp\ShipmentWorkstationService $workstations)
@@ -376,10 +405,42 @@ class ShipmentPackingController extends Controller
         return response()->json(['message' => '已确认发运并完成正式出库。', 'data' => $workstations->dispatchFromWorkstation($id, $data, $actor)]);
     }
 
+    private function operationQuery(string $keyword, bool $history = false)
+    {
+        $statuses = ['draft', 'pending_outbound', 'prepared', 'partially_shipped', 'outbound_posted'];
+        if ($history) $statuses = array_merge($statuses, ['shipped', 'completed']);
+        return ShipmentPackingOperation::query()->whereHas('shipment', fn ($q) => $q->whereIn('shipment_status', $statuses))
+            ->when(trim($keyword) !== '', function ($q) use ($keyword) {
+                $like = '%'.trim($keyword).'%';
+                $q->where(fn ($match) => $match->where('operation_name_snapshot', 'like', $like)
+                    ->orWhereHas('shipment', fn ($shipment) => $shipment->where('shipment_no', 'like', $like)
+                        ->orWhereHas('order', fn ($order) => $order->where('sales_order_no', 'like', $like)))
+                    ->orWhereHas('package.packingContents', fn ($content) => $content
+                        ->whereRaw('JSON_CONTAINS(erp_shipment_packing_operations.packing_content_ids, CAST(erp_shipment_packing_contents.id AS JSON))')
+                        ->whereHas('shipmentLine.orderLine', fn ($line) => $line->where(fn ($names) => $names->where('item_name', 'like', $like)
+                            ->orWhere('product_name', 'like', $like)->orWhere('sku_name', 'like', $like)))));
+            });
+    }
+
+    private function qualityQuery(object $actor, string $keyword)
+    {
+        $auth = app(AuthContextService::class);
+        abort_unless($auth->isSuperAdmin($actor) || in_array('sales_order.shipment.packing.quality', $auth->permissionCodes($actor), true),
+            403, '没有发货质检权限。');
+        // 和质检详情使用相同的人员范围，不引入跨工序出库摘要。按当前轮次逐台待检，不能只筛作业总状态。
+        $query = $this->operationQuery($keyword)->whereNotIn('status', ['COMPLETED', 'CANCELLED'])
+            ->whereHas('package.packingContents', fn ($content) => $content->current()
+                ->whereRaw('JSON_CONTAINS(erp_shipment_packing_operations.packing_content_ids, CAST(erp_shipment_packing_contents.id AS JSON))'))
+            ->where(fn ($pending) => $this->includePendingQuality($pending));
+        $this->applyExecutionScope($query, $actor);
+        return ShipmentOperationCapabilities::whereCapability($query, 'is_dispatch_step', false);
+    }
+
     public function operations(Request $request, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound)
     {
         $actor = $this->authorizeExecutionRead($request);
-        $request->validate(['unfinished' => 'nullable|boolean', 'include_summary' => 'nullable|boolean', 'scope' => 'nullable|in:mine,available,done,all', 'include_counts' => 'nullable|boolean']);
+        $filters = $request->validate(['unfinished' => 'nullable|boolean', 'include_summary' => 'nullable|boolean',
+            'scope' => 'nullable|in:mine,available,done,all,quality', 'include_counts' => 'nullable|boolean'] + self::OPERATION_FILTERS);
         $me = (int) $actor->legacy_id;
         $auth = app(AuthContextService::class);
         $super = $auth->isSuperAdmin($actor);
@@ -408,43 +469,49 @@ class ShipmentPackingController extends Controller
                 default => $q,
             };
         };
-        $shipmentStatuses = ['draft', 'pending_outbound', 'prepared', 'partially_shipped', 'outbound_posted'];
-        if (in_array($request->input('scope'), ['done', 'all'], true)) $shipmentStatuses = array_merge($shipmentStatuses, ['shipped', 'completed']);
-        $query = ShipmentPackingOperation::query()->whereHas('shipment', fn ($q) => $q->whereIn('shipment_status', $shipmentStatuses))
+        $qualityOnly = $request->input('scope') === 'quality';
+        $keyword = (string) $request->input('keyword');
+        $query = $qualityOnly ? $this->qualityQuery($actor, $keyword)
+            : $this->operationQuery($keyword, in_array($request->input('scope'), ['done', 'all'], true));
+        $query
             ->when($request->filled('shipment_id'), fn ($q) => $q->where('shipment_id', $request->integer('shipment_id')))
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->input('status')))
             ->when($request->boolean('unfinished'), fn ($q) => $q->where(function ($work) use ($execute, $outbound, $me) {
                 $work->whereNotIn('status', ['COMPLETED', 'CANCELLED']);
                 if ($execute) $work->orWhere(fn ($pending) => $outbound->includeOutboundWork($pending, $me));
-            }))
-            ->when($request->filled('keyword'), function ($q) use ($request) {
-                $like = '%'.trim((string) $request->input('keyword')).'%';
-                $q->where(fn ($match) => $match->where('operation_name_snapshot', 'like', $like)
-                    ->orWhereHas('shipment', fn ($shipment) => $shipment->where('shipment_no', 'like', $like)
-                        ->orWhereHas('order', fn ($order) => $order->where('sales_order_no', 'like', $like)))
-                    ->orWhereHas('package.packingContents', fn ($content) => $content
-                        ->whereRaw('JSON_CONTAINS(erp_shipment_packing_operations.packing_content_ids, CAST(erp_shipment_packing_contents.id AS JSON))')
-                        ->whereHas('shipmentLine.orderLine', fn ($line) => $line->where(fn ($names) => $names->where('item_name', 'like', $like)
-                            ->orWhere('product_name', 'like', $like)->orWhere('sku_name', 'like', $like)))));
-            });
-        $this->applyOperationReadScope($query, $actor);
-        $counts = $request->boolean('include_counts') ? ['mine' => $scoped(clone $query, 'mine')->count(), 'available' => $scoped(clone $query, 'available')->count()] : null;
+            }));
+        ShipmentWorkstationService::filterOperations($query, $filters);
+        if (!$qualityOnly) $this->applyOperationReadScope($query, $actor);
+        $counts = !$qualityOnly && $request->boolean('include_counts') ? ['mine' => $scoped(clone $query, 'mine')->count(), 'available' => $scoped(clone $query, 'available')->count()] : null;
         $scoped($query, $request->input('scope'));
-        $summary = $request->boolean('include_summary') ? (clone $query)
-            ->selectRaw('shipment_operation_type_snapshot, COUNT(*) AS operation_count')
-            ->groupBy('shipment_operation_type_snapshot')->pluck('operation_count', 'shipment_operation_type_snapshot') : null;
-        $page = $query->orderBy('shipment_id')->orderBy('package_id')->orderBy('sequence')->paginate($this->pageSize($request));
+        $stations = app(ShipmentWorkstationService::class);
+        $summary = [];
+        if ($qualityOnly && $request->boolean('include_summary')) {
+            $summary = $stations->stationOverview($actor);
+        } elseif ($request->boolean('include_summary')) {
+            // 旧客户端仍读取三个汇总键；分组与工位派发共用互斥规则，避免组合能力重复计数。
+            $countsByStation = [];
+            foreach (['water_test' => 'water_test', 'packing' => 'pack', 'loading' => 'dispatch'] as $key => $station) {
+                $countsByStation[$key] = ShipmentWorkstationService::stationQuery(clone $query, $station)->count();
+            }
+            $summary = ['summary' => ['total' => array_sum($countsByStation)] + $countsByStation] + $stations->stationOverview($actor);
+        }
+        $page = $query->orderBy('shipment_id')->orderBy('package_id')->orderBy('sequence')->orderBy('id')->paginate($this->pageSize($request));
+        if ($qualityOnly && $request->boolean('include_counts')) $counts = ['quality' => $page->total()];
         $fullAccess = $this->executionIds($page->getCollection()->modelKeys(), $actor);
         $listOperations = $page->getCollection()->filter(fn ($op) => isset($fullAccess[$op->id]));
-        $facts = new \App\Services\Erp\ShipmentPackingReadContext($listOperations, $me, true);
+        $facts = new ShipmentPackingReadContext($listOperations, $me, true);
         app(OperationNoteService::class)->preloadShipments($listOperations->pluck('shipment')->filter()->unique('id'));
-        app(\App\Services\Erp\Manufacturing\OrderBrief::class)->preload($listOperations->pluck('shipment.sales_order_id')->filter()->unique()->all());
-        $page->setCollection($page->getCollection()->map(fn ($op) => isset($fullAccess[$op->id])
-            ? $service->listProjection($op, $me, $facts) : $this->dispatchSummary($op)));
-        return response()->json(['data' => $page] + ($counts === null ? [] : ['counts' => $counts]) + ($summary === null ? [] : ['summary' => [
-            'total' => (int) $summary->sum(), 'water_test' => (int) ($summary['water_test'] ?? 0),
-            'packing' => (int) ($summary['packing'] ?? 0), 'loading' => (int) ($summary['loading'] ?? 0),
-        ], 'station_counts' => app(ShipmentWorkstationService::class)->stationCounts($actor)]));
+        $page->getCollection()->loadMissing('shipment');
+        app(OrderBrief::class)->preload($page->getCollection()->pluck('shipment.sales_order_id')->filter()->unique()->all());
+        $previews = $stations->operationPreviews($listOperations, $facts, $actor);
+        $page->setCollection($page->getCollection()->map(function ($op) use ($fullAccess, $service, $me, $facts, $stations, $qualityOnly, $previews) {
+            if (!isset($fullAccess[$op->id])) return $this->dispatchSummary($op) + ['next_step' => null];
+            $row = $service->listProjection($op, $me, $facts);
+            if ($qualityOnly) $row = $stations->withContentDetails($row, $facts->contents);
+            return $row + ['station' => ShipmentWorkstationService::stationFor($op), 'next_step' => $previews[$op->id] ?? null];
+        }));
+        return response()->json(['data' => $page] + ($counts === null ? [] : ['counts' => $counts]) + $summary);
     }
 
     public function operation(Request $request, int $id, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound)
@@ -456,18 +523,28 @@ class ShipmentPackingController extends Controller
     private function operationData(Request $request, int $id, ShipmentPackingApplicationService $service, ShipmentOutboundApplicationService $outbound): array
     {
         $actor = $this->authorizeAny($request, ['sales_order.shipment.packing.view', 'sales_order.shipment.view',
-            'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], '没有包装作业查看权限。');
+            'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.post'], '没有包装作业查看权限。');
         $auth = app(AuthContextService::class);
         $codes = $auth->permissionCodes($actor);
         $executionRead = ShipmentPackingOperation::query()->whereKey($id);
         $this->applyOperationReadScope($executionRead, $actor);
-        if (! $auth->isSuperAdmin($actor) && array_intersect(['sales_order.shipment.packing.view', 'sales_order.shipment.view'], $codes)
+        if (! $auth->isSuperAdmin($actor)
             && (! array_intersect(['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality'], $codes) || ! $executionRead->exists())) {
-            $operation = ShipmentPackingOperation::query()->findOrFail($id);
-            $this->visibleShipment((int) $operation->shipment_id, $actor, true);
+            $managed = in_array('sales_order.shipment.post', $codes, true)
+                ? app(ShipmentWorkstationService::class)->managedPackingOperation($id, $actor) : null;
+            if ($managed) {
+                $operation = $managed;
+            } else {
+                abort_unless(array_intersect(['sales_order.shipment.packing.view', 'sales_order.shipment.view'], $codes), 403, '没有该作业的查看权限。');
+                $operation = ShipmentPackingOperation::query()->findOrFail($id);
+                $this->visibleShipment((int) $operation->shipment_id, $actor, true);
+            }
             $data = $service->projection($operation, (int) $actor->legacy_id, $this->laborFilters($request));
+            $actualReport = $data['actual_material_report'];
             // 只读角色保留完整详情，所有嵌套动作一并禁用，不能通过逐台/齐套投影重新露出写入口。
             array_walk_recursive($data, function (&$value, $key): void { if (is_bool($value) && (str_starts_with((string) $key, 'can_'))) $value = false; });
+            // 跨人员的发货管理权限只恢复实耗动作，不授予接单、工时、齐套或质检权限。
+            if ($managed) $data['actual_material_report'] = $actualReport;
             $data['allowed_actions'] = array_fill_keys(array_keys($data['allowed_actions'] ?? []), false);
             foreach ($data['serial_results'] as &$serial) $serial['allowed_actions'] = array_fill_keys(array_keys($serial['allowed_actions']), false);
             unset($serial);
@@ -491,11 +568,12 @@ class ShipmentPackingController extends Controller
         return $query->pluck('id')->flip()->all();
     }
 
-    /** 跨工序确认发货只展示包裹和产品，工时、分摊和现场资料仍按原工序权限读取。 */
+    /** 跨工序仅展示包裹、产品和发运放行结果，工时、分摊和现场资料仍按原工序权限读取。 */
     private function dispatchSummary(ShipmentPackingOperation $op): array
     {
         return $op->only(['id', 'shipment_id', 'package_id', 'status', 'sequence', 'business_version', 'planned_base_qty', 'completed_base_qty'])
             + ['dispatch_only' => true, 'operation_name' => $op->operation_name_snapshot, 'shipment_no' => $op->shipment->shipment_no,
+                'order_info' => OrderBrief::shipmentFunding(app(OrderBrief::class)->forSalesOrder((int) $op->shipment->sales_order_id)),
                 'sales_order_no' => $op->shipment->order->sales_order_no, 'package_no' => $op->package->package_no,
                 'contents' => $op->contents()->current()->with('shipmentLine.orderLine')->get()->map(fn ($content) => [
                     'product_name' => $content->shipmentLine->orderLine?->product_name, 'item_name' => $content->shipmentLine->orderLine?->item_name,
@@ -514,7 +592,7 @@ class ShipmentPackingController extends Controller
         $actor = $this->authorize($request, $request->input('action') === 'inspect'
             ? 'sales_order.shipment.packing.quality' : 'sales_order.shipment.packing.execute');
         abort_if($request->input('action') === 'request_dispatch', 422,
-            'request_dispatch 已废弃：发货前不再提交仓库审核，请更新页面，在打包前完成齐套核对，货物交付后直接确认发货。');
+            'request_dispatch 已废弃：发货前不再提交仓库审核，请更新页面，在包装前完成齐套核对，货物交付后直接确认发货。');
         $this->visibleOperation($id, $actor, in_array($request->input('action'), ['dispatch_now', 'add_tracking'], true));
         $data = $request->validate(['action' => 'required|in:claim,collaborators,start,pause,materials,complete,inspect,confirm_dispatch,dispatch_now,confirm_kitting,request_products,withdraw_outbound,add_tracking',
             'expected_version' => 'required|integer|min:1', 'client_command_id' => 'required|string|max:100',
@@ -538,7 +616,7 @@ class ShipmentPackingController extends Controller
             'materials.*.usage_dimensions' => 'nullable|array:length_mm,width_mm,thickness_mm',
             'materials.*.usage_dimensions.length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
             'materials.*.usage_dimensions.width_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
-            'materials.*.usage_dimensions.thickness_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
+            'materials.*.usage_dimensions.thickness_mm' => 'nullable|numeric|min:0.001|max:9999999999.999',
             'materials.*.usage_remark' => 'nullable|string|max:500',
             'materials.*.area_usage' => 'nullable|array:board_length_mm,board_width_mm,pieces,remnant',
             'materials.*.area_usage.board_length_mm' => 'required_with:materials.*.area_usage|numeric|min:1|max:999999',
@@ -551,7 +629,7 @@ class ShipmentPackingController extends Controller
             'materials.*.physical_material_ids' => 'nullable|array', 'materials.*.physical_material_ids.*' => 'integer|distinct'] + ProductionMediaService::rules());
         if ($data['action'] === 'inspect') $data += $request->validate(['result' => 'required|in:passed,failed', 'reason' => 'nullable|string|max:500',
             'complete_before_inspect' => 'sometimes|boolean']);
-        return response()->json(['message' => '包装工序已更新', 'data' => $service->action($id, $data['action'], $data, $actor)]);
+        return response()->json(['message' => '发货作业已更新', 'data' => $service->action($id, $data['action'], $data, $actor)]);
     }
 
     public function people(Request $request, int $id)
@@ -559,8 +637,8 @@ class ShipmentPackingController extends Controller
         $actor = $this->authorize($request, 'sales_order.shipment.packing.execute');
         $op = $this->visibleOperation($id, $actor);
         abort_unless((int) $op->owner_legacy_id === (int) $actor->legacy_id, 403, '只有接单人可以选择协同人。');
-        $auth = app(AuthContextService::class);
-        $query = DB::table('erp_legacy_admin_users')->whereIn(DB::raw('LOWER(status)'), ['normal', 'active'])
+        $query = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')
+            ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])
             ->where('legacy_id', '!=', $actor->legacy_id)
             ->when($request->filled('department_id'), fn ($q) => $q->whereIn('legacy_id', DB::table('erp_department_users')->where('department_legacy_id', $request->integer('department_id'))->select('user_legacy_id')))
             ->when($request->filled('keyword'), fn ($q) => $q->where(fn ($w) => $w->where('username', 'like', '%'.$request->input('keyword').'%')->orWhere('nickname', 'like', '%'.$request->input('keyword').'%')))
@@ -570,7 +648,7 @@ class ShipmentPackingController extends Controller
         $ids = DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'ur.role_id')
             ->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
             ->where('r.enabled', true)->where('p.enabled', true)->where('p.code', 'sales_order.shipment.packing.execute')->select('ur.user_legacy_id');
-        $query->where(fn ($q) => $q->whereIn('legacy_id', $ids)->orWhere('username', 'admin'));
+        $query->where(fn ($q) => $q->whereIn('legacy_id', $ids)->orWhereIn('legacy_id', AuthContextService::superAdminIdsQuery()));
         $workers = \App\Models\Erp\ProductionOperationWorker::query()->where('operation_id', $op->operation_id)->pluck('employee_legacy_id');
         if ($op->operation_id && $workers->isNotEmpty()) $query->whereIn('legacy_id', $workers);
         // 协同人须同时是业务员档案中有效的生产工人。
@@ -579,6 +657,40 @@ class ShipmentPackingController extends Controller
         $staff->applyActive($query, 'production_worker');
         return response()->json(['data' => $query->paginate($this->pageSize($request), ['legacy_id', 'username', 'nickname']),
             'departments' => $request->boolean('include_departments') ? DB::table('erp_departments')->whereNull('deleted_at')->orderBy('sort')->get(['legacy_id as id', 'parent_legacy_id as parent_id', 'name']) : null]);
+    }
+
+    private function actualMaterialActor(Request $request, int $id): object
+    {
+        $actor = $this->authorizeAny($request, ['sales_order.shipment.packing.execute', 'sales_order.shipment.post'], '没有办理发货实耗的权限。');
+        $auth = app(AuthContextService::class);
+        if ($auth->isSuperAdmin($actor)) return $actor;
+        $codes = $auth->permissionCodes($actor);
+        if (in_array('sales_order.shipment.post', $codes, true)
+            && app(ShipmentWorkstationService::class)->managedPackingOperation($id, $actor, materialsOnly: true)) return $actor;
+        abort_unless(in_array('sales_order.shipment.packing.execute', $codes, true), 403, '没有该作业的现场实耗权限。');
+        $this->visibleOperation($id, $actor);
+        return $actor;
+    }
+
+    public function actualMaterialCandidates(Request $request, int $id, ShipmentPackingActualMaterialService $reports)
+    {
+        $actor = $this->actualMaterialActor($request, $id);
+        $filters = $request->validate(['category_id' => 'nullable|integer|min:1', 'keyword' => 'nullable|string|max:120',
+            'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:50']);
+        return response()->json(['data' => $reports->candidates($id, $filters, $actor)]);
+    }
+
+    public function recordActualMaterial(Request $request, int $id, ShipmentPackingActualMaterialService $reports)
+    {
+        $actor = $this->actualMaterialActor($request, $id);
+        $result = $reports->record($id, $request->only(['item_id', 'qty', 'remark', 'area_usage', 'client_command_id']), $actor);
+        return response()->json(['message' => '实耗材料已登记并扣减库存。', 'data' => $result], 201);
+    }
+
+    public function revokeActualMaterial(Request $request, int $id, int $materialId, ShipmentPackingActualMaterialService $reports)
+    {
+        $actor = $this->actualMaterialActor($request, $id);
+        return response()->json(['message' => '已撤销现场实耗并退回原库存。', 'data' => $reports->revoke($id, $materialId, $actor)]);
     }
 
     public function materialSources(Request $request, int $id)
@@ -600,14 +712,15 @@ class ShipmentPackingController extends Controller
             return ['id' => (int) $balance->id,
             'item_id' => (int) $balance->item_id, 'item_code' => $balance->item?->item_code, 'item_name' => $balance->item?->item_name,
             'spec' => $balance->item?->spec, 'unit_name' => $unit?->unit_name,
-            'unit_decimal_places' => $unit?->decimal_places, 'unit_allow_decimal' => $unit ? (bool) $unit->allow_decimal : null,
+            'unit_decimal_places' => ShipmentPackingMaterialUsagePolicy::stockPlaces($unit), 'unit_allow_decimal' => $unit ? (bool) $unit->allow_decimal : null,
             'warehouse_name' => $balance->warehouse?->warehouse_name, 'location_name' => $balance->location?->location_name,
             'batch_no' => $balance->batch_no, 'quantity_available' => $balance->quantity_available,
             'physical' => $balance->item?->materialManagementMode() === 'physical',
-            'serial_tracking_mode' => $balance->item?->serialTrackingMode() ?? 'none'];
+            'serial_tracking_mode' => $balance->item?->serialTrackingMode() ?? 'none'] + ($balance->item?->cuttingSpec($unit) ?? []);
         }));
         return response()->json(['data' => $page,
-            'categories' => $request->boolean('include_categories') ? DB::table('erp_item_categories')->where('management_scope', 'factory')->orderBy('sort_order')->get(['id', 'parent_id', 'category_name']) : null]);
+            'categories' => $request->boolean('include_categories') ? ItemCategory::where('management_scope', 'factory')
+                ->orderBy('sort_order')->get(ItemCategory::TREE_COLUMNS) : null]);
     }
 
     public function materialIdentities(Request $request, int $id)
@@ -626,12 +739,21 @@ class ShipmentPackingController extends Controller
                 ->where('physical.item_id', $balance->item_id)->where('holding.inventory_balance_id', $balance->id)
                 ->where('holding.position_type', 'WAREHOUSE')->where('holding.status', 'ACTIVE')->where('physical.status', 'AVAILABLE');
             if ($request->filled('keyword')) $query->where('physical.physical_no', 'like', '%'.trim((string) $request->input('keyword')).'%');
-            return response()->json(['data' => $query->orderBy('physical.id')->paginate($this->pageSize($request), [
-                'physical.id', 'physical.physical_no', 'physical.shape', 'physical.root_physical_id', 'physical.parent_physical_id',
-                DB::raw("JSON_UNQUOTE(JSON_EXTRACT(physical.dimensions, '$.length_mm')) AS length_mm"),
-                DB::raw("JSON_UNQUOTE(JSON_EXTRACT(physical.dimensions, '$.width_mm')) AS width_mm"),
-                DB::raw("JSON_UNQUOTE(JSON_EXTRACT(physical.dimensions, '$.thickness_mm')) AS thickness_mm"),
-            ])]);
+            $page = $query->orderBy('physical.id')->paginate($this->pageSize($request), [
+                'physical.id', 'physical.physical_no', 'physical.shape', 'physical.root_physical_id', 'physical.parent_physical_id', 'physical.dimensions',
+            ]);
+            $physicals = app(\App\Services\Erp\MaterialPhysicalService::class);
+            $item = $balance->item->loadMissing('unit.standardUnit');
+            $unitName = $item->cuttingSpec()['unit_name'];
+            $page->through(function ($row) use ($physicals, $item, $unitName) {
+                $row->dimensions = json_decode($row->dimensions ?? '{}', true, 512, JSON_THROW_ON_ERROR);
+                $row->inventory_qty = $physicals->inventoryQuantity($item, $row);
+                $row->unit_name = $unitName;
+                foreach (['length_mm', 'width_mm', 'thickness_mm', 'area_m2'] as $field) $row->{$field} = $row->dimensions[$field] ?? null;
+                unset($row->dimensions);
+                return $row;
+            });
+            return response()->json(['data' => $page]);
         }
         $query = DB::table('erp_inventory_serials')->where('inventory_balance_id', $balance->id)->where('item_id', $balance->item_id)->where('serial_status', 'available');
         if ($request->filled('keyword')) $query->where('serial_no', 'like', '%'.trim((string) $request->input('keyword')).'%');
@@ -690,7 +812,7 @@ class ShipmentPackingController extends Controller
         $query->where(fn ($q) => $q->where(fn ($ready) => app(\App\Services\Erp\ShipmentPackingKittingService::class)->preparationCandidates($ready)->whereNull('owner_legacy_id'))
             ->orWhereHas('participants', fn ($p) => $p->where('employee_legacy_id', $actor->legacy_id))
             ->orWhere('inspected_by_legacy_id', $actor->legacy_id)
-            // 按台试水的判定人记在逐台结果上；工序完成后质检员仍可回看自己判定过的工序。
+            // 逐台检验的判定人记在逐台结果上；工序完成后质检员仍可回看自己判定过的工序。
             ->orWhereExists(fn ($inspected) => $inspected->selectRaw('1')->from('erp_shipment_serial_results as inspected')
                 ->whereColumn('inspected.operation_id', 'erp_shipment_packing_operations.id')->where('inspected.inspected_by_legacy_id', $actor->legacy_id))
             ->when(in_array('sales_order.shipment.packing.quality', $auth->permissionCodes($actor), true), fn ($quality) => $this->includePendingQuality($quality)));
@@ -719,7 +841,8 @@ class ShipmentPackingController extends Controller
         return $this->authorizeAny($request, match ($station) {
             'pick' => ['sales_order.shipment.post', 'sales_order.shipment.view', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.view', 'inventory.outbound.execute'],
             'dispatch' => ['sales_order.shipment.dispatch', 'sales_order.shipment.packing.execute', 'sales_order.shipment.packing.view'],
-            'water_test', 'pack' => ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view'],
+            'water_test' => ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view'],
+            'pack' => ['sales_order.shipment.packing.execute', 'sales_order.shipment.packing.quality', 'sales_order.shipment.packing.view', 'sales_order.shipment.post'],
             default => abort(404),
         }, '没有该发货工位的查看权限。');
     }

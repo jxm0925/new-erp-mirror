@@ -6,15 +6,23 @@
     <div v-if="action === 'refund'" class="pr-grid">
       <div class="pr-cash-summary pr-wide">
         原单 <strong>{{ row.request_no }}</strong> · {{ row.title }}<br />
-        已付金额 <strong>{{ money(row.paid_amount) }}</strong> · 剩余可退 <b>{{ money(remaining) }}</b>
+        已付金额 <strong>{{ money(row.paid_amount, row.currency) }}</strong> · 剩余可退 <b>{{ money(remaining, row.currency) }}</b>
       </div>
       <div class="pr-field">
-        <label>本次退回金额 (CNY) <span class="pr-cash-required">*</span></label>
+        <label>本次退回金额 ({{ row.currency }}) <span class="pr-cash-required">*</span></label>
         <el-input v-model.trim="amount" inputmode="decimal" maxlength="19" :disabled="saving" placeholder="请输入退款金额" />
       </div>
       <div class="pr-field">
         <label>资金退回账户 <span class="pr-cash-required">*</span></label>
-        <payment-account v-model="account" :meta="meta" :disabled="saving" />
+        <payment-account v-model="account" :meta="meta" :currency="row.currency" :disabled="saving" @manual="manual = $event" />
+      </div>
+      <div class="pr-field pr-wide">
+        <template v-if="row.post_to_ledger">
+          <el-checkbox :value="!manual && postToLedger" :disabled="saving || manual"
+            @change="postToLedger = $event">同步退回资金账户流水</el-checkbox>
+          <span v-if="manual" class="pr-hint">手填账户名不过账资金流水</span>
+        </template>
+        <span v-else class="pr-hint">原付款单未过账，本次退款不自动变动资金账户余额</span>
       </div>
       <div class="pr-field pr-wide">
         <label>退款原因 <span class="pr-cash-required">*</span></label>
@@ -27,7 +35,7 @@
     </div>
 
     <div v-else-if="action === 'withdraw'" class="pr-cash-summary">
-      确定撤回 <strong>{{ row.request_no }} · {{ row.title }}</strong>（{{ money(row.amount) }}）吗？撤回后出纳无法再付款。
+      确定撤回 <strong>{{ row.request_no }} · {{ row.title }}</strong>（{{ money(row.amount, row.currency) }}）吗？撤回后出纳无法再付款。
     </div>
 
     <div v-else-if="action === 'fix'" class="pr-grid" :inert="saving ? '' : null">
@@ -112,6 +120,7 @@ export default {
   data() {
     return {
       saving: false, uploading: false, goNext: this.autoNext,
+      manual: false, postToLedger: !!this.row.post_to_ledger,
       share: { url: '', token: '' }, ids: [], amount: '', account: { id: null, name: '' },
       reason: this.action === 'returnFix' ? returnReasons[0][1] : ''
     }
@@ -154,6 +163,7 @@ export default {
         if (!reason) throw new Error('请填写退款原因')
         return {
           ...accountFields('refund', this.account), refund_amount: this.amount,
+          post_to_ledger: !!this.account.id && this.postToLedger,
           refund_reason: reason, refund_proof_ids: this.ids
         }
       }

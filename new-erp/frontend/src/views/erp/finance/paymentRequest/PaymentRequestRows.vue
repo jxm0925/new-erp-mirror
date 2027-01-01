@@ -11,7 +11,7 @@
           <th>付款渠道 / 来源</th>
           <th>付款事项与业务归属</th>
           <th>申请人 / 主体</th>
-          <th class="right">金额 (CNY)</th>
+          <th class="right">申请金额</th>
           <th>付款状态</th>
           <th>发票跟进</th>
           <th>操作</th>
@@ -23,18 +23,23 @@
           <td class="identity">
             <strong>{{ row.request_no }}</strong>
             <small>{{ row.created_at }}</small>
+            <button v-if="row.approval_task_id && $can('approval.task.view')" type="button"
+              @click="$router.push('/approvals/tasks/' + row.approval_task_id)">查看审核进度</button>
           </td>
           <td class="source">
-            <span class="pr-pill" :class="tones[row.channel]">
+            <template v-if="row.source_type === 'dingtalk'">
+              <strong>{{ row.dingtalk_template_name || row.platform_name || meta.channels[row.channel] }}</strong>
+              <small><span class="pr-pill green">钉钉自动同步</span></small>
+            </template>
+            <span v-else class="pr-pill" :class="tones[row.channel]">
               {{ meta.channels[row.channel] }}<template v-if="row.platform_name && row.platform_name !== meta.channels[row.channel]"> · {{ row.platform_name }}</template>
             </span>
-            <small v-if="row.source_type === 'dingtalk'"><span class="pr-pill green">钉钉自动同步</span></small>
           </td>
           <td class="subject">
             <strong>{{ row.title }}</strong>
             <div class="meta">
-              <span>{{ row.expense_category }}</span>
-              <span v-if="row.related_label">· {{ row.related_label }}</span>
+              <span v-if="row.expense_category">{{ row.expense_category }}</span>
+              <span v-if="row.related_label"><template v-if="row.expense_category">· </template>{{ row.related_label }}</span>
               <template v-if="row.status === 'pending_pay'">
                 <span v-if="Number(row.is_urgent)" class="pr-pill red" :title="row.urgent_reason">
                   加急 · {{ row.urgent_deadline }}
@@ -46,17 +51,21 @@
           </td>
           <td class="owner">
             <strong>{{ row.applicant_name }}</strong>
-            <small>{{ row.payment_entity }}</small>
+            <small v-if="row.payment_entity">{{ row.payment_entity }}</small>
           </td>
           <td class="right total">
-            <strong>{{ money(row.amount) }}</strong>
-            <small v-if="row.paid_amount != null && row.paid_amount !== row.amount">实付 {{ money(row.paid_amount) }}</small>
+            <strong>{{ money(row.amount, row.currency) }}</strong>
+            <small v-if="row.currency !== row.base_currency && row.base_amount != null">折合 {{ money(row.base_amount, row.base_currency) }}</small>
+            <small v-if="row.paid_amount != null && row.paid_amount !== row.amount">实付 {{ money(row.paid_amount, row.currency) }}</small>
             <template v-if="Number(row.refunded_amount)">
-              <small class="danger">已退 {{ money(row.refunded_amount) }}</small>
+              <small class="danger">已退 {{ money(row.refunded_amount, row.currency) }}</small>
               <small class="net">净付 {{ net }}</small>
             </template>
           </td>
-          <td class="state"><span class="pr-pill" :class="tones[row.status]">{{ statusLabel(row.status) }}</span></td>
+          <td class="state">
+            <span class="pr-pill" :class="tones[row.status]">{{ statusLabel(row.status) }}</span>
+            <small v-if="meta.permissions.view && row.post_to_ledger"><span class="pr-pill green">已过账流水</span></small>
+          </td>
           <td class="follow">
             <span v-if="row.invoice_type === '无需开票'" class="pr-pill">无需开票</span>
             <template v-else>
@@ -93,7 +102,7 @@ export default {
       return this.rows.map(row => ({
         row,
         actions: availableActions(row, this.meta.permissions, this.legacyId).filter(key => key !== 'returnFix'),
-        net: money(subtractMoney(row.paid_amount, row.refunded_amount))
+        net: money(subtractMoney(row.paid_amount, row.refunded_amount), row.currency)
       }))
     }
   },

@@ -11,18 +11,18 @@ export function subtractMoney(a, b) {
   return (delta < 0 ? '-' : '') + digits.slice(0, -2) + '.' + digits.slice(-2)
 }
 
-export function money(value) {
-  return '¥' + subtractMoney(value, 0).replace(/\B(?=(\d{3})+\.)/g, ',')
+export function money(value, currency) {
+  return (currency ? currency + ' ' : '') + subtractMoney(value, 0).replace(/\B(?=(\d{3})+\.)/g, ',')
 }
 
 const statuses = {
-  pending_pay: '待付款', need_fix: '待更新码/链', paid: '已付款',
+  pending_approval: '待审批', pending_pay: '待付款', need_fix: '待更新码/链', paid: '已付款',
   partial_refund: '部分退款', full_refund: '全额退款', rejected: '已驳回', withdrawn: '已撤回'
 }
 
 export const statusLabel = status => statuses[status] || status
 export const tones = Object.freeze({
-  pending_pay: 'amber', need_fix: 'red', rejected: 'red', paid: 'green', partial_refund: 'purple', full_refund: 'purple',
+  pending_approval: 'amber', pending_pay: 'amber', need_fix: 'red', rejected: 'red', paid: 'green', partial_refund: 'purple', full_refund: 'purple',
   reimburse: 'amber', token: 'teal', platform: 'teal', link: 'green', dingtalk: 'green', qrcode: 'purple'
 })
 
@@ -30,7 +30,8 @@ export const validAmount = value => /^\d{1,16}(\.\d{1,2})?$/.test(value) && /[1-
 
 // 列表、详情和嵌套弹窗共用同一权限交集。提交前仍由后端核对本人身份、状态和版本。
 export function availableActions(row, permissions, legacyId) {
-  if (!row || !permissions.view) return []
+  if (!row) return []
+  if (!permissions.view) return permissions.approval_view ? ['detail'] : []
   const pending = row.status === 'pending_pay'
   const fixing = row.status === 'need_fix'
   const applicant = permissions.create && legacyId && String(legacyId) === String(row.applicant_id)
@@ -43,7 +44,7 @@ export function availableActions(row, permissions, legacyId) {
   if (permissions.invoice && (pending || fixing || paid || row.status === 'full_refund')) actions.push('invoice')
   if (paid && permissions.refund && cents(row.paid_amount) > cents(row.refunded_amount)) actions.push('refund')
   if ((pending || fixing) && permissions.pay) actions.push('reject')
-  if ((pending || fixing) && applicant) actions.push('withdraw')
+  if ((pending || fixing || row.status === 'pending_approval') && applicant) actions.push('withdraw')
   if (pending && replaceable && permissions.pay) actions.push('returnFix')
   return actions
 }

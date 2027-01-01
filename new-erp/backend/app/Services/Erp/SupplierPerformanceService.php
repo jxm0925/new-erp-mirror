@@ -14,7 +14,8 @@ class SupplierPerformanceService
             ->where('po.supplier_id', $supplierId)
             ->where('poi.item_id', $itemId)
             ->whereNotIn('po.purchase_status', ['cancelled'])
-            ->selectRaw('COUNT(DISTINCT po.id) total_order_count, COALESCE(SUM(poi.order_qty),0) total_order_qty, COALESCE(SUM(poi.amount),0) total_order_amount')
+            ->selectRaw('COUNT(DISTINCT po.id) total_order_count, COALESCE(SUM(poi.order_qty),0) total_order_qty,
+                COALESCE(SUM(ROUND(poi.amount * po.business_exchange_rate, 4)),0) total_order_amount')
             ->first();
 
         // 确认时冻结的含税成交额与实际基本数量才可跨采购单位汇总，采购单价不能直接平均。
@@ -23,6 +24,9 @@ class SupplierPerformanceService
         $receivedAmount = "COALESCE(pri.amount_incl_tax, pri.receipt_cost + pri.freight_allocated_amount
             + CASE WHEN COALESCE(pri.tax_mode_snapshot, pr.tax_mode_snapshot) = 'tax_excluded'
                 THEN COALESCE(pri.tax_amount_snapshot, ROUND(pri.receipt_cost * pri.tax_rate / 100,4)) ELSE 0 END)";
+        // 供应商统计只有一个金额及均价字段，统一累计本位币。零应付换货金额已是本位币。
+        $receivedAmount = "ROUND(($receivedAmount) * CASE WHEN pr.settlement_mode = 'replacement_no_charge'
+            THEN 1 ELSE pr.business_exchange_rate END,4)";
         $receiptRows = DB::table('erp_purchase_receipt_items as pri')
             ->join('erp_purchase_receipts as pr', 'pr.id', '=', 'pri.receipt_id')
             ->leftJoin('erp_purchase_order_items as poi', 'poi.id', '=', 'pri.order_item_id')

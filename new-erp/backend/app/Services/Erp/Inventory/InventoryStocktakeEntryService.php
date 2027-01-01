@@ -292,6 +292,12 @@ class InventoryStocktakeEntryService
                 if ($line->count_mode === 'serial') return (string) $entry['serial_no'];
                 if (! $positive) return (string) $entry['physical_material_id'];
                 $dimensions = $entry['dimensions'];
+                // 旧盘点记录厚度为两位，新调整记录为三位。只统一比较精度，不改历史实物。
+                foreach (['thickness_mm', 'nominal_thickness_mm'] as $field) {
+                    if (isset($dimensions[$field]) && preg_match('/^\d{1,10}(?:\.\d{1,3})?$/D', (string) $dimensions[$field])) {
+                        $dimensions[$field] = bcadd((string) $dimensions[$field], '0', 3);
+                    }
+                }
                 ksort($dimensions);
                 return json_encode($dimensions).':'.bcadd((string) $entry['total_cost'], '0', 4);
             };
@@ -340,10 +346,11 @@ class InventoryStocktakeEntryService
         foreach (['length_mm', 'width_mm', 'thickness_mm', 'nominal_thickness_mm'] as $key) {
             if (! isset($dimensions[$key]) || $dimensions[$key] === '') continue;
             $value = (string) $dimensions[$key];
-            if (! preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $value) || bccomp($value, '0', 2) <= 0) {
-                throw ValidationException::withMessages(['new_entries' => '实物长、宽、厚必须大于 0，最多两位小数。']);
+            $scale = str_ends_with($key, 'thickness_mm') ? 3 : 2;
+            if (! preg_match('/^\d{1,10}(?:\.\d{1,'.$scale.'})?$/D', $value) || bccomp($value, '0', $scale) <= 0) {
+                throw ValidationException::withMessages(['new_entries' => '实物尺寸必须大于 0，长宽最多两位小数，厚度最多三位小数。']);
             }
-            $clean[$key] = bcadd($value, '0', 2);
+            $clean[$key] = bcadd($value, '0', $scale);
         }
         app(MaterialPhysicalService::class)->inventoryQuantity($item, ['dimensions' => $clean]);
         $cost = (string) ($new['total_cost'] ?? '');

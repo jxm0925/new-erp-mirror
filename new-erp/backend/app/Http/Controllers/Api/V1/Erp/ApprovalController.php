@@ -12,6 +12,7 @@ use App\Services\Erp\ApprovalRegistryApplicationService;
 use App\Services\Erp\ApprovalTriggerEngine;
 use App\Services\Erp\ApprovalBusinessObjectAccessService;
 use App\Services\Erp\ApprovalBusinessObjectRegistry;
+use App\Services\Erp\ApprovalInstalledCapabilityCatalog;
 use App\Services\Erp\AuthContextService;
 use App\Models\Erp\ApprovalTaskAttachment;
 use Illuminate\Http\Request;
@@ -21,6 +22,9 @@ use Illuminate\Validation\ValidationException;
 
 class ApprovalController extends Controller
 {
+    // 仅接受站内路径。双斜杠、反斜杠和控制字符可能被浏览器解析为站外地址。
+    private const LOCAL_ROUTE = 'regex:~^/(?!/)[^\\\\\x00-\x1f\x7f]*\z~';
+
     public function tasks(Request $request, ApprovalTaskApplicationService $service)
     {
         [$user, $codes, $super] = $this->context($request, 'approval.task.view');
@@ -135,15 +139,27 @@ class ApprovalController extends Controller
     {
         [$user, $codes, $super] = $this->context($request, 'approval.task.submit');
         $payload = $request->validate([
-            'business_id' => ['required', 'integer', 'min:1'], 'business_no' => ['nullable', 'string', 'max:160'],
-            'subject' => ['required', 'string', 'max:255'], 'source_route' => ['nullable', 'string', 'max:500'],
+            'business_id' => ['required', 'integer', 'min:1'], 'business_no' => ['nullable', 'string', 'max:120'],
+            'subject' => ['required', 'string', 'max:240'], 'source_route' => ['nullable', 'string', 'max:240', self::LOCAL_ROUTE],
             'risk_level' => ['nullable', Rule::in(['low', 'medium', 'high'])],
             'event_code' => ['nullable', 'string', 'max:100'],
-            'diff_snapshot' => ['nullable', 'array'], 'metadata' => ['nullable', 'array'],
+            'diff_snapshot' => ['nullable', 'array'], 'metadata' => ['nullable', 'array'], 'request_metadata' => ['nullable', 'array'],
         ]);
-        $access->assertCanAccessRecord($objects->find($businessType), (int) $payload['business_id'], $user, $codes, $super);
-        $result = $triggers->dispatch($businessType, (int) $payload['business_id'], (string) ($payload['event_code'] ?? ''), $user, [
-            'request_metadata' => (array) ($payload['metadata'] ?? []),
+        $object = $objects->find($businessType);
+        $access->assertCanAccessRecord($object, (int) $payload['business_id'], $user, $codes, $super);
+        // 公开事件入口同样使用 EVENT_TRIGGER。仅靠关闭手动发起无法阻止外部重提已付款的钉钉单或已处置单。
+        $adapter = app(ApprovalInstalledCapabilityCatalog::class)->forTable((string) $object->source_table);
+        if ($adapter['defaults']['source_submit_only'] ?? false) {
+            throw ValidationException::withMessages(['business_id' => '请在原业务单据中提交审批。']);
+        }
+        $result = $triggers->dispatch($businessType, (int) $payload['business_id'], $payload['event_code'] ?? 'submit_approval', $user, [
+            'subject' => $payload['subject'],
+            'business_no' => $payload['business_no'] ?? null,
+            'source_route' => $payload['source_route'] ?? null,
+            'risk_level' => $payload['risk_level'] ?? null,
+            'diff_snapshot' => $payload['diff_snapshot'] ?? [],
+            // 客户端扩展信息仅作追溯，不提升为幂等键或组织授权依据。
+            'request_metadata' => array_replace($payload['metadata'] ?? [], $payload['request_metadata'] ?? []),
         ]);
         return response()->json(['message' => $result['result'] === 'STARTED' ? '业务事件已进入审核。' : '业务事件无需审核，已直接放行。', 'data' => $result], $result['result'] === 'STARTED' ? 201 : 200);
     }
@@ -275,22 +291,8 @@ class ApprovalController extends Controller
             'source_table' => ['required', 'string', 'max:120'],
             'adapter_key' => ['nullable', 'string', 'max:100'],
             'object_code' => ['required', 'string', 'max:100', 'regex:/^[A-Z][A-Z0-9_]*$/', 'unique:erp_approval_business_objects,object_code'],
-            'object_name' => ['required', 'string', 'max:160'],
-            'business_module' => ['required', 'string', 'max:80'],
             'primary_key' => ['required', 'string', 'max:80'],
-            'route_pattern' => ['nullable', 'string', 'max:240'],
-            'view_permission_code' => ['nullable', 'string', 'max:160'],
-            'fields' => ['required', 'array', 'min:1', 'max:200'],
-            'fields.*.field_code' => ['required', 'string', 'max:120'],
-            'fields.*.field_name' => ['required', 'string', 'max:160'],
-            'fields.*.field_type' => ['required', 'string', 'max:40'],
-            'fields.*.selected' => ['required', 'boolean'],
-            'fields.*.condition_enabled' => ['required', 'boolean'],
-            'fields.*.display_enabled' => ['required', 'boolean'],
-            'fields.*.search_enabled' => ['required', 'boolean'],
-            'fields.*.reference_enabled' => ['required', 'boolean'],
-            'fields.*.approval_writable' => ['required', 'boolean'],
-            'fields.*.sort' => ['nullable', 'integer', 'min:0'],
+            ...$this->businessObjectRules(),
             'event' => ['required', 'array'],
             'event.event_code' => ['required', 'string', 'max:100', 'regex:/^[a-z][a-z0-9_]*$/'],
             'event.event_name' => ['required', 'string', 'max:160'],
@@ -304,6 +306,46 @@ class ApprovalController extends Controller
             'message' => '审核业务对象已登记，可直接用于当前流程。',
             'data' => $service->register($payload, $this->operator($user)),
         ], 201);
+    }
+
+    public function showRegisteredBusinessObject(Request $request, string $code, ApprovalRegistryApplicationService $service)
+    {
+        $this->context($request, 'approval.flow.edit');
+        return response()->json(['data' => $service->inspectRegistered($code)]);
+    }
+
+    public function updateRegisteredBusinessObject(Request $request, string $code, ApprovalRegistryApplicationService $service)
+    {
+        [$user] = $this->context($request, 'approval.flow.edit');
+        $payload = $request->validate($this->businessObjectRules());
+        return response()->json([
+            'message' => '审核业务对象已更新。',
+            'data' => $service->updateRegistered($code, $payload, $this->operator($user)),
+        ]);
+    }
+
+    private function businessObjectRules(): array
+    {
+        return [
+            'object_name' => ['required', 'string', 'max:160'],
+            'business_module' => ['required', 'string', 'max:80'],
+            'route_pattern' => ['nullable', 'string', 'max:240', self::LOCAL_ROUTE],
+            'view_permission_code' => ['nullable', 'string', 'max:160'],
+            'owner_column' => ['nullable', 'string', 'max:64'],
+            'owner_column_type' => ['nullable', Rule::in(['user_id', 'username'])],
+            'department_column' => ['nullable', 'string', 'max:64'],
+            'fields' => ['required', 'array', 'min:1', 'max:200'],
+            'fields.*.field_code' => ['required', 'string', 'max:120', 'distinct:ignore_case'],
+            'fields.*.field_name' => ['required', 'string', 'max:160'],
+            'fields.*.field_type' => ['required', 'string', 'max:40'],
+            'fields.*.selected' => ['sometimes', 'boolean'],
+            'fields.*.condition_enabled' => ['required', 'boolean'],
+            'fields.*.display_enabled' => ['required', 'boolean'],
+            'fields.*.search_enabled' => ['required', 'boolean'],
+            'fields.*.reference_enabled' => ['required', 'boolean'],
+            'fields.*.approval_writable' => ['required', 'boolean'],
+            'fields.*.sort' => ['nullable', 'integer', 'min:0'],
+        ];
     }
 
     public function showFlow(Request $request, int $id, ApprovalFlowApplicationService $service)

@@ -6,10 +6,26 @@ const display = require('../../../utils/production-display');
 function stateTone(cls) {
   return ({ grn: 'done', amb: 'amber' })[cls] || cls || 'muted';
 }
-function shipmentCard(shipment) {
+function groupSteps(stages, rows, stock = false) {
+  const groups = new Map((stages || []).map(stage => [stage.stage_key, {
+    key: stage.stage_key, label: stage.stage_label || stage.stage_name, steps: [],
+  }]));
+  for (const row of rows || []) {
+    const key = row.stage_key || 'legacy';
+    if (!groups.has(key)) groups.set(key, { key, label: row.stage_name || '', steps: [] });
+    groups.get(key).steps.push(row);
+  }
+  return Array.from(groups.values()).filter(group => group.steps.length).map(group => ({
+    ...group, steps: stock ? group.steps : display.steps(group.steps),
+    activeText: group.steps.filter(step => step.active && step.status_label).map(step => step.status_label).join('、'),
+  }));
+}
+function shipmentCard(shipment, orderInfo) {
   return Object.assign({}, shipment, {
-    statusTone: ['已发运', '待发运', '已在待发区'].includes(shipment.status_label) ? 'gray' : (shipment.status_label === '发货返修中' ? 'red' : 'amber'),
-    steps: display.steps(shipment.steps),
+    funding: display.shipmentFunding(typeof shipment.order_info?.funding_ready === 'boolean' ? shipment.order_info : orderInfo),
+    statusTone: shipment.status_tone || 'gray',
+    stages: groupSteps(shipment.stages, shipment.shipment_steps?.length ? shipment.shipment_steps : shipment.steps),
+    boundaries: shipment.shipment_steps?.length ? display.steps((shipment.steps || []).filter(step => !step.stage_key)) : [],
     items: (shipment.items || []).map(item => Object.assign({}, item, { stateTone: stateTone(item.state_cls) })),
   });
 }
@@ -49,8 +65,11 @@ Page({
       if (sequence !== this.sequence) return;
       const detail = response.data || response;
       const orders = workOrders(detail.lines);
-      const allLines = this.data.scope === 'stock' ? orders.map(wo => ({
-        id: wo.id, name: wo.name, qty_text: wo.planned_text, src_label: '备货', state_label: wo.status_label,
+      const stockBadge = this.data.scope === 'stock' ? display.stockBadge(detail) : null;
+      // 主单的打样原因不改变下挂半成品的真实来源。
+      const allLines = stockBadge ? orders.map(wo => ({
+        id: wo.id, name: wo.name, qty_text: wo.planned_text, state_label: wo.status_label,
+        sourceBadge: wo.source_type === 'stock' ? display.stockBadge(wo) : { text: '子工单', tone: 'gray' },
         state_cls: ({ blocked: 'red', paused: 'amb' })[wo.block_type],
         block_type: wo.block_type, block_title: wo.block_title, block_reason: wo.block_reason, block_alerts: wo.block_alerts,
         spec: wo.config_summary || display.configText(wo),
@@ -61,30 +80,32 @@ Page({
         canOpenWorkOrder: detail.can_open_work_order === true && line.can_open_work_order === true
           && !orders.some(wo => wo.id === line.work_order_id && wo.can_open_work_order !== true),
         fulfillmentParts: line.fulfillment_parts || [],
-        sourceTone: line.unconfirmed_qty > 0 ? 'amber'
-          : ({ '自产': 'soft-red', '现货': 'gray', '外购': 'amber', '服务': 'gray', '备货': 'gray' })[line.src_label] || 'gray',
+        src_label: line.sourceBadge?.text || line.src_label,
+        sourceTone: line.sourceBadge?.tone || (line.unconfirmed_qty > 0 ? 'amber'
+          : ({ '自产': 'soft-red', '现货': 'gray', '外购': 'amber', '服务': 'gray' })[line.src_label] || 'gray'),
         stateTone: stateTone(line.state_cls),
         block_alerts: display.progressBlocks(line).map(alert => ({
           ...alert,
           reasonText: alert.reason && !/[。！？.!?;；]\s*$/.test(alert.reason) ? alert.reason.trimEnd() + '。' : alert.reason,
         })),
-        steps: this.data.scope === 'stock' ? [] : display.steps(line.steps),
-        stockOperations: this.data.scope === 'stock' ? line.steps : [],
+        stages: groupSteps(detail.stages, line.steps, this.data.scope === 'stock'),
         units: (line.units || []).map(unit => unitLink(unit, orders, line.work_order_id, detail.can_open_work_order === true && line.can_open_work_order === true)),
       }));
       const info = display.orderInfo(detail.order_info, detail);
       this.setData({ detail: Object.assign({}, detail, {
+        stockBadge,
         order_info: info,
         pendingChange: display.pendingChange(info),
         changes: display.notices(info).changes,
         all_lines: lines,
-        shipments: (detail.shipments || []).map(shipmentCard),
+        funding: display.shipmentFunding(info),
+        shipments: (detail.shipments || []).map(shipment => shipmentCard(shipment, info)),
       }), loading: false }, () => {
         if (this.data.scope === 'sales') wx.createSelectorQuery().in(this).select('#order-card').boundingClientRect(rect => {
           if (rect && sequence === this.sequence) this.orderCardBottom = rect.bottom + (this.scrollTop || 0);
         }).exec();
       });
-      wx.setNavigationBarTitle({ title: (this.data.scope === 'stock' ? '备货 ' : '订单 ') + detail.order_no });
+      wx.setNavigationBarTitle({ title: (stockBadge?.text || '订单') + ' ' + detail.order_no });
     }).catch(error => { if (sequence === this.sequence) this.setData({ loading: false, error: view.errorText(error) }); });
   },
   callPhone(event) { const phone = event.currentTarget.dataset.phone; if (phone) wx.makePhoneCall({ phoneNumber: String(phone) }); },

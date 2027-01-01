@@ -75,7 +75,28 @@
 
       <section class="block">
         <div class="inline spread block-head">
-          <h3>标准作息参数</h3>
+          <h3>考勤审批流程码</h3>
+          <span class="sub-text">均为选填，留空则不同步该类审批</span>
+        </div>
+        <div class="form-grid approval-grid">
+          <label v-for="(label, key) in approvalTypes" :key="key" class="form-item">
+            {{ label }}
+            <input v-model.trim="config.attendance_process_codes[key]" class="input" placeholder="PROC- 开头的流程码"
+              :disabled="locked" spellcheck="false" autocomplete="off" @input="notice = null">
+          </label>
+        </div>
+      </section>
+
+      <section class="block">
+        <div class="inline spread block-head">
+          <div class="inline">
+            <h3>标准作息参数</h3>
+            <div class="segmented" role="group" aria-label="作息模式">
+              <button v-for="(label, key) in modes" :key="key" type="button" :disabled="locked"
+                :class="{ active: config.schedule_mode === key }" :aria-pressed="config.schedule_mode === key"
+                @click="config.schedule_mode = key">{{ label }}</button>
+            </div>
+          </div>
           <div class="inline">
             <label class="inline parameter">每日标准工时
               <input v-model.trim="config.standard_work_hours" class="input" type="number" min="0" max="24" step="0.1" :disabled="locked"> 小时
@@ -85,18 +106,19 @@
             </label>
           </div>
         </div>
-        <div class="form-grid">
+        <div class="form-grid" :class="{ annual: allYear }">
           <article v-for="season in seasons" :key="season.key" class="season">
             <div class="inline spread">
               <strong>{{ season.label }}{{ seasonRange(season.key) }}</strong>
-              <span v-if="currentSeason === season.key" class="badge green status">当前生效</span>
+              <span v-if="scheduleChanged" class="badge slate">待保存</span>
+              <span v-else-if="currentSeason === season.key" class="badge green status">当前生效</span>
               <span v-else class="badge slate">按期切换</span>
             </div>
             <div class="season-grid">
-              <label class="form-item">启用日期（月-日）
+              <label v-if="!allYear" class="form-item">启用日期（月-日）
                 <input v-model.trim="config[season.key].start_mmdd" class="input" placeholder="MM-DD" maxlength="5" :disabled="locked">
               </label>
-              <label class="form-item">午休时长（小时）
+              <label class="form-item lunch">午休时长（小时）
                 <input v-model.trim="config[season.key].lunch_hours" class="input" type="number" min="0" max="24" step="0.1" :disabled="locked">
               </label>
               <label class="form-item">上班时间
@@ -112,13 +134,111 @@
           <div class="inline">
             常规休息制度
             <div class="segmented" role="group" aria-label="常规休息制度">
-              <button v-for="policy in policies" :key="policy.key" :disabled="locked"
-                :class="{ active: config.rest_policy === policy.key }" :aria-pressed="config.rest_policy === policy.key"
-                @click="config.rest_policy = policy.key">{{ policy.label }}</button>
+              <button v-for="(label, key) in policies" :key="key" type="button" :disabled="locked"
+                :class="{ active: config.rest_policy === key }" :aria-pressed="config.rest_policy === key"
+                @click="config.rest_policy = key">{{ label }}</button>
             </div>
           </div>
-          <span class="badge amber">销售主副值 / 大促补休排班待二期接入，当前仅展示原始打卡事实</span>
+          <button v-if="$can('attendance.view')" type="button" class="btn ghost attendance-link"
+            :disabled="!!busy" @click="$router.push('/hr/attendance')">
+            <i class="el-icon-date"></i> 前往考勤与排班 <i class="el-icon-arrow-right"></i>
+          </button>
         </div>
+        <div v-if="config.rest_policy === 'single_double'" class="inline alternate">
+          <label class="inline">双休基准周日期
+            <input v-model="config.alternate_base_date" class="input" type="date" required :disabled="locked">
+          </label>
+          <span class="sub-text">所选日期所在周双休，前后相邻周仅周日休息。每周从周一开始。</span>
+        </div>
+        <div v-if="config.rest_policy === 'custom_weekly'" class="inline alternate">
+          <div class="inline weekday-pills" role="group" aria-label="每周休息日">
+            <button v-for="(label, index) in week" :key="label" type="button"
+              :class="{ active: config.rest_weekdays.includes(index + 1) }"
+              :aria-pressed="config.rest_weekdays.includes(index + 1)"
+              :disabled="locked || (config.rest_weekdays.length >= 6 && !config.rest_weekdays.includes(index + 1))"
+              @click="toggleWeekday(index + 1)">{{ label }}</button>
+          </div>
+          <span class="sub-text">{{ config.rest_weekdays.length ? '每周最多休息 6 天' : '无固定周休' }}</span>
+        </div>
+        <article class="calendar-settings">
+          <div class="inline spread">
+            <strong>中国法定节假日与公司放假/调休</strong>
+            <span v-if="calendarChanged" class="badge slate">待保存</span>
+          </div>
+          <label class="inline">
+            <span class="switch">
+              <input v-model="config.statutory_holidays_enabled" type="checkbox" role="switch"
+                :aria-checked="String(config.statutory_holidays_enabled)" :disabled="locked">
+              <span class="slider"></span>
+            </span>
+            自动启用中国法定节假日（不含调休拼假）
+          </label>
+          <p class="sub-text">按现行《全国年节及纪念日放假办法》，2025 年起全年 13 天，元旦 1 天、春节 4 天、清明 1 天、劳动节 2 天、端午 1 天、中秋 1 天、国庆节 3 天。部门可单独调整。</p>
+          <div class="inline spread">
+            <div class="inline">
+              <b>法定节假日年度预览</b>
+              <span class="sub-text">{{ config.statutory_holidays_enabled ? '同日重合仅显示一次' : '仅供预览，未自动放假' }}</span>
+            </div>
+            <div class="segmented" role="group" aria-label="预览年份">
+              <button v-for="year in previewYears" :key="year" type="button" :class="{ active: previewYear === year }"
+                :aria-pressed="previewYear === year" @click="loadHolidays(year)">{{ year }} 年</button>
+            </div>
+          </div>
+          <div v-if="previewError" class="inline" role="alert">
+            <span class="error-text">{{ previewError }}</span>
+            <button type="button" class="link-btn" @click="loadHolidays(previewYear)">重试</button>
+          </div>
+          <div v-else-if="previewLoading" class="sub-text" role="status">正在读取 {{ previewYear }} 年节假日…</div>
+          <div v-else class="holiday-grid" aria-live="polite">
+            <div v-for="day in statutoryHolidays" :key="day.date" class="holiday-chip">
+              <span>{{ day.date.slice(5) }} {{ week[day.weekday - 1] }}</span>
+              <b>{{ day.name }}</b>
+            </div>
+          </div>
+          <div class="inline company-title">
+            <b>公司级额外放假与统一调休</b>
+            <span class="sub-text">全公司生效，部门可单独覆盖。每类最多 365 条，同一日期只能设置一次。</span>
+          </div>
+          <p v-if="canEditDates" class="sub-text">结束日留空只添加一天，填写结束日可批量添加连续多天，单次最多 62 天。</p>
+          <div v-for="group in companyDates" :key="group.key" class="date-group">
+            <div class="inline">
+              <span class="date-label">{{ group.label }}</span>
+              <template v-if="canEditDates">
+                <div class="inline date-range">
+                  <input v-model="group.date" type="date" class="input" :aria-label="group.label + '开始日'" :disabled="locked"
+                    min="0001-01-01" max="9999-12-31">
+                  <label class="inline date-end" title="至（可选结束日，批量添加连续多天）">
+                    至（可选）
+                    <input v-model="group.endDate" type="date" class="input" :aria-label="group.label + '结束日（可选）'"
+                      :disabled="locked" :min="group.date || '0001-01-01'" max="9999-12-31"
+                      @input="group.invalidEnd = $event.target.validity.badInput">
+                  </label>
+                </div>
+                <div class="inline date-actions">
+                  <input v-if="group.key === 'company_holidays'" v-model.trim="holidayName" class="input holiday-name"
+                    aria-label="放假名称" placeholder="放假名称，留空为公司放假" maxlength="40" :disabled="locked"
+                    @keydown.enter.prevent="addDate(group)">
+                  <button type="button" class="btn ghost" :aria-label="'添加' + group.label" :disabled="locked || !group.date"
+                    @click="addDate(group)"><i class="el-icon-plus"></i> 添加</button>
+                </div>
+              </template>
+              <span v-else-if="!config[group.key].length" class="sub-text">未设置</span>
+            </div>
+            <div v-if="config[group.key].length" class="inline date-list">
+              <span v-for="(entry, index) in config[group.key]" :key="entry.date || entry" class="date-tag" :class="group.key">
+                <span>{{ entry.date || entry }} {{ entry.name || '' }}</span>
+                <button v-if="canEditDates" type="button" class="el-icon-close" :disabled="locked"
+                  :aria-label="'移除' + group.label + (entry.date || entry)" @click="config[group.key].splice(index, 1)"></button>
+              </span>
+            </div>
+          </div>
+        </article>
+        <label class="form-item template-keywords">
+          值班模板推荐部门
+          <input v-model="config.duty_template_keywords" class="input" placeholder="部门名称关键词，以逗号分隔"
+            :disabled="locked" autocomplete="off">
+          <small>部门名称包含任一关键词时推荐值班模板，留空则统一推荐公司作息。已保存的部门规则不变。</small>
+        </label>
       </section>
 
       <section class="block">
@@ -165,6 +285,7 @@
         <label class="inline">
           <input v-model="verify" type="checkbox" :disabled="!!busy"> 保存前先检测连通性
         </label>
+        <p class="sub-text">切换至不同的应用将清空考勤审批流程码，并关闭付款审批同步。</p>
         <p v-if="rotateError" role="alert" class="error-text">{{ rotateError }}</p>
         <div slot="footer" class="dialog-foot">
           <button class="btn" :disabled="!!busy" @click="rotateVisible = false">取消</button>
@@ -181,7 +302,9 @@
 import DingTalkBindingDialog from './DingTalkBindingDialog.vue'
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
 import { copyPlainText } from '@/utils/clipboard'
-import { getDingTalkConfig, saveDingTalkConfig, rotateDingTalkSecret, checkDingTalkConnection, decryptDingTalkSecret } from '@/api/erp/thirdPartyService'
+import { getDingTalkConfig, getDingTalkHolidays, saveDingTalkConfig, rotateDingTalkSecret, checkDingTalkConnection, decryptDingTalkSecret } from '@/api/erp/thirdPartyService'
+import { approvalTypes, today } from '../hr/attendance/records'
+import { activeSeason, restPolicyLabels, seasonLabels, week } from '../hr/attendance/schedule'
 
 const credentialFields = [
   { key: 'client_id', label: 'Client ID (AppKey)', type: 'text', max: 128, placeholder: '企业内部应用 Client ID' },
@@ -194,10 +317,9 @@ const secretFields = [
 ]
 const emptySecret = () => ({ client_id: '', client_secret: '', encryption_password: '', confirm: '' })
 const hours = value => Number.isInteger(value) ? value.toFixed(1) : String(value)
-const validDate = mmdd => {
-  const day = '2000-' + mmdd
-  return /^\d{2}-\d{2}$/.test(mmdd) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day
-}
+const validCalendarDate = day => /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+  new Date(day).toISOString().slice(0, 10) === day
+const validDate = mmdd => validCalendarDate('2000-' + mmdd)
 const minutes = time => {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return NaN
   return Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
@@ -212,10 +334,16 @@ export default {
       saved: null, config: {}, enabled: false, busy: '', loadError: '', notice: null, summaryRequest: 0,
       credentialFields, secretFields, initial: emptySecret(), rotation: emptySecret(),
       rotateVisible: false, rotateError: '', verify: true, decryptVisible: false, target: {}, revealed: null,
-      seasons: [{ key: 'winter', label: '冬令时' }, { key: 'summer', label: '夏令时' }],
-      policies: [
-        { key: 'sunday_only', label: '周日单休 + 法定节假日' },
-        { key: 'weekend', label: '双休 + 法定节假日' }
+      approvalTypes,
+      modes: { seasonal: '冬夏令时', all_year: '全年单一作息' },
+      policies: restPolicyLabels,
+      week,
+      previewYear: Number(today().slice(0, 4)), previewRequest: 0, previewLoading: false, previewError: '', statutoryHolidays: [],
+      holidayName: '',
+      companyDates: [
+        { key: 'company_holidays', label: '公司额外放假日', date: '', endDate: '', invalidEnd: false },
+        { key: 'company_rest_days', label: '公司统一调休休息日', date: '', endDate: '', invalidEnd: false },
+        { key: 'company_workdays', label: '公司统一调休上班日', date: '', endDate: '', invalidEnd: false }
       ],
       metrics: [
         { key: 'total_staff', label: '在职 ERP 员工' },
@@ -242,13 +370,43 @@ export default {
       if (!this.saved.last_checked_at) return '尚未检测'
       return this.saved.last_checked_at + (this.saved.last_check_status === 'ok' ? ' 通过' : ' 失败')
     },
+    allYear() {
+      return this.config.schedule_mode === 'all_year'
+    },
+    seasons() {
+      const keys = this.allYear ? ['standard'] : ['winter', 'summer']
+      return keys.map(key => ({ key, label: seasonLabels[key] }))
+    },
     currentSeason() {
-      // 按已生效配置和钉钉的上海日期计算，切换当日包含在新季节内，兼容夏令时跨年。
-      const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()).slice(5)
-      const summer = this.saved.config.summer.start_mmdd
-      const winter = this.saved.config.winter.start_mmdd
-      const inSummer = summer < winter ? today >= summer && today < winter : today >= summer || today < winter
-      return inSummer ? 'summer' : 'winter'
+      return activeSeason(this.saved.config, today())
+    },
+    previewYears() {
+      const center = Math.max(1902, Math.min(2098, this.previewYear))
+      return [center - 1, center, center + 1]
+    },
+    canEditDates() {
+      return this.canManage && this.saved?.can_manage_company_calendar === true
+    },
+    pendingDate() {
+      return this.companyDates.some(group => group.date || group.endDate || group.invalidEnd) || !!this.holidayName
+    },
+    calendarChanged() {
+      const keys = ['rest_policy', 'rest_weekdays', 'alternate_base_date', 'statutory_holidays_enabled',
+        ...this.companyDates.map(group => group.key)]
+      return this.pendingDate || keys.some(key => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved.config[key]))
+    },
+    scheduleChanged() {
+      const saved = this.saved.config
+      if (this.config.schedule_mode !== saved.schedule_mode) return true
+      return this.seasons.some(({ key }) => {
+        const draft = this.config[key]
+        const original = saved[key]
+        return draft.start_mmdd !== original.start_mmdd || draft.work_start !== original.work_start ||
+          draft.work_end !== original.work_end || draft.lunch_hours !== hours(original.lunch_hours)
+      })
+    },
+    templateKeywords() {
+      return [...new Set(this.config.duty_template_keywords.split(/[,，、\n]/).map(word => word.trim()).filter(Boolean))]
     }
   },
   created() {
@@ -264,7 +422,67 @@ export default {
     }
   },
   methods: {
+    async loadHolidays(year) {
+      // 年份可快速切换，仅采用最后一次请求的法定日；不以预览响应覆盖正在编辑的公司设置。
+      const request = ++this.previewRequest
+      this.previewYear = year
+      this.previewLoading = true
+      this.previewError = ''
+      try {
+        const { data } = await getDingTalkHolidays({ year })
+        if (request === this.previewRequest) this.statutoryHolidays = data.data.statutory_holidays
+      } catch (err) {
+        if (request === this.previewRequest) this.previewError = err.userMessage || '法定节假日加载失败'
+      } finally {
+        if (request === this.previewRequest) this.previewLoading = false
+      }
+    },
+    toggleWeekday(day) {
+      if (this.locked) return
+      const days = this.config.rest_weekdays
+      if (days.includes(day)) this.config.rest_weekdays = days.filter(value => value !== day)
+      else if (days.length < 6) this.config.rest_weekdays = [...days, day].sort()
+    },
+    validateCompanyDates(config) {
+      const assigned = new Map()
+      for (const { key, label } of this.companyDates) {
+        if (config[key].length > 365) return label + '最多 365 条'
+        for (const entry of config[key]) {
+          const date = entry.date || entry
+          if (!validCalendarDate(date)) return '请填写有效的' + label
+          if (assigned.get(date) === label) return date + ' 已设为' + label + '，请勿重复添加'
+          if (assigned.has(date)) return date + ' 不能同时设为' + assigned.get(date) + '和' + label + '，请先移除原设置'
+          if (entry.name && Array.from(entry.name).length > 40) return '放假名称最多 40 字'
+          assigned.set(date, label)
+        }
+      }
+    },
+    addDate(group) {
+      if (!this.canEditDates || this.locked) return
+      const { date, endDate, key } = group
+      if (!validCalendarDate(date)) return this.$message.warning('请填写有效的开始日期')
+      if (group.invalidEnd || (endDate && !validCalendarDate(endDate))) return this.$message.warning('请填写有效的结束日期')
+      if (endDate && endDate < date) return this.$message.warning('结束日期不能早于开始日期')
+      // 只按 UTC 的日期计算，不受本地夏令时影响。整批校验通过后再替换列表，避免冲突时部分添加。
+      const start = Date.parse(date)
+      const count = (Date.parse(endDate || date) - start) / 86400000 + 1
+      if (count > 62) return this.$message.warning('单次最多添加连续 62 天')
+      const holiday = key === 'company_holidays'
+      const name = this.holidayName.trim() || '公司放假'
+      const entries = [...this.config[key]]
+      for (let offset = 0; offset < count; offset++) {
+        const day = new Date(start + offset * 86400000).toISOString().slice(0, 10)
+        entries.push(holiday ? { date: day, name } : day)
+      }
+      const error = this.validateCompanyDates({ ...this.config, [key]: entries })
+      if (error) return this.$message.warning(error)
+      this.config[key] = entries.sort((a, b) => (a.date || a).localeCompare(b.date || b))
+      group.date = ''
+      group.endDate = ''
+      if (holiday) this.holidayName = ''
+    },
     seasonRange(key) {
+      if (key === 'standard') return ''
       const start = this.config[key].start_mmdd
       const next = this.config[key === 'winter' ? 'summer' : 'winter'].start_mmdd
       if (!validDate(start) || !validDate(next) || start === next) return ''
@@ -281,10 +499,20 @@ export default {
       this.publish(data)
       this.enabled = data.enabled
       const config = data.config
-      this.config = { ...config, standard_work_hours: hours(config.standard_work_hours) }
-      for (const { key } of this.seasons) {
-        this.config[key] = { ...config[key], lunch_hours: hours(config[key].lunch_hours) }
+      const draft = {
+        ...config,
+        rest_weekdays: [...config.rest_weekdays],
+        company_holidays: config.company_holidays.map(entry => ({ ...entry })),
+        company_rest_days: [...config.company_rest_days],
+        company_workdays: [...config.company_workdays],
+        standard_work_hours: hours(config.standard_work_hours),
+        attendance_process_codes: { ...config.attendance_process_codes },
+        duty_template_keywords: (config.duty_template_keywords || []).join('，')
       }
+      for (const key of ['winter', 'summer', 'standard']) {
+        draft[key] = { ...config[key], lunch_hours: hours(config[key].lunch_hours) }
+      }
+      this.config = draft
       this._savedConfig = JSON.stringify(this.config)
       this.initial = emptySecret()
       this.hideSecrets()
@@ -298,6 +526,7 @@ export default {
       try {
         const { data } = await getDingTalkConfig()
         this.applyConfig(data.data)
+        this.loadHolidays(this.previewYear)
       } catch (err) {
         this.loadError = err.userMessage || '钉钉配置加载失败，请重试'
         if (this.saved) this.fail(this.loadError)
@@ -316,11 +545,11 @@ export default {
         if (request !== this.summaryRequest) return
         // 正常 load 会卸载绑定弹窗。切回时仅在无草稿且没有操作进行时更新整份配置。
         if (fromTab && !this.busy && !this.rotateVisible && !this.decryptVisible && !this.$refs.bindings?.visible &&
-          !Object.values(this.initial).some(Boolean) && this.enabled === this.saved.enabled && JSON.stringify(this.config) === this._savedConfig) {
+          !this.pendingDate && !Object.values(this.initial).some(Boolean) && this.enabled === this.saved.enabled && JSON.stringify(this.config) === this._savedConfig) {
           return this.applyConfig(data.data)
         }
         this.publish({ ...this.saved, binding_summary: data.data.binding_summary })
-      } catch (err) {
+      } catch {
         if (request === this.summaryRequest) this.$message.warning(fromTab ? '钉钉配置刷新失败' : '映射已更新，人数刷新失败，请刷新配置')
       } finally {
         if (request === this._summaryLoading) this._summaryLoading = null
@@ -345,10 +574,32 @@ export default {
     },
     validateSchedule() {
       const config = this.config
+      const codes = new Set()
+      for (const [key, label] of Object.entries(approvalTypes)) {
+        const code = config.attendance_process_codes[key]
+        if (!code) continue
+        if (code.length > 128 || !/^PROC-[A-Za-z0-9_-]+$/.test(code)) return label + '流程码格式错误，请填写 PROC- 开头的流程码或留空'
+        if (codes.has(code)) return label + '流程码与其他审批重复，请核对'
+        codes.add(code)
+      }
+      if (config.rest_policy === 'single_double' && !validCalendarDate(config.alternate_base_date)) return '请选择双休基准周的任意一天'
+      if (config.rest_policy === 'custom_weekly') {
+        const days = config.rest_weekdays
+        if (days.length > 6 || days.length !== new Set(days).size || days.some(day => !Number.isInteger(day) || day < 1 || day > 7)) {
+          return '每周可选择 0 至 6 个不同的休息日'
+        }
+      }
+      if (typeof config.statutory_holidays_enabled !== 'boolean') return '请选择是否自动启用中国法定节假日'
+      if (this.pendingDate) return '公司放假或调休仍有未添加的内容，请先点击添加或清空输入'
+      const error = this.validateCompanyDates(config)
+      if (error) return error
+      if (this.templateKeywords.length > 50 || this.templateKeywords.some(word => Array.from(word).length > 80)) {
+        return '部门关键词最多 50 个，每个不超过 80 字'
+      }
       if (!(config.standard_work_hours > 0 && config.standard_work_hours <= 24)) return '每日标准工时须大于 0 且不超过 24 小时'
       for (const { key, label } of this.seasons) {
         const season = config[key]
-        if (!validDate(season.start_mmdd)) return label + '启用日期无效，请按 MM-DD 填写'
+        if (!this.allYear && !validDate(season.start_mmdd)) return label + '启用日期无效，请按 MM-DD 填写'
         const span = minutes(season.work_end) - minutes(season.work_start)
         if (!Number.isFinite(span)) return label + '上下班时间无效，请按 HH:MM 填写'
         if (span <= 0) return label + '下班时间须晚于上班时间'
@@ -356,7 +607,7 @@ export default {
           return label + '午休时长须为非负数且小于上下班跨度'
         }
       }
-      if (config.winter.start_mmdd === config.summer.start_mmdd) return '冬夏令时的启用日期不能相同'
+      if (!this.allYear && config.winter.start_mmdd === config.summer.start_mmdd) return '冬夏令时的启用日期不能相同'
     },
     async checkConnection() {
       if (this.locked) return
@@ -387,7 +638,15 @@ export default {
       this.busy = 'save'
       this.notice = null
       try {
-        const config = { ...this.config, timeout: Number(this.config.timeout) }
+        const config = { ...this.config, timeout: Number(this.config.timeout), duty_template_keywords: this.templateKeywords }
+        // 只提交当前模式的时间，切换前未完成的编辑不能覆盖另一套已保存作息。
+        if (this.allYear) {
+          delete config.winter
+          delete config.summer
+        } else {
+          delete config.standard
+        }
+        if (config.rest_policy !== 'single_double') delete config.alternate_base_date
         const payload = { enabled: this.enabled, expected_version: this.saved.business_version, config }
         if (!this.hasCredentials) Object.assign(payload, this.newCredentials(this.initial))
         const { data } = await saveDingTalkConfig(payload)
@@ -424,6 +683,13 @@ export default {
           verify_before_save: this.verify
         })
         this.publish(data.data)
+        // 流程码属于具体钉钉应用。切换时连本地未保存的旧码也要丢弃，以免下次保存带回。
+        if (data.application_changed) {
+          this.config.attendance_process_codes = { ...data.data.config.attendance_process_codes }
+          const baseline = JSON.parse(this._savedConfig)
+          baseline.attendance_process_codes = this.config.attendance_process_codes
+          this._savedConfig = JSON.stringify(baseline)
+        }
         this.notice = data.check
         this.rotateVisible = false
         this.$message.success(data.message)
@@ -548,8 +814,7 @@ h3::before {
   background: var(--green-soft);
 }
 
-.badge.tool,
-.rest .badge {
+.badge.tool {
   white-space: normal;
 }
 
@@ -584,8 +849,33 @@ h3::before {
   gap: 10px 14px;
 }
 
+.approval-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+}
+
+.approval-grid .input {
+  font: 12px/1.5 Consolas, monospace;
+}
+
+.segmented button {
+  white-space: nowrap;
+}
+
+.form-grid.annual {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.annual .season-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.annual .lunch {
+  order: 1;
+}
+
 .form-item,
 .parameter,
+.alternate,
 .rest {
   color: #475569;
   font-size: 12px;
@@ -615,6 +905,7 @@ h3::before {
   padding: 5px 7px;
 }
 
+.calendar-settings,
 .season,
 .kpi {
   background: #fff;
@@ -623,6 +914,7 @@ h3::before {
   padding: 10px 12px;
 }
 
+.calendar-settings strong,
 .season strong {
   color: #0f172a;
   font-size: 13px;
@@ -654,6 +946,146 @@ h3::before {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px dashed var(--border);
+}
+
+.rest .btn.attendance-link {
+  color: #00763f;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  border-radius: 7px;
+}
+
+.rest .btn.attendance-link:hover:not(:disabled) {
+  border-color: #008b4b;
+  color: #008b4b;
+}
+
+.alternate,
+.template-keywords {
+  margin-top: 10px;
+}
+
+.alternate .input {
+  font-variant-numeric: tabular-nums;
+}
+
+.weekday-pills button {
+  font: inherit;
+  border: 1px solid #d7e3dc;
+  border-radius: 999px;
+  padding: 4px 13px;
+  background: #fff;
+  color: var(--text-sub);
+}
+
+.weekday-pills button.active {
+  border-color: var(--green);
+  color: #fff;
+  background: var(--green);
+}
+
+.calendar-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar-settings .sub-text {
+  margin: 0;
+  font-size: 12px;
+}
+
+.holiday-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 174px), 1fr));
+  gap: 6px;
+}
+
+.holiday-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 9px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border-radius: 6px;
+}
+
+.company-title {
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.date-label {
+  width: 112px;
+  color: #475569;
+}
+
+.date-group .input {
+  height: 34px;
+  max-width: 100%;
+}
+
+.date-range,
+.date-end,
+.date-actions {
+  max-width: 100%;
+  gap: 6px;
+}
+
+.date-range .input {
+  width: 140px;
+  padding: 6px 8px;
+}
+
+.date-end {
+  color: #64748b;
+}
+
+.holiday-name {
+  width: 190px;
+}
+
+.date-list {
+  margin-top: 6px;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.date-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #dcfce7;
+  color: #00763f;
+}
+
+.date-tag.company_holidays {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.date-tag.company_rest_days {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.date-tag button {
+  flex: none;
+  border: 0;
+  padding: 4px;
+  background: transparent;
+  color: inherit;
 }
 
 .kpis {
@@ -714,11 +1146,41 @@ h3::before {
 }
 
 @media (max-width: 780px) {
+  .approval-grid,
+  .annual .season-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .block {
     padding: 12px;
+  }
+  .calendar-settings {
+    padding: 10px;
+  }
+  .date-label {
+    width: 100%;
+  }
+  .date-range,
+  .date-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 560px) {
+  .date-range,
+  .date-actions {
+    width: 100%;
+  }
+  .date-range > .input,
+  .date-end {
+    flex: 1 1 100%;
+  }
+  .date-end .input,
+  .date-actions .input {
+    flex: 1 1 140px;
   }
 }
 

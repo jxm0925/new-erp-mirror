@@ -114,14 +114,14 @@
             <div class="metric-icon icon-slate"><i class="el-icon-document-checked" /></div>
             <div class="metric-body">
               <span class="metric-label">销项发票总额</span>
-              <div class="metric-val"><b>¥{{ money(summary.invoice_total_amount) }}</b><em>CNY</em></div>
+              <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b>{{ money(group.invoice_total_amount) }}</b><em>{{ group.currency }}</em></div>
             </div>
           </div>
           <div class="metric-card">
             <div class="metric-icon icon-green"><i class="el-icon-circle-check" /></div>
             <div class="metric-body">
               <span class="metric-label">已确认销项金额</span>
-              <div class="metric-val"><b class="green">¥{{ money(summary.confirmed_amount) }}</b><em>CNY</em></div>
+              <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b class="green">{{ money(group.confirmed_amount) }}</b><em>{{ group.currency }}</em></div>
             </div>
           </div>
           <div class="metric-card clickable" @click="canRequest && switchTab('requests')">
@@ -138,28 +138,28 @@
             <div class="metric-icon icon-slate"><i class="el-icon-tickets" /></div>
             <div class="metric-body">
               <span class="metric-label">进项发票总额</span>
-              <div class="metric-val"><b>¥{{ money(summary.invoice_total_amount) }}</b><em>CNY</em></div>
+              <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b>{{ money(group.invoice_total_amount) }}</b><em>{{ group.currency }}</em></div>
             </div>
           </div>
           <div class="metric-card">
             <div class="metric-icon icon-green"><i class="el-icon-circle-check" /></div>
             <div class="metric-body">
               <span class="metric-label">已确认金额</span>
-              <div class="metric-val"><b class="green">¥{{ money(summary.confirmed_amount) }}</b><em>CNY</em></div>
+              <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b class="green">{{ money(group.confirmed_amount) }}</b><em>{{ group.currency }}</em></div>
             </div>
           </div>
           <div class="metric-card clickable" @click="toUnmatched">
             <div class="metric-icon icon-orange"><i class="el-icon-connection" /></div>
             <div class="metric-body">
               <span class="metric-label">待匹配金额 <i class="el-icon-right" /></span>
-              <div class="metric-val"><b class="orange">¥{{ money(summary.unmatched_amount) }}</b><em>CNY</em></div>
+              <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b class="orange">{{ money(group.unmatched_amount) }}</b><em>{{ group.currency }}</em></div>
             </div>
           </div>
           <div class="metric-card">
             <div class="metric-icon icon-red"><i class="el-icon-refresh-left" /></div>
             <div class="metric-body">
               <span class="metric-label">待红冲金额</span>
-              <div class="metric-val"><b class="red">¥{{ money(summary.pending_red_amount) }}</b><em>CNY</em></div>
+              <div v-for="group in summaryByCurrency" :key="group.currency" class="metric-val"><b class="red">{{ money(group.pending_red_amount) }}</b><em>{{ group.currency }}</em></div>
             </div>
           </div>
         </section>
@@ -224,20 +224,25 @@
               <div class="filter-item filter-item-select">
                 <span class="filter-label">发票状态</span>
                 <el-select v-model="filters.status" clearable placeholder="全部状态" @change="search">
-                  <el-option v-if="!isSales" label="草稿" value="draft" />
+                  <el-option label="草稿" value="draft" />
                   <el-option label="已确认" value="confirmed" />
-                  <template v-if="!isSales">
-                    <el-option label="待红冲" value="pending_red" />
-                    <el-option label="已红冲" value="red" />
-                  </template>
+                  <el-option label="待红冲" value="pending_red" />
+                  <el-option label="已红冲" value="red" />
                 </el-select>
               </div>
               <div v-if="!isSales" class="filter-item filter-item-select">
                 <span class="filter-label">匹配状态</span>
                 <el-select v-model="filters.match_status" clearable placeholder="全部匹配状态" @change="search">
+                  <el-option label="待匹配" value="pending" />
                   <el-option label="未匹配" value="unmatched" />
                   <el-option label="部分匹配" value="partial" />
                   <el-option label="已匹配" value="matched" />
+                </el-select>
+              </div>
+              <div class="filter-item filter-item-select">
+                <span class="filter-label">币种</span>
+                <el-select v-model="filters.currency" clearable placeholder="全部币种" :loading="loadingCurrencies" @change="search">
+                  <el-option v-for="c in currencies" :key="c.currency_code" :value="c.currency_code" :label="c.currency_code + ' ' + c.currency_name" />
                 </el-select>
               </div>
               <div class="filter-actions">
@@ -249,10 +254,9 @@
         </section>
 
         <!-- 数据表格 -->
-        <section class="table-section">
+        <section ref="invoiceTable" class="table-section">
           <el-table
-            v-if="isSales"
-            key="sales"
+            :key="tab"
             v-loading="loading"
             :data="rows"
             border
@@ -260,118 +264,54 @@
             fit
             size="small"
             class="invoice-table"
-            empty-text="暂无销项发票，开票申请登记后会自动出现在这里"
+            :empty-text="isSales ? '暂无销项发票，开票申请登记后会自动出现在这里' : '暂无进项发票记录'"
           >
-            <el-table-column prop="document_no" label="发票记录号" min-width="120" show-overflow-tooltip>
+            <el-table-column label="发票记录 / 票面信息" min-width="148">
               <template slot-scope="{ row }">
-                <span class="code-text">{{ row.document_no || '—' }}</span>
+                <div class="code-text">{{ row.document_no || '—' }}</div>
+                <div>票号 {{ row.invoice_no || '—' }}</div>
+                <div v-if="row.invoice_code" class="sub-code">代码 {{ row.invoice_code }}</div>
+                <div class="sub-code">{{ invoiceType(row.invoice_type) }}</div>
+                <div class="sub-code">开票 {{ row.invoice_date || '—' }}</div>
+                <div v-if="!isSales" class="sub-code">收票 {{ row.received_date || '—' }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="发票号码 / 代码" min-width="135" show-overflow-tooltip>
+            <el-table-column :label="isSales ? '客户 / 销售订单' : '供应商 / 状态'" min-width="128">
               <template slot-scope="{ row }">
-                <span class="font-mono">{{ row.invoice_no || '—' }}</span>
-                <span v-if="row.invoice_code" class="sub-code"> / {{ row.invoice_code }}</span>
+                <div class="party-name">{{ row.party_name_snapshot || '—' }}</div>
+                <template v-if="isSales">
+                  <div v-for="o in row.sales_orders || []" :key="o.id">
+                    <el-button v-if="$can('sales_order.view')" type="text" size="mini" class="action-link-green font-mono order-link" @click="$router.push(`/sales/orders/${o.id}/detail`)">{{ o.no }}</el-button>
+                    <span v-else class="font-mono">{{ o.no }}</span>
+                  </div>
+                  <div v-if="row.invoice_request_no" class="sub-code">申请 {{ row.invoice_request_no }}</div>
+                </template>
+                <div class="invoice-status">
+                  <el-tag size="mini" :type="statusTone(row.status)">{{ isRedDraft(row) ? '红冲草稿' : statusText(row.status) }}</el-tag>
+                  <el-tag v-if="!row.red_invoice_of_id" size="mini" :type="matchTone(row.match_status)">{{ matchText(row.match_status) }}</el-tag>
+                </div>
               </template>
             </el-table-column>
-            <el-table-column prop="invoice_type" label="发票类型" min-width="115" show-overflow-tooltip>
-              <template slot-scope="{ row }">{{ invoiceType(row.invoice_type) }}</template>
-            </el-table-column>
-            <el-table-column prop="party_name_snapshot" label="客户名称" min-width="140" show-overflow-tooltip>
+            <el-table-column label="票面金额与匹配（原币）" min-width="182">
               <template slot-scope="{ row }">
-                <span class="party-name">{{ row.party_name_snapshot || '—' }}</span>
+                <div class="amount-lines">
+                  <div class="amount-strong"><span>价税合计</span><b>{{ row.currency }} {{ money(row.amount_incl_tax) }}</b></div>
+                  <div><span>未税</span><span>{{ money(row.amount_excl_tax) }}</span></div>
+                  <div><span>税额</span><span>{{ money(row.tax_amount) }}</span></div>
+                  <div><span>已匹配</span><span class="amount-green">{{ money(row.matched_amount) }}</span></div>
+                  <div><span>未匹配</span><span>{{ money(row.unmatched_amount) }}</span></div>
+                </div>
               </template>
             </el-table-column>
-            <el-table-column label="关联销售订单" min-width="145" show-overflow-tooltip>
+            <el-table-column label="操作" :width="isSales ? 156 : 184" align="center">
               <template slot-scope="{ row }">
-                <div v-for="o in row.sales_orders || []" :key="o.id">
-                  <el-button type="text" size="mini" class="action-link-green font-mono" @click="$router.push(`/sales/orders/${o.id}/detail`)">
-                    {{ o.no }}
+                <div class="row-actions">
+                  <el-button type="text" size="mini" icon="el-icon-view" class="action-link-green" @click="view(row)">查看</el-button>
+                  <el-button v-if="canOpenRed(row)" type="text" size="mini" icon="el-icon-refresh-left" class="action-link-green" @click="openRed(row)">
+                    {{ isRedDraft(row) ? '继续红冲' : '红冲' }}
                   </el-button>
-                </div>
-                <span v-if="!(row.sales_orders || []).length" class="muted">—</span>
-                <div v-if="row.invoice_request_no" class="muted">申请：{{ row.invoice_request_no }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="invoice_date" label="开票日期" width="98" align="center" />
-            <amount-column label="未税金额" prop="amount_excl_tax" />
-            <amount-column label="税额" prop="tax_amount" />
-            <amount-column label="价税合计" prop="amount_incl_tax" strong />
-            <el-table-column label="状态" width="80" align="center">
-              <template slot-scope="{ row }">
-                <el-tag size="mini" :type="statusTone(row.status)">{{ statusText(row.status) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" fixed="right" width="85" align="center">
-              <template slot-scope="{ row }">
-                <div class="row-actions">
-                  <el-button type="text" size="mini" icon="el-icon-view" class="action-link-green" @click="view(row)">查看</el-button>
-                </div>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <el-table
-            v-else
-            key="purchase"
-            v-loading="loading"
-            :data="rows"
-            border
-            stripe
-            fit
-            size="small"
-            class="invoice-table"
-            empty-text="暂无进项发票记录"
-          >
-            <el-table-column prop="document_no" label="发票记录号" min-width="116" show-overflow-tooltip>
-              <template slot-scope="{ row }">
-                <span class="code-text">{{ row.document_no || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="发票号码 / 代码" min-width="128" show-overflow-tooltip>
-              <template slot-scope="{ row }">
-                <span class="font-mono">{{ row.invoice_no || '—' }}</span>
-                <span v-if="row.invoice_code" class="sub-code"> / {{ row.invoice_code }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="invoice_type" label="发票类型" min-width="112" show-overflow-tooltip>
-              <template slot-scope="{ row }">{{ invoiceType(row.invoice_type) }}</template>
-            </el-table-column>
-            <el-table-column prop="party_name_snapshot" label="供应商" min-width="135" show-overflow-tooltip>
-              <template slot-scope="{ row }">
-                <span class="party-name">{{ row.party_name_snapshot || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="invoice_date" label="开票日期" width="96" align="center" />
-            <el-table-column prop="received_date" label="收票日期" width="96" align="center" />
-            <amount-column label="未税金额" prop="amount_excl_tax" />
-            <amount-column label="税额" prop="tax_amount" />
-            <amount-column label="价税合计" prop="amount_incl_tax" strong />
-            <amount-column label="已匹配" prop="matched_amount" green />
-            <amount-column label="未匹配" prop="unmatched_amount" />
-            <el-table-column label="状态" width="88" align="center">
-              <template slot-scope="{ row }">
-                <el-tag size="mini" :type="statusTone(row.status)">{{ isRedDraft(row) ? '红冲草稿' : statusText(row.status) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="匹配状态" width="84" align="center">
-              <template slot-scope="{ row }">
-                <span v-if="row.red_invoice_of_id">—</span>
-                <el-tag v-else size="mini" :type="matchTone(row.match_status)">{{ matchText(row.match_status) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" fixed="right" width="182" align="center">
-              <template slot-scope="{ row }">
-                <div class="row-actions">
-                  <el-button type="text" size="mini" icon="el-icon-view" class="action-link-green" @click="view(row)">查看</el-button>
-                  <template v-if="isRedDraft(row)">
-                    <el-button
-                      v-if="$can(['finance.invoice.create', 'finance.invoice.confirm'])"
-                      type="text" size="mini" icon="el-icon-refresh-left" class="action-link-green"
-                      @click="$router.push({ path: `/finance/invoices/${row.red_invoice_of_id}/red`, query: { draft_id: row.id } })"
-                    >继续红冲</el-button>
-                  </template>
-                  <template v-else-if="row.status === 'draft'">
-                    <el-button v-if="$can('finance.invoice.edit_draft')" type="text" size="mini" icon="el-icon-edit" class="action-link-green" @click="edit(row)">编辑</el-button>
+                  <template v-else-if="row.status === 'draft' && !row.red_invoice_of_id">
+                    <el-button v-if="!isSales && $can('finance.invoice.edit_draft')" type="text" size="mini" icon="el-icon-edit" class="action-link-green" @click="edit(row)">编辑</el-button>
                     <el-button v-if="$can('finance.invoice.match')" type="text" size="mini" icon="el-icon-connection" class="action-link-green" @click="match(row)">匹配</el-button>
                   </template>
                 </div>
@@ -404,7 +344,18 @@ import { formatMoney as displayMoney, settlementAmount } from '../../../utils/mo
 import { routeSearchKeyword } from '../../../utils/routeAccess'
 import { globalSearch } from '../../../api/erp/globalSearch'
 import { listFinanceInvoices, listSalesInvoiceRequests } from '../../../api/erp/finance'
+import { listPurchase } from '@/api/erp/purchase'
 import FinanceInvoiceRequestList from './FinanceInvoiceRequestList.vue'
+
+const emptyFilters = direction => ({
+  invoice_direction: direction,
+  supplier_keyword: '',
+  invoice_no: '',
+  invoice_code: '',
+  status: '',
+  match_status: '',
+  currency: ''
+})
 
 export default {
   mixins: [cachedPageRoute, createTabRefreshMixin(function () {
@@ -418,19 +369,7 @@ export default {
     if (this.canInvoice) this.load()
     this.loadPendingCount()
   })],
-  components: {
-    FinanceInvoiceRequestList,
-    AmountColumn: {
-      props: ['label', 'prop', 'strong', 'green'],
-      methods: {
-        f(v) {
-          return displayMoney(v || 0)
-        }
-      },
-      template:
-        '<el-table-column :label="label" min-width="96" align="right" show-overflow-tooltip><template slot-scope="{row}"><b :class="{\'amount-strong\':strong,\'amount-green\':green}">¥{{f(row[prop])}}</b></template></el-table-column>'
-    }
-  },
+  components: { FinanceInvoiceRequestList },
   data: () => ({
     searchFailed: false,
     hasMore: false,
@@ -442,18 +381,17 @@ export default {
     perPage: 10,
     total: 0,
     summary: {},
+    currencyTotals: [],
+    currencies: [],
+    loadingCurrencies: false,
     invoiceDateRange: [],
     receivedDateRange: '',
-    filters: {
-      invoice_direction: 'purchase',
-      supplier_keyword: '',
-      invoice_no: '',
-      invoice_code: '',
-      status: '',
-      match_status: ''
-    }
+    filters: emptyFilters('purchase')
   }),
   computed: {
+    summaryByCurrency() {
+      return this.currencyTotals.length ? this.currencyTotals : [this.summary]
+    },
     searchKeyword() { return routeSearchKeyword(this.pageRoute) },
     isSales() {
       return this.tab === 'sales'
@@ -475,6 +413,19 @@ export default {
     if (this.tab !== 'requests') this.loadPendingCount()
   },
   methods: {
+    async loadCurrencies() {
+      // 与发票表单共用启用币种，查看发票即可访问，无需财务设置权限。
+      if (!this.canInvoice || this.loadingCurrencies) return
+      this.loadingCurrencies = true
+      try {
+        const { data } = await listPurchase('currencies')
+        this.currencies = data.data.currencies
+      } catch (e) {
+        this.$message.error(e.userMessage || '币种加载失败')
+      } finally {
+        this.loadingCurrencies = false
+      }
+    },
     // 通用财务查看权仅允许搜索公开摘要，不能请求带金额的发票台账、详情或开票申请统计。
     async loadSearch(page) {
       if (this.loading) return
@@ -486,7 +437,7 @@ export default {
         const group = data.groups.find(entry => entry.key === 'finance_invoices')
         this.rows = group?.items || []
         this.hasMore = !!group?.has_more
-      } catch (error) {
+      } catch {
         this.rows = []
         this.hasMore = false
         this.searchFailed = true
@@ -505,16 +456,20 @@ export default {
       }
     },
     async load() {
+      const serial = this._listSerial = (this._listSerial || 0) + 1
       this.loading = true
       try {
         const r = await listFinanceInvoices(this.params())
+        if (serial !== this._listSerial) return
         this.rows = r.data.data || []
         this.total = Number(r.data.total || 0)
         this.summary = r.data.summary || {}
+        this.currencyTotals = r.data.summary_by_currency || []
+        return true
       } catch (e) {
-        this.$message.error(e.userMessage || '发票列表加载失败')
+        if (serial === this._listSerial) this.$message.error(e.userMessage || '发票列表加载失败')
       } finally {
-        this.loading = false
+        if (serial === this._listSerial) this.loading = false
       }
     },
     applyRouteTab() {
@@ -524,19 +479,14 @@ export default {
       const changed = next !== this.tab || !this.loadedOnce
       this.tab = next
       if (next !== 'requests' && changed) {
-        this.filters = {
-          invoice_direction: next,
-          supplier_keyword: '',
-          invoice_no: '',
-          invoice_code: '',
-          status: '',
-          match_status: ''
-        }
+        this.filters = emptyFilters(next)
+        this.loadCurrencies()
         this.invoiceDateRange = []
         this.receivedDateRange = ''
         this.page = 1
         this.rows = []
         this.summary = {}
+        this.currencyTotals = []
         this.loadedOnce = true
         this.load()
       }
@@ -549,9 +499,9 @@ export default {
       if (!this.canRequest || this._pendingCountLoading) return
       this._pendingCountLoading = true
       try {
-        const r = await listSalesInvoiceRequests({ status: 'pending', per_page: 5 })
+        const r = await listSalesInvoiceRequests({ status: 'pending', per_page: 10 })
         this.pendingRequests = Number((r.data.summary || {}).pending_count || 0)
-      } catch (e) {
+      } catch {
         // 待办角标不可用不影响发票台账。
       } finally {
         this._pendingCountLoading = false
@@ -562,27 +512,31 @@ export default {
       this.load()
     },
     reset() {
-      this.filters = {
-        invoice_direction: this.isSales ? 'sales' : 'purchase',
-        supplier_keyword: '',
-        invoice_no: '',
-        invoice_code: '',
-        status: '',
-        match_status: ''
-      }
+      this.filters = emptyFilters(this.tab)
       this.invoiceDateRange = []
       this.receivedDateRange = ''
       this.search()
     },
-    toUnmatched() {
-      this.filters.match_status = 'unmatched'
-      this.search()
+    async toUnmatched() {
+      this.filters.match_status = 'pending'
+      this.page = 1
+      if (!await this.load() || !this.isPageRouteActive || this.tab !== 'purchase') return
+      this.$refs.invoiceTable?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      this.$message.info('当前筛选下待匹配 ' + this.total + ' 张（未匹配和部分匹配）')
     },
     view(r) {
       this.$router.push({ path: `/finance/invoices/${r.id}`, query: { mode: 'view' } })
     },
     isRedDraft(row) {
       return row.status === 'draft' && row.red_invoice_of_id != null
+    },
+    canOpenRed(row) {
+      if (this.isRedDraft(row)) return this.$can(['finance.invoice.create', 'finance.invoice.confirm'])
+      return row.status === 'confirmed' && !row.red_invoice_of_id && Number(row.red_remaining_amount) > 0 && this.$can('finance.invoice.create')
+    },
+    openRed(row) {
+      const id = row.red_invoice_of_id || row.id
+      this.$router.push({ path: `/finance/invoices/${id}/red`, query: this.isRedDraft(row) ? { draft_id: row.id } : {} })
     },
     edit(r) {
       this.$router.push(`/finance/invoices/${r.id}/edit`)
@@ -615,6 +569,8 @@ export default {
         ['发票代码', r => r.invoice_code],
         [this.isSales ? '客户' : '供应商', r => r.party_name_snapshot],
         ...(this.isSales ? [['关联销售订单', r => (r.sales_orders || []).map(o => o.no).join(' ')]] : []),
+        ['币种', r => r.currency],
+        ['状态', r => this.isRedDraft(r) ? '红冲草稿' : this.statusText(r.status)],
         ['价税合计', r => settlementAmount(r.amount_incl_tax)],
         ['已匹配', r => settlementAmount(r.matched_amount)],
         ['未匹配', r => settlementAmount(r.unmatched_amount)]
@@ -873,7 +829,14 @@ export default {
   gap: 6px;
 }
 
+.metric-val + .metric-val {
+  margin-top: 4px;
+}
+
 .metric-val b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
   font-size: 20px;
   font-weight: 700;
   color: #0f172a;
@@ -881,6 +844,7 @@ export default {
 }
 
 .metric-val em {
+  flex-shrink: 0;
   font-style: normal;
   font-size: 12px;
   color: #94a3b8;
@@ -967,6 +931,45 @@ export default {
   padding-right: 8px;
 }
 
+.invoice-table ::v-deep .cell,
+.order-link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.invoice-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.amount-lines {
+  display: grid;
+  gap: 2px 16px;
+  font-variant-numeric: tabular-nums;
+  color: #475569;
+}
+.amount-lines > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.amount-lines > div > :last-child {
+  min-width: 0;
+  text-align: right;
+}
+.amount-lines > div > :first-child {
+  flex-shrink: 0;
+}
+.amount-lines .amount-strong {
+  grid-column: 1 / -1;
+}
+@media (min-width: 1280px) {
+  .amount-lines {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .code-text {
   font-family: Menlo, Consolas, monospace;
   font-weight: 600;
@@ -1021,6 +1024,14 @@ export default {
 .muted {
   color: #94a3b8;
   font-size: 12px;
+}
+
+.pagination-bar .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  row-gap: 6px;
 }
 
 .pagination-bar {

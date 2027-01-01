@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Services\Erp;
 
 use AlphaSnow\Flysystem\Aliyun\AliyunFactory;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -22,7 +24,31 @@ use Throwable;
 class ThirdPartyServiceConfigService
 {
     public const CODE_ALIYUN_OSS = 'aliyun_oss';
-    private const RUNTIME_CACHE_KEY = 'erp:third_party_service:aliyun_oss_runtime_v1';
+    // 目录仅发布明确注册的面板。厂商、凭据、策略和记忆共用物理表，绝不能按表中行自动生成入口。
+    private const CATALOG = [
+        ['code' => 'crm_ai', 'category' => 'ai', 'label' => '人工智能', 'icon' => 'el-icon-data-analysis', 'name' => 'AI 模型服务', 'panel' => 'ai'],
+        ['code' => self::CODE_ALIYUN_OSS, 'category' => 'storage', 'label' => '对象存储', 'icon' => 'el-icon-cloudy', 'name' => '阿里云 OSS', 'panel' => 'oss'],
+        ['code' => 'dingtalk', 'category' => 'oa', 'label' => '协同与考勤', 'icon' => 'el-icon-date', 'name' => '钉钉企业应用', 'panel' => 'dingtalk'],
+        ['code' => 'brand', 'category' => 'base', 'group_key' => 'base_system', 'group_label' => '基础与登录', 'icon' => 'el-icon-office-building', 'name' => '基础与品牌配置', 'panel' => 'brand'],
+        ['code' => 'sso', 'category' => 'base', 'group_key' => 'base_system', 'group_label' => '基础与登录', 'icon' => 'el-icon-key', 'name' => 'SSO 映射配置', 'panel' => 'sso'],
+        ['code' => 'finance_rules', 'category' => 'base', 'group_key' => 'base_finance', 'group_label' => '财务与付款', 'label' => '财务规则配置', 'icon' => 'el-icon-s-finance', 'name' => '财务规则配置', 'panel' => 'finance_rules'],
+        ['code' => 'finance', 'category' => 'base', 'group_key' => 'base_finance', 'group_label' => '财务与付款', 'icon' => 'el-icon-wallet', 'name' => '付款基础配置', 'panel' => 'finance'],
+        ['code' => 'inventory', 'category' => 'base', 'group_key' => 'base_business', 'group_label' => '仓储与销服', 'label' => '库存字典配置', 'icon' => 'el-icon-box', 'name' => '库存字典配置', 'panel' => 'inventory'],
+        ['code' => 'crm_rules', 'category' => 'base', 'group_key' => 'base_business', 'group_label' => '仓储与销服', 'label' => 'CRM 业务规则配置', 'icon' => 'el-icon-user', 'name' => 'CRM 业务规则配置', 'panel' => 'crm_rules'],
+        ['code' => 'sales_rules', 'category' => 'base', 'group_key' => 'base_business', 'group_label' => '仓储与销服', 'label' => '销售与退货规则配置', 'icon' => 'el-icon-s-order', 'name' => '销售与退货规则配置', 'panel' => 'sales_rules'],
+        ['code' => 'aftersales_rules', 'category' => 'base', 'group_key' => 'base_business', 'group_label' => '仓储与销服', 'label' => '售后规则配置', 'icon' => 'el-icon-service', 'name' => '售后规则配置', 'panel' => 'aftersales_rules'],
+    ];
+
+    public function catalog(): array
+    {
+        return array_values(array_filter(self::CATALOG, static fn (array $entry) =>
+            !in_array($entry['category'], ['ai_policy', 'ai_storage', 'attendance_ai'], true)
+            && !in_array($entry['code'], ['ai_model_access_policy', 'ai_storage_quota', 'attendance_ai_memory'], true)
+        ));
+    }
+
+    // 旧缓存未校验分类，切换后只使用从 storage 记录加载的配置。
+    private const RUNTIME_CACHE_KEY = 'erp:third_party_service:aliyun_oss_runtime_v2';
 
     private readonly array $environmentOssConfig;
     private readonly ThirdPartySecretVaultService $vault;
@@ -77,11 +103,16 @@ class ThirdPartyServiceConfigService
         return $this->isAliyunOssAvailable() ? 'oss' : $fallbackDisk;
     }
 
+    private function ossQuery(): Builder
+    {
+        return DB::table('erp_third_party_services')
+            ->where('service_code', self::CODE_ALIYUN_OSS)
+            ->where('category', 'storage');
+    }
+
     public function getAliyunOssConfig(): array
     {
-        $row = DB::table('erp_third_party_services')
-            ->where('service_code', self::CODE_ALIYUN_OSS)
-            ->first();
+        $row = $this->ossQuery()->first();
 
         $envConfig = $this->environmentOssConfig;
         $envFallbackConfigured = self::hasOssConfig($envConfig);
@@ -160,10 +191,7 @@ class ThirdPartyServiceConfigService
         $data = $this->validateAliyunOssPayload($payload, false);
 
         DB::transaction(function () use ($data, $actor): void {
-            $existing = DB::table('erp_third_party_services')
-                ->where('service_code', self::CODE_ALIYUN_OSS)
-                ->lockForUpdate()
-                ->first();
+            $existing = $this->ossQuery()->lockForUpdate()->first();
 
             if ($existing) {
                 $expectedVersion = $data['expected_version'] ?? null;
@@ -203,7 +231,7 @@ class ThirdPartyServiceConfigService
             $actorName = (string) ($actor->nickname ?? $actor->username ?? '系统管理员');
 
             if ($existing) {
-                DB::table('erp_third_party_services')
+                $this->ossQuery()
                     ->where('id', $existing->id)
                     ->update([
                         'enabled' => (bool) $data['enabled'],
@@ -216,7 +244,7 @@ class ThirdPartyServiceConfigService
                         'updated_at' => $now,
                     ]);
             } else {
-                DB::table('erp_third_party_services')->insert([
+                $values = [
                     'service_code' => self::CODE_ALIYUN_OSS,
                     'category' => 'storage',
                     'provider_name' => '阿里云对象存储 (OSS)',
@@ -229,7 +257,13 @@ class ThirdPartyServiceConfigService
                     'updated_by_name' => $actorName,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ];
+                try {
+                    DB::table('erp_third_party_services')->insert($values);
+                } catch (UniqueConstraintViolationException) {
+                    // 其他分类占用同一标识或并发首次保存时，不能将其覆盖为 OSS 配置。
+                    abort(409, '阿里云 OSS 服务标识已被占用，请核对配置后重试。');
+                }
             }
         });
 
@@ -253,9 +287,7 @@ class ThirdPartyServiceConfigService
             'encryption_password.min' => '密钥加密密码长度不能少于 4 位。',
         ])->validate();
 
-        $existing = DB::table('erp_third_party_services')
-            ->where('service_code', self::CODE_ALIYUN_OSS)
-            ->first();
+        $existing = $this->ossQuery()->first();
         abort_unless($existing, 422, '请先保存基础连接配置后再更换访问密钥。');
 
         $savedConfig = json_decode((string) $existing->config_json, true) ?: [];
@@ -272,10 +304,7 @@ class ThirdPartyServiceConfigService
         }
 
         DB::transaction(function () use ($data, $newKeyId, $newKeySecret, $encryptionPassword, $checkResult, $actor): void {
-            $locked = DB::table('erp_third_party_services')
-                ->where('service_code', self::CODE_ALIYUN_OSS)
-                ->lockForUpdate()
-                ->first();
+            $locked = $this->ossQuery()->lockForUpdate()->first();
             abort_unless($locked, 422, '配置记录不存在。');
 
             $expectedVersion = $data['expected_version'] ?? null;
@@ -302,7 +331,7 @@ class ThirdPartyServiceConfigService
                 $update['last_checked_at'] = $now;
             }
 
-            DB::table('erp_third_party_services')->where('id', $locked->id)->update($update);
+            $this->ossQuery()->where('id', $locked->id)->update($update);
         });
 
         $this->refreshRuntimeOssConfig();
@@ -321,9 +350,7 @@ class ThirdPartyServiceConfigService
             'password.required' => '请输入保存密钥时设置的加密密码。',
         ])->validate();
 
-        $row = DB::table('erp_third_party_services')
-            ->where('service_code', self::CODE_ALIYUN_OSS)
-            ->first();
+        $row = $this->ossQuery()->first();
 
         $secrets = $this->vault->decryptWithPassword(
             self::CODE_ALIYUN_OSS,
@@ -340,9 +367,7 @@ class ThirdPartyServiceConfigService
     public function checkAliyunOssConnection(array $payload, object $actor): array
     {
         $data = $this->validateAliyunOssPayload($payload, true);
-        $existing = DB::table('erp_third_party_services')
-            ->where('service_code', self::CODE_ALIYUN_OSS)
-            ->first();
+        $existing = $this->ossQuery()->first();
 
         $storedCreds = $existing ? $this->decryptCredentials($existing->encrypted_credentials) : null;
         $keyId = trim((string) ($data['access_key_id'] ?? '')) ?: (string) ($storedCreds['access_key_id'] ?? '');
@@ -356,7 +381,7 @@ class ThirdPartyServiceConfigService
         $result = $this->probeOssConnection($publicConfig, $keyId, $keySecret);
 
         if ($existing) {
-            DB::table('erp_third_party_services')
+            $this->ossQuery()
                 ->where('id', $existing->id)
                 ->update([
                     'last_check_status' => $result['ok'] ? 'ok' : 'failed',
@@ -377,33 +402,67 @@ class ThirdPartyServiceConfigService
      */
     public function applyRuntimeOssConfig(): void
     {
-        $runtime = null;
-        try {
-            $runtime = Cache::remember(self::RUNTIME_CACHE_KEY, 300, function (): ?array {
-                if (! Schema::hasTable('erp_third_party_services')) {
-                    return null;
-                }
-                $row = DB::table('erp_third_party_services')
-                    ->where('service_code', self::CODE_ALIYUN_OSS)
-                    ->where('enabled', 1)
-                    ->first();
-                if (! $row || empty($row->encrypted_credentials)) {
-                    return null;
-                }
-                $creds = $this->decryptCredentials($row->encrypted_credentials);
-                $cfg = json_decode((string) $row->config_json, true);
-                if (! $creds || ! is_array($cfg) || empty($cfg['bucket']) || empty($cfg['endpoint'])) {
-                    return null;
-                }
-
-                return $this->buildDiskConfig($cfg, $creds['access_key_id'], $creds['access_key_secret']);
-            });
-        } catch (Throwable) {
-            // 数据库尚未初始化或迁移阶段静默回退至 .env 配置
+        // 建表和清库命令启动时连缓存也不能访问，数据库缓存表可能正处于重建过程中。
+        if ($this->isSchemaCommand()) {
+            return;
         }
 
-        config(['filesystems.disks.oss' => array_merge($this->environmentOssConfig, is_array($runtime) ? $runtime : [])]);
+        try {
+            $runtime = $this->runtimeOssConfig();
+        } catch (Throwable) {
+            $runtime = null;
+        }
+
+        config(['filesystems.disks.oss' => array_merge($this->environmentOssConfig, $runtime ?? [])]);
         Storage::forgetDisk('oss');
+    }
+
+    private function isSchemaCommand(): bool
+    {
+        if (! app()->runningInConsole()) return false;
+
+        // 只识别命令名，跳过前置全局选项，避免把队列等命令的参数误认为迁移。
+        $argv = $_SERVER['argv'] ?? [];
+        if (! is_array($argv)) return false;
+        for ($i = 1; isset($argv[$i]); $i++) {
+            if (! is_string($argv[$i])) return false;
+            if ($argv[$i] === '--env') {
+                $i++;
+                continue;
+            }
+            if (str_starts_with($argv[$i], '-')) continue;
+
+            return in_array($argv[$i], [
+                'migrate', 'migrate:fresh', 'migrate:refresh', 'migrate:reset', 'migrate:rollback',
+                'migrate:install', 'migrate:status', 'db:wipe', 'schema:dump',
+            ], true);
+        }
+
+        return false;
+    }
+
+    private function runtimeOssConfig(): ?array
+    {
+        // 并发请求可能遇到尚未建表或刚建好的空表。remember 会把 null 也写入数据库缓存，
+        // 破坏新库空表预检，因此只缓存完整可用的配置。
+        if (! Schema::hasTable('erp_third_party_services')) return null;
+
+        $cached = Cache::get(self::RUNTIME_CACHE_KEY);
+        if (is_array($cached)) return $cached;
+
+        $row = $this->ossQuery()->where('enabled', 1)->first();
+        if (! $row || empty($row->encrypted_credentials)) return null;
+
+        $creds = $this->decryptCredentials($row->encrypted_credentials);
+        $cfg = json_decode((string) $row->config_json, true);
+        if (! $creds || ! is_array($cfg) || empty($cfg['bucket']) || empty($cfg['endpoint'])) {
+            return null;
+        }
+
+        $runtime = $this->buildDiskConfig($cfg, $creds['access_key_id'], $creds['access_key_secret']);
+        Cache::put(self::RUNTIME_CACHE_KEY, $runtime, 300);
+
+        return $runtime;
     }
 
     public function refreshRuntimeOssConfig(): void

@@ -109,12 +109,15 @@
                             <van-col span="16" style="text-align: left;">{{info.remark_wuliu?info.remark_wuliu:'无备注'}}</van-col>
                         </van-row>
                         
-                        <van-row>
+                        <view wx:if="{{info.bom_option_items.length}}">
+                            <view wx:for="{{info.bom_option_items}}" wx:key="code" class="order-option">{{item.text}}</view>
+                        </view>
+                        <van-row wx:else>
                             <van-col span="12" style="text-align: left;color: #ff4d4d;">
                                 {{info.need_pump==1?'需要控制原水泵':info.need_pump==2?'无需控制原水泵':''}}
                             </van-col>
                             <van-col span="12" style="text-align: left;color: #ff4d4d;">
-                                {{info.electric==1?'220V':info.electric==2?'380v':info.electric==3?'110V':''}}
+                                {{info.electric==1?'220V':info.electric==2?'380v':info.electric==3?'110V':info.electric || ''}}
                             </van-col>
                         </van-row>
                     </van-cell>
@@ -132,6 +135,7 @@
                             <van-col span="3" style="text-align: center;">{{item.amount}}</van-col>
                             <van-col span="3" style="text-align: center;">{{item.amount-item.instock_nums}}</van-col>
                         </van-row>
+                        <view wx:for="{{item.bom_option_items}}" wx:for-item="option" wx:key="code" class="order-option">{{option.text}}</view>
                         
                         <!-- 表格内容 -->
                         <van-row class="table-row">

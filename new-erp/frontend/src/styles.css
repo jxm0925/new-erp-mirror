@@ -162,11 +162,17 @@ select {
 
 .master-menu {
   display: grid;
-  padding: 4px 0 6px;
   background: rgba(0, 0, 0, 0.22);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
   box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.15);
+}
+
+/* 折叠动画按 scrollHeight 计算高度，根节点恢复内边距会让末帧发生跳动。 */
+.master-menu > :first-child {
+  margin-top: 4px;
+}
+.master-menu > :last-child {
+  margin-bottom: 6px;
 }
 
 .master-menu a {
@@ -207,6 +213,8 @@ select {
   padding: 6px 12px 3px 18px;
   color: #7ee0b3;
   font-size: 11px;
+  /* scrollHeight 取整，分组标题也用整像素行高，结束时与自然高度一致。 */
+  line-height: 17px;
   font-weight: 600;
   letter-spacing: 0.04em;
 }
@@ -276,36 +284,6 @@ select {
   transform: scale(1.3);
 }
 
-.collapse {
-  position: sticky;
-  bottom: 0;
-  margin-top: 20px;
-  width: 100%;
-  height: 44px;
-  padding: 0 18px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 0;
-  background: #071928;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  color: #dbe3ea;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.collapse i {
-  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.collapse:hover {
-  background: #142e46;
-  color: #ffffff;
-  padding-left: 20px;
-}
-
 /* 侧边栏折叠态 */
 .sidebar-collapsed .erp-sidebar {
   width: 64px;
@@ -327,14 +305,12 @@ select {
 .sidebar-collapsed .console-link span,
 .sidebar-collapsed .menu-title span,
 .sidebar-collapsed .menu-title .menu-arrow,
-.sidebar-collapsed .master-menu,
-.sidebar-collapsed .collapse span {
+.sidebar-collapsed .master-menu {
   display: none;
 }
 
 .sidebar-collapsed .console-link,
-.sidebar-collapsed .menu-title,
-.sidebar-collapsed .collapse {
+.sidebar-collapsed .menu-title {
   justify-content: center;
   padding: 0;
 }
@@ -501,18 +477,6 @@ select {
 .user-meta-block .user-scope {
   font-size: 11px;
   color: #64748b;
-}
-
-.btn-logout {
-  color: #ef4444 !important;
-  font-size: 13px;
-  padding: 4px 8px;
-}
-
-.btn-logout:hover {
-  color: #dc2626 !important;
-  background: #fef2f2;
-  border-radius: 4px;
 }
 
 /* ==========================================================================
@@ -981,9 +945,20 @@ select {
   width: 192px;
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #43576a #0b2438;
   background: linear-gradient(180deg, #0c2237 0%, #0b2438 100%);
   box-shadow: 3px 0 0 #0b2438;
   z-index: 1000;
+}
+
+#app.erp-layout .erp-sidebar::-webkit-scrollbar {
+  width: 6px;
+}
+#app.erp-layout .erp-sidebar::-webkit-scrollbar-thumb {
+  background: #43576a;
+  border-radius: 4px;
 }
 
 #app.erp-layout .erp-brand {
@@ -1019,20 +994,6 @@ select {
   border-bottom: 0;
 }
 
-#app.erp-layout .collapse {
-  position: static;
-  flex: 0 0 54px;
-  margin-top: auto;
-  height: 54px;
-  padding: 0 18px;
-  gap: 12px;
-  background: #0a1f31;
-}
-
-#app.erp-layout .collapse .collapse-tail {
-  margin-left: auto;
-}
-
 #app.erp-layout .erp-shell {
   width: calc(100% - 192px);
   max-width: calc(100% - 192px);
@@ -1049,22 +1010,19 @@ select {
    Keep border geometry immediate, and reserve the focus ring for keyboard use. */
 #app.erp-layout .console-link,
 #app.erp-layout .menu-title,
-#app.erp-layout .master-menu a,
-#app.erp-layout .collapse {
+#app.erp-layout .master-menu a {
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 #app.erp-layout .console-link:focus,
 #app.erp-layout .menu-title:focus,
-#app.erp-layout .master-menu a:focus,
-#app.erp-layout .collapse:focus {
+#app.erp-layout .master-menu a:focus {
   outline: none;
 }
 
 #app.erp-layout .console-link:focus-visible,
 #app.erp-layout .menu-title:focus-visible,
-#app.erp-layout .master-menu a:focus-visible,
-#app.erp-layout .collapse:focus-visible {
+#app.erp-layout .master-menu a:focus-visible {
   outline: 2px solid #20b56e;
   outline-offset: -3px;
 }
@@ -1115,6 +1073,8 @@ select {
 
 #app.erp-layout.sidebar-collapsed .erp-sidebar {
   width: 64px;
+  overflow: hidden;
+  scrollbar-gutter: auto;
 }
 
 #app.erp-layout.sidebar-collapsed .erp-shell {
@@ -1147,15 +1107,12 @@ select {
   #app.erp-layout .console-link span,
   #app.erp-layout .menu-title span,
   #app.erp-layout .menu-title .menu-arrow,
-  #app.erp-layout .master-menu,
-  #app.erp-layout .collapse span,
-  #app.erp-layout .collapse .collapse-tail {
+  #app.erp-layout .master-menu {
     display: none;
   }
 
   #app.erp-layout .console-link,
-  #app.erp-layout .menu-title,
-  #app.erp-layout .collapse {
+  #app.erp-layout .menu-title {
     justify-content: center;
     padding: 0;
   }
@@ -1184,15 +1141,11 @@ select {
   #app.erp-layout .erp-sidebar:hover .menu-title span,
   #app.erp-layout .erp-sidebar:hover .menu-title .menu-arrow,
   #app.erp-layout .erp-sidebar:hover .master-menu,
-  #app.erp-layout .erp-sidebar:hover .collapse span,
-  #app.erp-layout .erp-sidebar:hover .collapse .collapse-tail,
   #app.erp-layout .erp-sidebar:focus-within .erp-brand span,
   #app.erp-layout .erp-sidebar:focus-within .console-link span,
   #app.erp-layout .erp-sidebar:focus-within .menu-title span,
   #app.erp-layout .erp-sidebar:focus-within .menu-title .menu-arrow,
-  #app.erp-layout .erp-sidebar:focus-within .master-menu,
-  #app.erp-layout .erp-sidebar:focus-within .collapse span,
-  #app.erp-layout .erp-sidebar:focus-within .collapse .collapse-tail {
+  #app.erp-layout .erp-sidebar:focus-within .master-menu {
     display: initial;
   }
 
@@ -1203,10 +1156,8 @@ select {
 
   #app.erp-layout .erp-sidebar:hover .console-link,
   #app.erp-layout .erp-sidebar:hover .menu-title,
-  #app.erp-layout .erp-sidebar:hover .collapse,
   #app.erp-layout .erp-sidebar:focus-within .console-link,
-  #app.erp-layout .erp-sidebar:focus-within .menu-title,
-  #app.erp-layout .erp-sidebar:focus-within .collapse {
+  #app.erp-layout .erp-sidebar:focus-within .menu-title {
     justify-content: flex-start;
     padding: 0 18px;
   }
@@ -1243,15 +1194,12 @@ select {
   #app .erp-sidebar .console-link span,
   #app .erp-sidebar .menu-title span,
   #app .erp-sidebar .menu-title .menu-arrow,
-  #app .erp-sidebar .master-menu,
-  #app .erp-sidebar .collapse span,
-  #app .erp-sidebar .collapse .collapse-tail {
+  #app .erp-sidebar .master-menu {
     display: none;
   }
 
   #app .erp-sidebar .console-link,
-  #app .erp-sidebar .menu-title,
-  #app .erp-sidebar .collapse {
+  #app .erp-sidebar .menu-title {
     justify-content: center;
     padding: 0;
   }
@@ -1273,14 +1221,10 @@ select {
   #app .erp-sidebar:hover .console-link span,
   #app .erp-sidebar:hover .menu-title span,
   #app .erp-sidebar:hover .menu-title .menu-arrow,
-  #app .erp-sidebar:hover .collapse span,
-  #app .erp-sidebar:hover .collapse .collapse-tail,
   #app .erp-sidebar:focus-within .erp-brand span,
   #app .erp-sidebar:focus-within .console-link span,
   #app .erp-sidebar:focus-within .menu-title span,
-  #app .erp-sidebar:focus-within .menu-title .menu-arrow,
-  #app .erp-sidebar:focus-within .collapse span,
-  #app .erp-sidebar:focus-within .collapse .collapse-tail {
+  #app .erp-sidebar:focus-within .menu-title .menu-arrow {
     display: initial;
   }
 
@@ -1291,10 +1235,8 @@ select {
 
   #app .erp-sidebar:hover .console-link,
   #app .erp-sidebar:hover .menu-title,
-  #app .erp-sidebar:hover .collapse,
   #app .erp-sidebar:focus-within .console-link,
-  #app .erp-sidebar:focus-within .menu-title,
-  #app .erp-sidebar:focus-within .collapse {
+  #app .erp-sidebar:focus-within .menu-title {
     justify-content: flex-start;
     padding: 0 18px;
   }
@@ -1369,6 +1311,23 @@ select {
 }
 
 
+/* 管理端窄屏仍有侧栏。只在标记的宽表上解除固定层，并还原原表被 Element 隐藏的单元格。 */
+@media (max-width: 1100px) {
+  .el-table.erp-scroll-columns > .el-table__fixed,
+  .el-table.erp-scroll-columns > .el-table__fixed-right,
+  .el-table.erp-scroll-columns > .el-table__fixed-right-patch {
+    display: none !important;
+  }
+  .el-table.erp-scroll-columns th.is-hidden > *,
+  .el-table.erp-scroll-columns td.is-hidden > * {
+    visibility: visible !important;
+  }
+  .el-table.erp-scroll-columns > .el-table__body-wrapper {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+}
+
 /* 窄屏（平板竖屏/手机）下取消表格固定列：固定的操作列会盖住整张表，看不到单号和内容；
    改为跟随表格横向滚动，所有列都能看到。 */
 @media (max-width: 768px) {
@@ -1391,6 +1350,12 @@ body.el-popup-parent--hidden {
   padding-right: 0 !important;
   overflow: hidden !important;
 }
+.v-modal:not(.ai-chat-mask):not(.ai-chat-action-mask) {
+  background: rgba(15, 23, 42, 0.65);
+  opacity: 1;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
 .el-dialog__wrapper {
   display: flex;
   align-items: center;
@@ -1402,6 +1367,7 @@ body.el-popup-parent--hidden {
   padding: 0;
 }
 .el-dialog__wrapper .el-dialog:not(.is-fullscreen) {
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28), 0 6px 18px rgba(15, 23, 42, 0.16);
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 48px);
@@ -1417,6 +1383,21 @@ body.el-popup-parent--hidden {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* 分档只提供默认高度，业务弹窗自己的定高类和内联高度优先。 */
+:where(.el-dialog.erp-dialog-h-lg:not(.is-fullscreen)) {
+  height: min(84vh, 760px);
+}
+:where(.el-dialog.erp-dialog-h-md:not(.is-fullscreen)) {
+  height: min(76vh, 620px);
+}
+:where(.el-dialog.erp-dialog-h-sm-fixed:not(.is-fullscreen)) {
+  height: min(58vh, 440px);
+}
+:where(.el-dialog.erp-dialog-h-locked:not(.is-fullscreen)) {
+  height: min(var(--erp-dialog-locked-height), calc(100vh - 48px));
 }
 
 /* 窄屏下弹窗与确认框不超出屏幕：固定宽度（如 740px）的弹窗收窄到屏幕宽度，两侧各留 12px。 */
@@ -1424,9 +1405,13 @@ body.el-popup-parent--hidden {
   .el-dialog__wrapper {
     padding: 12px;
   }
-  .el-dialog {
+  .el-dialog__wrapper .el-dialog:not(.is-fullscreen) {
     width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px);
     max-height: calc(100vh - 24px);
+  }
+  :where(.el-dialog.erp-dialog-h-locked:not(.is-fullscreen)) {
+    height: min(var(--erp-dialog-locked-height), calc(100vh - 24px));
   }
   .el-dialog .el-col-12 {
     width: 100%;

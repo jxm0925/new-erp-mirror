@@ -8,7 +8,7 @@
           <div class="title-row">
             <h1 class="page-title">财务统计</h1>
             <el-tag size="small" type="success" effect="plain" class="head-tag total-tag">资金数据中心</el-tag>
-            <el-tag v-if="currency" size="small" type="info" effect="plain" class="head-tag currency-tag">本位币: {{ currency }}</el-tag>
+            <el-tag v-if="dashboard" size="small" type="info" effect="plain" class="head-tag currency-tag">本位币 {{ dashboard.base_currency }}</el-tag>
           </div>
         </div>
       </div>
@@ -67,7 +67,7 @@
           <h2 class="section-title-text">期间收付款概览</h2>
           <span class="section-badge">{{ periodLabel }}</span>
         </div>
-        <span class="currency-badge"><i class="el-icon-coin" /> 本位统计币种：<strong>{{ currency }}</strong></span>
+        <span class="currency-badge"><i class="el-icon-coin" /> 统计币种：<strong>{{ currency }}</strong></span>
       </div>
 
       <section class="metric-overview-grid">
@@ -90,6 +90,13 @@
           </div>
         </div>
       </section>
+
+      <div v-if="dashboard.payment_request_ledger" class="request-ledger">
+        <strong>期间付款申请过账</strong>
+        <span>支出 {{ dashboard.payment_request_ledger.payment_count }} 笔，{{ currency }} {{ money(dashboard.payment_request_ledger.payment_amount) }}</span>
+        <span>退回 {{ dashboard.payment_request_ledger.refund_count }} 笔，{{ currency }} {{ money(dashboard.payment_request_ledger.refund_amount) }}</span>
+        <span>已计入账户余额，不计入收付款单统计</span>
+      </div>
 
       <!-- 主图表：收付款趋势与构成 -->
       <div class="chart-grid primary-charts">
@@ -310,7 +317,7 @@ export default {
     currency() { return this.dashboard?.currency || this.filters.currency || '' },
     currencySymbol() {
       const map = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥', HKD: 'HK$' }
-      return map[this.currency] || this.currency || '¥'
+      return map[this.currency] || this.currency
     },
     currencyOptions() {
       const rows = [...this.currencies]
@@ -582,6 +589,20 @@ export default {
 </script>
 
 <style scoped>
+.request-ledger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  min-width: 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.request-ledger strong {
+  color: #008b4b;
+}
 /* 容器规范：对齐主数据中心页面结构 */
 .finance-page-container {
   padding: 16px 20px;

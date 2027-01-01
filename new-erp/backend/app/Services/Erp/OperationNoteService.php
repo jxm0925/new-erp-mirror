@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * 全工序备注权威服务（2026-12-02 最终版 N1/N2 + 全工序扩展）：
- * - 覆盖全部工序：制造工序（下料/焊接/打磨/总装等）+ 仓储发货工序（拣配/试水/打包/发货）；
+ * - 覆盖制造工序、仓库拣配和实际发货路线上的作业；
  * - 销售备注（note_source = sales）：绑定（订单行 × 工序），生产确认时选填，订单详情可修改未完工工序（必填原因，留存原内容供车间删除线对比）；
  * - 主管备注（note_source = supervisor）：生产工序挂工单工序、拣配/发货挂发货单工序（含建包前按工序阶段预填），同样已完工锁定不可改；
  * - 批量预加载，供小程序 F1/F2/F4/F5/F6 与电脑端零 N+1 读取。
@@ -40,12 +40,40 @@ final class OperationNoteService
     public const SCOPE_PICK_TASK = 'pick_task';
     public const SCOPE_SHIPMENT_STAGE = 'shipment_stage';
 
-    public const STATION_LABELS = [
-        'pick' => '拣配',
-        'water_test' => '试水',
-        'packing' => '打包',
-        'loading' => '发货',
-    ];
+    private const PICK_LABEL = '拣配';
+
+    /** 阶段 ID 是新备注的身份。兼容键来自能力模型，只用于读取或维护旧入口。 */
+    private static function stageKeys(array|ShipmentPackingOperation $node): array
+    {
+        $stage = (int) data_get($node, 'production_stage_id');
+        $operation = (int) data_get($node, 'operation_id');
+        $keys = ShipmentOperationCapabilities::legacyStageKeys($node);
+        if ($stage) array_unshift($keys, 'stage_'.$stage);
+        elseif ($operation && ! $keys) $keys[] = 'op_'.$operation;
+        return $keys;
+    }
+
+    private function stageLabels(SalesShipment $shipment): array
+    {
+        $this->preloadShipments(collect([$shipment]));
+        $id = (int) $shipment->id;
+        $labels = [];
+        foreach ($this->shipmentOperationStages[$id] as $op) {
+            foreach (self::stageKeys($op) as $key) {
+                $labels[$key] ??= str_starts_with($key, 'stage_') && $op->stage_name_snapshot
+                    ? $op->stage_name_snapshot : ($op->operation_name_snapshot ?: $op->stage_name_snapshot);
+            }
+        }
+        foreach ($this->shipmentLines[$id] as $line) {
+            foreach (app(ShipmentPackingPolicy::class)->shipmentNodes($line->packing_routing_snapshot) as $node) {
+                foreach (self::stageKeys($node) as $key) {
+                    $labels[$key] ??= str_starts_with($key, 'stage_') && ! empty($node['stage_name'])
+                        ? $node['stage_name'] : ($node['operation_name'] ?? $node['stage_name'] ?? '发货作业');
+                }
+            }
+        }
+        return ['pick' => self::PICK_LABEL] + array_replace(ShipmentOperationCapabilities::legacyStageLabels(), array_filter($labels));
+    }
 
     public static function keyForOperation(?int $operationId, string $operationName): string
     {
@@ -75,7 +103,7 @@ final class OperationNoteService
         $items = [[
             'operation_key' => 'pick',
             'operation_id' => null,
-            'operation_name' => '拣配',
+            'operation_name' => self::PICK_LABEL,
             'execution_context' => 'pick',
             'shipment_operation_type' => 'pick',
         ]];
@@ -93,18 +121,10 @@ final class OperationNoteService
                     'operation_id' => $opId,
                     'operation_name' => $opName,
                     'execution_context' => $node->execution_context ?: 'production',
-                    'shipment_operation_type' => ($node->execution_context ?: 'production') === 'shipment' ? ($node->shipment_operation_type ?: 'packing') : null,
+                    'shipment_operation_type' => $node->execution_context === 'shipment' ? $node->shipment_operation_type : null,
+                    'capabilities' => $node->execution_context === 'shipment' ? ShipmentOperationCapabilities::fromRoutingNode($node) : null,
                 ];
             }
-        } else {
-            // 无工艺路线的纯现货/外购实物：至少保留拣配与发货两道备注位
-            $items[] = [
-                'operation_key' => 'stage:loading',
-                'operation_id' => null,
-                'operation_name' => '发货',
-                'execution_context' => 'shipment',
-                'shipment_operation_type' => 'loading',
-            ];
         }
 
         // 已下达的工序按冻结事实保留，默认路线后续改名或停用不能抹掉历史备注入口。
@@ -119,15 +139,34 @@ final class OperationNoteService
                     'execution_context' => $op->execution_context ?: 'production', 'shipment_operation_type' => null]);
             }
         }
-        foreach ($frozenNodes as $node) {
+        // 发货现场可能已换用另一条路线，实际作业及其快照比当前主档优先。
+        $actual = $context['pack_ops']->get($line->id, collect())->map(fn ($op) => [
+            'operation_id' => $op->operation_id, 'operation_name' => $op->operation_name_snapshot ?: $op->stage_name_snapshot,
+            'execution_context' => 'shipment', 'shipment_operation_type' => $op->shipment_operation_type_snapshot,
+            'parameters' => ['capabilities' => ShipmentOperationCapabilities::fromPackingOperation($op)],
+        ]);
+        $byKey = array_column($items, null, 'operation_key');
+        foreach ($frozenNodes->concat($actual) as $node) {
             $opId = ! empty($node['operation_id']) ? (int) $node['operation_id'] : null;
             $name = (string) ($node['operation_name'] ?? '工序');
             $key = self::keyForOperation($opId, $name);
-            if (isset($seenKeys[$key])) continue;
-            $seenKeys[$key] = true;
-            $items[] = ['operation_key' => $key, 'operation_id' => $opId, 'operation_name' => $name,
-                'execution_context' => $node['execution_context'] ?? 'production', 'shipment_operation_type' => $node['shipment_operation_type'] ?? null];
+            $shipping = ($node['execution_context'] ?? 'production') === 'shipment';
+            if (isset($byKey[$key]) && ! $shipping) continue;
+            $byKey[$key] = ['operation_key' => $key, 'operation_id' => $opId, 'operation_name' => $name,
+                'execution_context' => $node['execution_context'] ?? 'production', 'shipment_operation_type' => $node['shipment_operation_type'] ?? null,
+                'capabilities' => $shipping ? ShipmentOperationCapabilities::snapshotAttributes($node)['capabilities_snapshot'] : null];
         }
+        // 未配置路线的现货保留原阶段备注位，建包后也可读回此前录入的备注。
+        $dispatch = ShipmentOperationCapabilities::legacyStageKey('dispatch');
+        $dispatchKey = 'stage:'.$dispatch;
+        if ((! $routing && ! collect($byKey)->contains('execution_context', 'shipment'))
+            || $context['notes']->get($line->id, collect())->contains('operation_key', $dispatchKey)) {
+            $byKey[$dispatchKey] = ['operation_key' => $dispatchKey, 'operation_id' => null,
+                'operation_name' => ShipmentOperationCapabilities::legacyStageLabels()[$dispatch],
+                'execution_context' => 'shipment', 'shipment_operation_type' => $dispatch,
+                'capabilities' => ShipmentOperationCapabilities::normalize(null, $dispatch)];
+        }
+        $items = array_values($byKey);
         $progressMap = $this->lineOperationProgress($order, $line, $items);
         $notes = $context['notes']->get($line->id, collect())->keyBy('operation_key');
 
@@ -314,10 +353,7 @@ final class OperationNoteService
         }, 5);
     }
 
-    /**
-     * 主管在发货单/发货作业面板补充或修改拣配、试水、打包、发货工序的主管备注：
-     * - 支持指定具体 packing_operation_id / pick_task_id，也支持按发货单阶段（pick / water_test / packing / loading）在建包前预填。
-     */
+    /** 主管可指定任务或按发货单的实际阶段预填备注。 */
     public function saveShipmentSupervisorNote(SalesShipment $shipment, array $payload, object $actor): array
     {
         return DB::transaction(function () use ($shipment, $payload, $actor): array {
@@ -337,9 +373,9 @@ final class OperationNoteService
                 }
                 $scopeType = self::SCOPE_PACKING_OP;
                 $scopeId = (int) $op->id;
-                $opKey = self::keyForOperation($op->operation_id ? (int) $op->operation_id : null, $op->operation_name_snapshot);
+                $opName = $op->operation_name_snapshot ?: $op->stage_name_snapshot ?: '发货作业';
                 $opId = $op->operation_id ? (int) $op->operation_id : null;
-                $opName = $op->operation_name_snapshot;
+                $opKey = self::keyForOperation($opId, $opName);
                 $markModified = $op->started_at !== null;
             } elseif ($pickTaskId > 0) {
                 $task = ShipmentPickTask::query()->where('shipment_id', $locked->id)->whereKey($pickTaskId)->lockForUpdate()->firstOrFail();
@@ -350,18 +386,22 @@ final class OperationNoteService
                 $scopeId = (int) $task->id;
                 $opKey = 'pick';
                 $opId = null;
-                $opName = '拣配';
+                $opName = self::PICK_LABEL;
                 $markModified = $task->started_at !== null;
-            } elseif (isset(self::STATION_LABELS[$stageKey])) {
+            } else {
+                // 锁内重读完成状态，不能用本次请求较早读取的工位列表判断是否可写。
+                unset($this->shipmentNotes[(int) $locked->id]);
+                $labels = $this->stageLabels($locked);
+                if (! isset($labels[$stageKey])) {
+                    throw ValidationException::withMessages(['stage_key' => '请指定要维护备注的发货工序或阶段。']);
+                }
                 if (! $this->shipmentStageEditable($locked, $stageKey)) throw ValidationException::withMessages(['content' => '该阶段已有完工任务，不能改动其主管备注；请选尚未完成的具体任务维护。']);
                 $scopeType = self::SCOPE_SHIPMENT_STAGE;
                 $scopeId = (int) $locked->id;
                 $opKey = 'stage:'.$stageKey;
                 $opId = null;
-                $opName = self::STATION_LABELS[$stageKey];
+                $opName = $labels[$stageKey];
                 $markModified = $locked->staged_at !== null;
-            } else {
-                throw ValidationException::withMessages(['stage_key' => '请指定要维护备注的发货工序或阶段。']);
             }
 
             $existing = OperationNote::query()->where('note_source', self::SOURCE_SUPERVISOR)
@@ -389,7 +429,7 @@ final class OperationNoteService
         }, 5);
     }
 
-    /** 发货单详情面板读取四阶段主管备注与订单行销售备注。 */
+    /** 发货单的阶段备注与具体任务备注。 */
     public function shipmentStageNotes(SalesShipment $shipment): array
     {
         $this->preloadShipments(collect([$shipment]));
@@ -399,7 +439,7 @@ final class OperationNoteService
         $supOpRows = $rows->where('note_source', self::SOURCE_SUPERVISOR)->whereIn('scope_type', [self::SCOPE_PACKING_OP, self::SCOPE_PICK_TASK]);
 
         $stages = [];
-        foreach (self::STATION_LABELS as $stage => $label) {
+        foreach ($this->stageLabels($shipment) as $stage => $label) {
             $salesMatched = $salesRows->filter(fn ($n) => $this->matchesShipmentStage($n, $stage, $shipment))->values();
             $stageSup = $supStageRows->get('stage:'.$stage);
             $stages[$stage] = [
@@ -477,26 +517,48 @@ final class OperationNoteService
         return $batch['sales_by_line'][$lineId]->values()->map(fn ($n) => $this->presentNote($n))->all();
     }
 
-    /** 解析某张发货单在指定工位（pick / water_test / packing / loading）或具体作业上的销售备注与主管备注。 */
-    public function forShipmentStation(SalesShipment $shipment, string $station, array $orderLineIds = [], ?ShipmentPackingOperation $op = null, ?ShipmentPickTask $pickTask = null): array
+    /** 具体任务优先取自己的备注，未填写时再查所属阶段及历史能力键。 */
+    public function forShipmentStation(SalesShipment $shipment, string $station, array $orderLineIds = [], ?ShipmentPackingOperation $op = null,
+        ?ShipmentPickTask $pickTask = null, ?array $visibleOperationIds = null): array
     {
-        $stageMap = ['pick' => 'pick', 'water_test' => 'water_test', 'pack' => 'packing', 'packing' => 'packing', 'dispatch' => 'loading', 'loading' => 'loading'];
-        $normStage = $stageMap[$station] ?? $station;
+        $normStage = ShipmentOperationCapabilities::legacyStageKey($station);
+        $keys = $op ? self::stageKeys($op) : [$normStage];
         $this->preloadShipments(collect([$shipment]));
         $rows = $this->shipmentNotes[(int) $shipment->id];
         if ($orderLineIds === []) $orderLineIds = $this->shipmentLines[(int) $shipment->id]->pluck('sales_order_line_id')->unique()->all();
+        $operations = $this->shipmentOperationStages[(int) $shipment->id];
+        if ($visibleOperationIds !== null) $operations = $operations->only($visibleOperationIds);
+        if (! $op && $normStage !== 'pick') {
+            // 工位汇总只合并本次可见作业及可见销售行的阶段，避免把其他仓库的阶段带到当前卡片。
+            $collectStage = function ($node) use (&$keys, $normStage) {
+                $stages = self::stageKeys($node);
+                if (in_array($normStage, $stages, true) && str_starts_with($stages[0], 'stage_')) $keys[] = $stages[0];
+            };
+            foreach ($operations as $operation) $collectStage($operation);
+            foreach ($this->shipmentLines[(int) $shipment->id]->whereIn('sales_order_line_id', $orderLineIds) as $line) {
+                foreach (app(ShipmentPackingPolicy::class)->shipmentNodes($line->packing_routing_snapshot) as $node) $collectStage($node);
+            }
+            $keys = array_unique($keys);
+        }
         $salesNotes = $rows->where('note_source', self::SOURCE_SALES)->whereIn('scope_id', $orderLineIds)
             ->filter(fn ($n) => ($n->content !== '' || $n->is_modified) && $this->matchesShipmentStage($n, $normStage, $shipment, $op))->values();
         $supervisor = $rows->where('note_source', self::SOURCE_SUPERVISOR);
         $supHit = $op ? $supervisor->where('scope_type', self::SCOPE_PACKING_OP)->firstWhere('scope_id', $op->id)
             : ($pickTask ? $supervisor->where('scope_type', self::SCOPE_PICK_TASK)->firstWhere('scope_id', $pickTask->id) : null);
         // 具体任务显式清空的备注仍覆盖阶段备注，不能又显示之前的阶段内容。
-        $supHit ??= $supervisor->where('scope_type', self::SCOPE_SHIPMENT_STAGE)->firstWhere('operation_key', 'stage:'.$normStage);
-        $supervisorNotes = collect($supHit ? [$supHit] : []);
+        if ($supHit) {
+            $supervisorNotes = collect([$supHit]);
+        } else {
+            $byKey = $supervisor->where('scope_type', self::SCOPE_SHIPMENT_STAGE)->keyBy('operation_key');
+            if ($op?->production_stage_id && $byKey->has('stage:stage_'.$op->production_stage_id)) {
+                $keys = ['stage_'.$op->production_stage_id];
+            }
+            $supervisorNotes = collect($keys)->map(fn ($key) => $byKey->get('stage:'.$key))->filter()->values();
+        }
         if (! $op && ! $pickTask) {
-            $stages = $this->shipmentOperationStages[(int) $shipment->id] ?? [];
             $supervisorNotes = $supervisorNotes->concat($supervisor->filter(fn ($n) =>
-                ($n->scope_type === self::SCOPE_PACKING_OP && ($stages[(int) $n->scope_id] ?? null) === $normStage)
+                ($n->scope_type === self::SCOPE_PACKING_OP && isset($operations[(int) $n->scope_id])
+                    && in_array($normStage, self::stageKeys($operations[(int) $n->scope_id]), true))
                 || ($n->scope_type === self::SCOPE_PICK_TASK && $normStage === 'pick')));
         }
         $supervisorNotes = $supervisorNotes->filter(fn ($n) => $n->content !== '' || $n->is_modified)->values();
@@ -547,29 +609,22 @@ final class OperationNoteService
 
     private function matchesShipmentStage(OperationNote $note, string $normStage, SalesShipment $shipment, ?ShipmentPackingOperation $op = null): bool
     {
-        if ($normStage === 'pick') {
-            return $note->operation_key === 'pick' || $note->operation_name_snapshot === '拣配';
+        if ($normStage === 'pick') return $note->operation_key === 'pick';
+        // 具体作业只看同一工序或明确的阶段备注。同类能力的两道包装不能彼此串备注。
+        if ($op) {
+            return $note->operation_key === self::keyForOperation($op->operation_id, (string) $op->operation_name_snapshot)
+                || ($op->operation_id && (int) $op->operation_id === (int) $note->operation_id)
+                || in_array($note->operation_key, array_map(fn ($key) => 'stage:'.$key, self::stageKeys($op)), true);
         }
-        if ($op && $op->operation_id && $note->operation_id && (int) $op->operation_id === (int) $note->operation_id) {
-            return true;
+        if ($note->operation_key === 'stage:'.$normStage) return true;
+        if (! $note->operation_id) return false;
+        foreach ($this->shipmentOperationStages[(int) $shipment->id] as $operation) {
+            if ((int) $operation->operation_id === (int) $note->operation_id && in_array($normStage, self::stageKeys($operation), true)) return true;
         }
-        if ($note->operation_key === 'stage:'.$normStage) {
-            return true;
-        }
-        $label = self::STATION_LABELS[$normStage] ?? '';
-        if ($label !== '' && str_contains((string) $note->operation_name_snapshot, $label)) {
-            return true;
-        }
-        // 通过发货明细冻结路线反查该 operation_id 对应的 shipment_operation_type
-        if ($note->operation_id) {
-            foreach ($this->shipmentLines[(int) $shipment->id] ?? $shipment->lines as $line) {
-                foreach (($line->packing_routing_snapshot['operations'] ?? []) as $node) {
-                    if (($node['execution_context'] ?? 'production') === 'shipment'
-                        && (int) ($node['operation_id'] ?? 0) === (int) $note->operation_id
-                        && ($node['shipment_operation_type'] ?? 'packing') === $normStage) {
-                        return true;
-                    }
-                }
+        foreach ($this->shipmentLines[(int) $shipment->id] as $line) {
+            if ((int) $line->sales_order_line_id !== (int) $note->scope_id) continue;
+            foreach (app(ShipmentPackingPolicy::class)->shipmentNodes($line->packing_routing_snapshot) as $node) {
+                if ((int) ($node['operation_id'] ?? 0) === (int) $note->operation_id && in_array($normStage, self::stageKeys($node), true)) return true;
             }
         }
         return false;
@@ -585,11 +640,13 @@ final class OperationNoteService
             ->orWhere(fn ($sales) => $sales->where('note_source', self::SOURCE_SALES)->where('scope_type', self::SCOPE_ORDER_LINE_OP)->whereIn('scope_id', $lineIds)))
             ->orderBy('id')->get();
         $operations = ShipmentPackingOperation::query()->whereIn('shipment_id', $ids)->where('status', '!=', 'CANCELLED')
-            ->get(['id', 'shipment_id', 'shipment_operation_type_snapshot'])->groupBy('shipment_id');
+            ->orderBy('sequence')->orderBy('id')->get(['id', 'shipment_id', 'operation_id', 'operation_name_snapshot',
+                'production_stage_id', 'stage_name_snapshot', 'shipment_operation_type_snapshot', 'quality_mode_snapshot',
+                'capabilities_snapshot', 'status'])->groupBy('shipment_id');
         foreach ($ids as $id) {
             $this->shipmentLines[$id] = $lines->where('shipment_id', $id)->values();
             $orderLineIds = $this->shipmentLines[$id]->pluck('sales_order_line_id')->map('intval')->all();
-            $this->shipmentOperationStages[$id] = $operations->get($id, collect())->pluck('shipment_operation_type_snapshot', 'id')->all();
+            $this->shipmentOperationStages[$id] = $operations->get($id, collect())->keyBy('id');
             $this->shipmentNotes[$id] = $rows->filter(fn ($n) => (int) $n->shipment_id === $id
                 || ($n->note_source === self::SOURCE_SALES && in_array((int) $n->scope_id, $orderLineIds, true)))->values();
         }
@@ -614,12 +671,14 @@ final class OperationNoteService
         $shipLines = SalesShipmentLine::query()->current()->whereIn('sales_order_line_id', $lineIds)
             ->whereHas('shipment', fn ($s) => $s->where('shipment_status', '!=', 'cancelled'))->get();
         // 合包作业的完成数量属于整个包裹；每个订单行只算自己的 content 数量，不能重复计入其他行。
-        $packOps = DB::table('erp_shipment_packing_operations as op')
+        $packOps = ShipmentPackingOperation::query()->from('erp_shipment_packing_operations as op')
             ->join('erp_shipment_packing_contents as c', 'c.package_id', '=', 'op.package_id')
             ->whereIn('c.shipment_line_id', $shipLines->pluck('id'))->where('op.status', '!=', 'CANCELLED')
             ->whereRaw('JSON_CONTAINS(op.packing_content_ids, CAST(c.id AS JSON))')
+            ->orderBy('op.sequence')->orderBy('op.id')
             ->get(['op.id', 'op.operation_id', 'op.operation_name_snapshot', 'op.shipment_operation_type_snapshot',
-                'op.status', 'op.started_at', 'c.sales_order_line_id', 'c.base_qty as line_base_qty']);
+                'op.quality_mode_snapshot', 'op.capabilities_snapshot', 'op.stage_name_snapshot', 'op.status', 'op.started_at',
+                'c.id as content_id', 'c.sales_order_line_id', 'c.base_qty as line_base_qty']);
         return $this->orderContexts[(int) $order->id] = [
             'wos' => $wos->groupBy('sales_order_line_id'), 'wo_ops' => $woOps->groupBy('work_order_id'),
             'ship_lines' => $shipLines->groupBy('sales_order_line_id'), 'pack_ops' => $packOps->groupBy('sales_order_line_id'),
@@ -636,7 +695,8 @@ final class OperationNoteService
             return $shipment->lines()->current()->where('line_status', 'pending_outbound')->exists()
                 && ! ShipmentPickTask::query()->where('shipment_id', $shipment->id)->where('status', 'COMPLETED')->exists();
         }
-        return ! $shipment->packingOperations()->where('shipment_operation_type_snapshot', $stage)->where('status', 'COMPLETED')->exists();
+        return ! $this->shipmentOperationStages[(int) $shipment->id]->contains(fn ($op) =>
+            $op->status === 'COMPLETED' && in_array($stage, self::stageKeys($op), true));
     }
 
     private function lineOperationProgress(SalesOrder $order, SalesOrderLine $line, array $items): array
@@ -680,16 +740,18 @@ final class OperationNoteService
                 }
                 continue;
             }
-            $shipType = $item['shipment_operation_type'] ?: 'packing';
-            if ($shipType === 'loading' && $requiredQty > 0 && (float) $shipLines->where('line_status', 'shipped')->sum('base_qty') + 0.0001 >= $requiredQty) {
+            if (ShipmentOperationCapabilities::isDispatchStep($item['capabilities']) && $requiredQty > 0
+                && (float) $shipLines->where('line_status', 'shipped')->sum('base_qty') + 0.0001 >= $requiredQty) {
                 $out[$key] = ['status' => 'completed', 'progress_text' => '已发运'];
                 continue;
             }
-            $matchedPack = $packOps->filter(fn ($o) => $item['operation_id'] ? (int) $o->operation_id === (int) $item['operation_id'] : $o->shipment_operation_type_snapshot === $shipType);
+            $matchedPack = $packOps->filter(fn ($o) => $item['operation_id'] ? (int) $o->operation_id === (int) $item['operation_id']
+                : ($key === self::keyForOperation(null, (string) $o->operation_name_snapshot)
+                    || in_array($key, array_map(fn ($stage) => 'stage:'.$stage, self::stageKeys($o)), true)));
             if ($matchedPack->isEmpty()) {
                 $out[$key] = ['status' => 'pending', 'progress_text' => '未开始'];
             } else {
-                $doneQty = (float) $matchedPack->where('status', 'COMPLETED')->sum('line_base_qty');
+                $doneQty = (float) $matchedPack->where('status', 'COMPLETED')->unique('content_id')->sum('line_base_qty');
                 $allCompleted = $requiredQty > 0 && $doneQty + 0.0001 >= $requiredQty && $matchedPack->every(fn ($o) => $o->status === 'COMPLETED');
                 $anyActive = $doneQty > 0 || $matchedPack->contains(fn ($o) => $o->started_at !== null || $o->status === 'IN_PROGRESS');
                 $out[$key] = [

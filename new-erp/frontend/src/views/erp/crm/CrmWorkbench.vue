@@ -140,7 +140,7 @@
         <el-alert v-if="tasks.error" :title="tasks.error" type="error" :closable="false" show-icon class="panel-alert" />
 
         <el-table v-loading="tasks.loading" :data="tasks.rows" size="small" :row-class-name="taskRowClass" class="workbench-table">
-          <el-table-column label="类型 / 客户与联系人" min-width="210">
+          <el-table-column label="类型 / 客户与联系人" min-width="139">
             <template slot-scope="{ row }">
               <div class="cell-primary-line">
                 <span class="target-badge" :class="'is-' + row.target_type">{{ targetTypeLabel(row.target_type) }}</span>
@@ -161,7 +161,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="最近沟通与本次计划" min-width="230">
+          <el-table-column label="最近沟通与本次计划" min-width="143">
             <template slot-scope="{ row }">
               <div v-if="row.next_plan" class="plan-line">
                 <span class="ctx-lbl is-green">计划</span>
@@ -175,7 +175,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="计划时间 / 待办标签" min-width="150">
+          <el-table-column label="计划时间 / 待办标签" min-width="134">
             <template slot-scope="{ row }">
               <div class="time-line" :class="{ 'crm-overdue text-strong': row.is_overdue }">
                 {{ date(row.planned_at) }}
@@ -197,7 +197,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="快捷办理" min-width="165" fixed="right">
+          <el-table-column label="快捷办理" width="165">
             <template slot-scope="{ row }">
               <div class="row-actions-wrap">
                 <template v-if="rowActions(row).length">
@@ -622,7 +622,7 @@ export default {
     },
     currencyTag() {
       if (!this.activeCurrencySummary || !this.activeCurrencySummary.currency) return ''
-      return this.currencyList.length > 1 || this.activeCurrencySummary.currency !== 'CNY'
+      return this.currencyList.length > 1 || this.activeCurrencySummary.currency !== this.workbench.base_currency
         ? `(${this.activeCurrencySummary.currency})`
         : ''
     },
@@ -674,7 +674,9 @@ export default {
     },
     formatMoney(value, currency) {
       if (value === null || value === undefined || value === '') return '待核实'
-      const prefix = currency === 'CNY' || !currency ? '¥' : `${currency} `
+      const code = currency || this.workbench.base_currency || this.metadata.base_currency
+      if (!code) return '待核实'
+      const prefix = code === 'CNY' ? '¥' : `${code} `
       return `${prefix}${displayMoney(value)}`
     },
     targetTypeLabel(type) {
@@ -1179,9 +1181,8 @@ export default {
   margin-top: 2px;
   font-size: 11px;
   color: #94a3b8;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .workbench-main-grid {
@@ -1286,6 +1287,13 @@ export default {
   display: flex;
   flex-direction: column;
 }
+.workbench-table ::v-deep .cell {
+  overflow-wrap: anywhere;
+  padding-inline: 7px;
+}
+.workbench-table ::v-deep th .cell {
+  text-wrap: balance;
+}
 .workbench-table ::v-deep .el-table__header-wrapper {
   flex: 0 0 auto;
 }
@@ -1350,6 +1358,9 @@ export default {
   border: 1px solid #cbd5e1;
 }
 .subject-link {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0;
   font-weight: 700;
   font-size: 13px;
@@ -1415,6 +1426,10 @@ export default {
 }
 .task-tag {
   margin: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .row-actions-wrap {
@@ -1625,6 +1640,11 @@ export default {
   .workbench-table ::v-deep .el-table__body-wrapper,
   .workbench-table ::v-deep .el-table__empty-block {
     min-height: 180px;
+  }
+}
+@media (max-width: 1100px) {
+  .workbench-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 @media (max-width: 780px) {

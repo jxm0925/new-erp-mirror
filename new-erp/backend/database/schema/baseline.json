@@ -2,6 +2,16 @@
   "format": 1,
   "source_server_version": "8.0.12",
   "tables": {
+    "erp_employee_hr_profiles": "2026_12_31_000010_create_erp_employee_hr_profiles_table",
+    "erp_attendance_annual_leave_logs": "2026_12_31_000011_create_erp_attendance_annual_leave_logs_table",
+    "erp_attendance_annual_leave_plans": "2026_12_31_000012_create_erp_attendance_annual_leave_plans_table",
+    "erp_attendance_annual_leave_plan_items": "2026_12_31_000013_create_erp_attendance_annual_leave_plan_items_table",
+    "erp_system_settings": "2026_12_30_000003_create_erp_system_settings_table",
+    "erp_attendance_duty_rules": "2026_12_29_000010_create_erp_attendance_duty_rules_table",
+    "erp_attendance_duty_schedules": "2026_12_29_000011_create_erp_attendance_duty_schedules_table",
+    "erp_attendance_approval_records": "2026_12_29_000012_create_erp_attendance_approval_records_table",
+    "erp_attendance_daily_records": "2026_12_29_000013_create_erp_attendance_daily_records_table",
+    "erp_attendance_comp_leave_logs": "2026_12_29_000014_create_erp_attendance_comp_leave_logs_table",
     "erp_crm_source_channels": "2026_12_24_000003_create_erp_crm_source_channels_table",
     "erp_system_notifications": "2026_12_24_000001_create_erp_system_notifications_table",
     "erp_screen_notifications": "2026_12_24_000002_create_erp_screen_notifications_table",
@@ -307,7 +317,308 @@
     "erp_crm_daily_actions": "2026_11_22_000002_create_erp_crm_daily_actions_table",
     "erp_crm_cockpit_scopes": "2026_11_22_000003_create_erp_crm_cockpit_scopes_table"
   },
+  "column_migrations": {
+    "2026_12_29_000020_add_execution_context_to_erp_production_stages_table": {
+      "erp_production_stages": [
+        "`execution_context` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'production'",
+        "`show_on_assembly_display` tinyint(1) NOT NULL DEFAULT '0'"
+      ]
+    },
+    "2026_12_30_000001_add_operation_capabilities_and_default_packing_category": {
+      "erp_item_categories": [
+        "`is_default_packing_material_category` tinyint(1) NOT NULL DEFAULT '0'"
+      ],
+      "erp_shipment_packing_operations": [
+        {
+          "replace": "`shipment_operation_type_snapshot` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'packing'",
+          "with": [
+            "`shipment_operation_type_snapshot` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`capabilities_snapshot` json DEFAULT NULL"
+          ]
+        }
+      ]
+    },
+    "2026_12_30_000002_upgrade_performance_pricing_share_rules_and_settlement": {
+      "erp_production_performance_template_lines": [
+        {
+          "replace": "`performance_rate` decimal(10,6) NOT NULL",
+          "with": [
+            "`performance_rate` decimal(10,6) DEFAULT NULL"
+          ]
+        },
+        "`pricing_mode` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'sales_ratio'",
+        "`fixed_unit_price` decimal(18,4) DEFAULT NULL"
+      ],
+      "erp_bom_operation_standards": [
+        "`pricing_mode` varchar(24) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+        "`fixed_unit_price` decimal(18,4) DEFAULT NULL"
+      ],
+      "erp_bom_position_performance": [
+        "`pricing_mode` varchar(24) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+        "`fixed_unit_price` decimal(18,4) DEFAULT NULL"
+      ],
+      "erp_mfg_work_order_operations": [
+        "`pricing_mode` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'sales_ratio'",
+        "`fixed_unit_price` decimal(18,4) DEFAULT NULL"
+      ],
+      "erp_shipment_packing_operations": [
+        "`pricing_mode_snapshot` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'sales_ratio'",
+        "`fixed_unit_price_snapshot` decimal(18,4) DEFAULT NULL"
+      ],
+      "erp_production_share_rules": [
+        {
+          "replace": "`owner_share_ratio` decimal(9,8) NOT NULL",
+          "with": [
+            "`owner_share_ratio` decimal(9,8) DEFAULT NULL"
+          ]
+        },
+        "`share_mode` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'owner_ratio_remainder_equal'",
+        "`settlement_trigger` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'entire_order_shipped'",
+        "`accessory_commission_enabled` tinyint(1) NOT NULL DEFAULT '0'",
+        "`picking_commission_mode` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'none'",
+        "`picking_commission_rate` decimal(10,6) DEFAULT NULL",
+        "`picking_fixed_unit_price` decimal(18,4) DEFAULT NULL"
+      ]
+    },
+    "2026_12_30_000004_platform_menus_staff_sso_and_doc_rules": {
+      "erp_rbac_permissions": [
+        {
+          "replace": "`icon` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+          "with": [
+            "`icon` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`group_name` varchar(120) COLLATE utf8mb4_unicode_ci DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_business_staff": [
+        {
+          "replace": "`staff_type` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL",
+          "with": [
+            "`staff_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL"
+          ]
+        }
+      ]
+    },
+    "2026_12_30_000005_add_scope_columns_to_erp_approval_business_objects_table": {
+      "erp_approval_business_objects": [
+        {
+          "replace": "`view_permission_code` varchar(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+          "with": [
+            "`view_permission_code` varchar(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`owner_column` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`owner_column_type` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`department_column` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL"
+          ]
+        }
+      ]
+    },
+    "2026_12_30_000006_finance_rules_and_funding_policy_default": {
+      "erp_sales_funding_policies": [
+        {
+          "replace": "`status` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'enabled'",
+          "with": [
+            "`status` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'enabled'",
+            "`is_default` tinyint(1) NOT NULL DEFAULT '0'"
+          ]
+        }
+      ],
+      "erp_finance_accounts": [
+        {
+          "replace": "`account_type` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL",
+          "with": [
+            "`account_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL"
+          ]
+        }
+      ],
+      "erp_finance_cash_documents": [
+        {
+          "replace": "`platform_fee_type` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+          "with": [
+            "`platform_fee_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_finance_platform_fees": [
+        {
+          "replace": "`fee_type` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'platform'",
+          "with": [
+            "`fee_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'platform'"
+          ]
+        }
+      ]
+    },
+    "2026_12_30_000007_multi_currency_purchase_and_payment_ledger": {
+      "erp_purchase_receipts": [
+        {
+          "replace": "`currency_snapshot` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+          "with": [
+            "`currency_snapshot` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`base_currency` varchar(10) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`exchange_rate_id` bigint unsigned DEFAULT NULL",
+            "`business_exchange_rate` decimal(24,10) DEFAULT NULL",
+            "`exchange_rate_date` date DEFAULT NULL",
+            "`exchange_rate_source` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_payment_requests": [
+        {
+          "replace": "`currency` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'CNY'",
+          "with": [
+            "`currency` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'CNY'",
+            "`base_currency` varchar(10) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`exchange_rate_id` bigint unsigned DEFAULT NULL",
+            "`business_exchange_rate` decimal(24,10) DEFAULT NULL",
+            "`exchange_rate_date` date DEFAULT NULL",
+            "`base_amount` decimal(18,2) DEFAULT NULL",
+            "`base_paid_amount` decimal(18,2) DEFAULT NULL"
+          ]
+        },
+        {
+          "replace": "`pay_remark` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+          "with": [
+            "`pay_remark` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`post_to_ledger` tinyint(1) NOT NULL DEFAULT '0'",
+            "`ledger_movement_id` bigint unsigned DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_payment_request_refunds": [
+        {
+          "replace": "`refund_amount` decimal(18,2) NOT NULL",
+          "with": [
+            "`refund_amount` decimal(18,2) NOT NULL",
+            "`base_currency` varchar(10) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`exchange_rate_id` bigint unsigned DEFAULT NULL",
+            "`business_exchange_rate` decimal(24,10) DEFAULT NULL",
+            "`exchange_rate_date` date DEFAULT NULL",
+            "`base_refund_amount` decimal(18,2) DEFAULT NULL"
+          ]
+        },
+        {
+          "replace": "`operator_name` varchar(80) COLLATE utf8mb4_unicode_ci NOT NULL",
+          "with": [
+            "`operator_name` varchar(80) COLLATE utf8mb4_unicode_ci NOT NULL",
+            "`post_to_ledger` tinyint(1) NOT NULL DEFAULT '0'",
+            "`ledger_movement_id` bigint unsigned DEFAULT NULL"
+          ]
+        }
+      ]
+    },
+    "2026_12_30_000008_cutting_unit_roles_sheet_dims_and_inventory_dicts": {
+      "erp_units": [
+        {
+          "replace": "`unit_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'quantity'",
+          "with": [
+            "`unit_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'quantity'",
+            "`cutting_measure_role` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'none'",
+            "`cutting_metric_factor` decimal(18,8) DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_items": [
+        {
+          "replace": "`standard_stock_length_mm` decimal(12,2) DEFAULT NULL",
+          "with": [
+            "`standard_stock_length_mm` decimal(12,2) DEFAULT NULL",
+            "`standard_sheet_length_mm` decimal(12,2) DEFAULT NULL",
+            "`standard_sheet_width_mm` decimal(12,2) DEFAULT NULL",
+            "`standard_thickness_mm` decimal(10,3) DEFAULT NULL",
+            "`unit_weight_kg` decimal(12,4) DEFAULT NULL"
+          ]
+        }
+      ]
+    },
+    "2026_12_31_000001_batch4_crm_sales_aftersales_dehardcode": {
+      "erp_departments": [
+        {
+          "replace": "`status` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'normal'",
+          "with": [
+            "`status` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'normal'",
+            "`trade_type` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_crm_customer_pools": [
+        {
+          "replace": "`applicable_scopes` json NOT NULL",
+          "with": [
+            "`applicable_scopes` json NOT NULL",
+            "`default_scopes` json DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_regions": [
+        {
+          "replace": "`level` tinyint unsigned NOT NULL",
+          "with": [
+            "`level` tinyint unsigned NOT NULL",
+            "`iso_code` varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+            "`is_default` tinyint(1) NOT NULL DEFAULT '0'",
+            "`require_leaf_address` tinyint(1) NOT NULL DEFAULT '0'",
+            "`is_retired` tinyint(1) NOT NULL DEFAULT '0'"
+          ]
+        }
+      ],
+      "erp_product_order_configs": [
+        {
+          "replace": "`need_pump_mode` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'hidden'",
+          "with": [
+            "`need_pump_mode` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'hidden'",
+            "`custom_options_json` json DEFAULT NULL"
+          ]
+        }
+      ],
+      "erp_aftersales_actions": [
+        {
+          "replace": "`compensation_method` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL",
+          "with": [
+            "`compensation_method` varchar(60) COLLATE utf8mb4_unicode_ci DEFAULT NULL"
+          ]
+        }
+      ]
+    }
+  },
+  "index_migrations": {
+    "2026_12_29_000001_add_crm_sales_performance_indexes": {
+      "erp_sales_orders": {
+        "erp_sales_orders_customer_id_index": ["customer_id"],
+        "erp_sales_orders_order_date_status_index": ["order_date", "order_status", "confirm_status"],
+        "erp_sales_orders_created_id_index": ["created_at", "id"]
+      },
+      "erp_crm_leads": {
+        "erp_crm_leads_status_created_index": ["status", "created_at"],
+        "erp_crm_leads_customer_pool_index": ["customer_pool"]
+      },
+      "erp_sales_customers": {
+        "erp_sales_customers_owner_name_index": ["owner_name"],
+        "erp_sales_customers_created_at_index": ["created_at"],
+        "erp_sales_customers_updated_at_index": ["updated_at"],
+        "erp_sales_customers_status_index": ["status"],
+        "erp_sales_customers_first_contact_at_index": ["first_contact_at"]
+      },
+      "erp_crm_followups": {
+        "erp_crm_followups_contacted_at_index": ["contacted_at"],
+        "erp_crm_followups_next_contact_at_index": ["next_contact_at"]
+      },
+      "erp_aftersales_cases": {
+        "erp_aftersales_cases_customer_id_index": ["customer_id"]
+      },
+      "erp_customization_records": {
+        "erp_customization_records_customer_id_index": ["customer_id"]
+      }
+    }
+  },
   "migration_sha256": {
+    "2026_12_31_000010_create_erp_employee_hr_profiles_table": "a77540328336b48271a49253fe021fdd8901dfbb38d660bb5b27d73ac98f7aa6",
+    "2026_12_31_000011_create_erp_attendance_annual_leave_logs_table": "f0f13dadbc3562021aa53758ebced26b2b016d8d2c36e4c3a03b8257f89fd825",
+    "2026_12_31_000012_create_erp_attendance_annual_leave_plans_table": "2d2ae1a4b1f9fa23444917740f46bcf002fbd31311088c3e00efa6fbdb659f59",
+    "2026_12_31_000013_create_erp_attendance_annual_leave_plan_items_table": "c114722822c0f3d36ddb3c7cb3877bdf0b99b76c85923751df8d3cd59cf57393",
+    "2026_12_29_000010_create_erp_attendance_duty_rules_table": "d93c973324be08d01742627501f2e44431a09b6786e4d3aff70d26d79c9c0275",
+    "2026_12_29_000011_create_erp_attendance_duty_schedules_table": "9c08ff6c8beb230a503ef65514f6771dd73ee115cbb54b844fafffa91e25d878",
+    "2026_12_29_000012_create_erp_attendance_approval_records_table": "21edecd4604726c2f2cd959ca0f879616404823bdac4477412c6bd3d232d96ad",
+    "2026_12_29_000013_create_erp_attendance_daily_records_table": "b75b4a6313888e365880cb6bfa21cb670ba1d7304aefb0828c3d30fb799ef7e8",
+    "2026_12_29_000014_create_erp_attendance_comp_leave_logs_table": "2def51b62fcee2af38aa45f75d612d3e652caf9abfffe2abf35208525bf3db2c",
     "2026_12_24_000003_create_erp_crm_source_channels_table": "3fee5b7a1685c4fce51790db254c9041234b6d6cdec1c4743e6f761568541869",
     "2026_11_27_000001_create_erp_business_lines_table": "a5a6498b7924a12174f496a3a2c3c76e81c4ccdb2d9c73668da1bb774f14de93",
     "2026_11_28_000001_create_erp_crm_customer_pools_table": "6b2abff977352c49e2170b3ba5c054005171a10bd20c1c5fa772225aa09aaf56",

@@ -66,7 +66,7 @@
         <view class="module-main"><text class="module-name">集中开料</text><text class="module-desc">不卡 BOM · 实耗扣库 · 产出入库</text></view>
       </view>
       <!-- 1. 工单 -->
-      <view wx:if="{{access.workOrder}}" class="module-card module-card-red" data-module="workOrder" bindtap="openModule">
+      <view wx:if="{{access.workOrder}}" class="module-card module-card-red" data-module="workOrder" data-tab="mine" bindtap="openModule">
         <view class="module-top">
           <view class="module-icon-wrap icon-wrap-red">
             <van-icon name="notes-o" size="42rpx" color="#d81e06" />
@@ -78,11 +78,11 @@
           <text class="module-desc">领料 · 工序计时 · 按设备报工</text>
         </view>
         <view class="module-stats">
-          <view class="module-stat">
+          <view class="module-stat" catchtap="openModule" data-module="workOrder" data-tab="mine">
             <text class="module-stat-num">{{moduleStats.workOrder.mineCount}}</text>
             <text class="module-stat-lbl">我的待做</text>
           </view>
-          <view class="module-stat">
+          <view class="module-stat" catchtap="openModule" data-module="workOrder" data-tab="available">
             <text class="module-stat-num">{{moduleStats.workOrder.claimableCount}}</text>
             <text class="module-stat-lbl">可接工序</text>
           </view>
@@ -123,9 +123,14 @@
         </view>
         <view class="module-main">
           <text class="module-name">发货</text>
-          <text class="module-desc">拣配 · 试水 · 打包 · 发运</text>
+          <text class="module-desc">发货工位与订单进度</text>
         </view>
-        <view class="shipment-station-grid"><view wx:for="{{shipmentStations}}" wx:key="key" class="module-stat" data-station="{{item.key}}" catchtap="openStation"><text class="module-stat-num">{{item.count}}</text><text class="module-stat-lbl">{{item.label}}</text></view></view>
+        <view class="shipment-station-grid">
+          <view wx:for="{{shipmentStations}}" wx:key="key" class="module-stat" data-station="{{item.key}}" catchtap="openStation">
+            <text class="module-stat-num">{{item.count}}</text>
+            <text class="module-stat-lbl">{{item.tabLabel}}</text>
+          </view>
+        </view>
       </view>
 
       <!-- 4. 统计 -->
@@ -177,11 +182,11 @@
 
     <view wx:if="{{!hasToken}}" class="empty-card">
       <text class="empty-title">请先登录生产与仓储账号</text>
-      <text class="empty-desc">登录后可查看您的在制工单、出入库待办、试水打包任务与实时统计看板</text>
+      <text class="empty-desc">登录后可查看您的在制工单、出入库待办、发货任务与实时统计看板</text>
       <button class="primary-red-btn" bindtap="openLogin">登录生产仓储账号</button>
     </view>
 
-    <view wx:elif="{{loading}}" class="empty-card">
+    <view wx:elif="{{loading && !hasHubData}}" class="empty-card">
       <text class="empty-title">正在同步待办作业</text>
     </view>
 
@@ -190,13 +195,14 @@
       <view
         wx:for="{{activeWorkList}}"
         wx:key="id"
-        class="recent-row"
+        class="recent-row {{item.type === 'shipment' ? 'recent-shipment' : ''}}"
         data-item="{{item}}"
         bindtap="openWorkItem"
       >
         <view class="recent-left">
           <view class="recent-title-line">
             <text class="recent-tag {{item.tagClass}}">{{item.tagText}}</text>
+            <text wx:if="{{item.fundingAlert}}" class="recent-tag tag-red">{{item.fundingAlert}}</text>
             <text class="recent-code">{{item.code}}</text>
           </view>
           <text class="recent-desc">{{item.desc}}</text>
@@ -223,7 +229,7 @@
       <view class="sheet-header">
         <view>
           <text class="sheet-title">生产与仓储实时统计</text>
-          <text class="sheet-sub">汇总工单产出、报工工时、出入库与试水打包动态</text>
+          <text class="sheet-sub">汇总工单产出、报工工时、出入库与发货动态</text>
         </view>
         <view class="sheet-close" bindtap="closeStatsModal">✕</view>
       </view>
@@ -233,7 +239,7 @@
           <text class="empty-title">请先登录生产与仓储账号</text>
           <button class="primary-red-btn" bindtap="openLogin">登录生产仓储账号</button>
         </view>
-        <view wx:elif="{{loading}}" class="empty-card">
+        <view wx:elif="{{loading && !hasHubData}}" class="empty-card">
           <text class="empty-title">正在同步统计数据</text>
         </view>
         <view wx:elif="{{loadErrors.length}}" class="empty-card load-error-card">
@@ -342,7 +348,7 @@
       <view wx:if="{{access.workOrder || access.warehouse || access.shipment}}" class="sheet-footer">
         <view wx:if="{{access.workOrder}}" class="sheet-action-btn sheet-btn-outline" data-module="workOrder" bindtap="openModuleFromSheet">工单作业</view>
         <view wx:if="{{access.warehouse}}" class="sheet-action-btn sheet-btn-outline" data-module="warehouse" bindtap="openModuleFromSheet">仓库工作台</view>
-        <view wx:if="{{access.shipment}}" class="sheet-action-btn sheet-btn-primary" data-module="shipment" bindtap="openModuleFromSheet">发货试水打包</view>
+        <view wx:if="{{access.shipment}}" class="sheet-action-btn sheet-btn-primary" data-module="shipment" bindtap="openModuleFromSheet">发货作业</view>
       </view>
     </view>
   </view>
@@ -388,7 +394,7 @@
           class="sheet-action-btn sheet-btn-primary"
           data-module="shipment"
           bindtap="openModuleFromSheet"
-        >去试水/打包</view>
+        >去发货作业</view>
       </view>
     </view>
   </view>

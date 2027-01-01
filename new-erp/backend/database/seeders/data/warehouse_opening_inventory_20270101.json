@@ -1,0 +1,6431 @@
+{
+  "schema_version": 1,
+  "opening_batch_no": "INIT-20270101",
+  "source_type": "opening_inventory",
+  "source_id": 20270101,
+  "source_no": "OPENING-20270101",
+  "warehouse_code": "WH00001",
+  "source": {
+    "file_name": "仓库物料位置摆放及库存清点表 (1).xlsx",
+    "sha256": "e81e3f391b59e5038f4558ae89ac24a98f3a283aac03286c03346fc4c003a5ec",
+    "size_bytes": 137899842,
+    "quantity_column": "E",
+    "visible_sheet_count": 34,
+    "sheets": [
+      {
+        "name": "4号1层",
+        "named_rows": 12,
+        "positive_rows": 12,
+        "zero_rows": 0
+      },
+      {
+        "name": "4号2层",
+        "named_rows": 30,
+        "positive_rows": 30,
+        "zero_rows": 0
+      },
+      {
+        "name": "4号3层",
+        "named_rows": 31,
+        "positive_rows": 31,
+        "zero_rows": 0
+      },
+      {
+        "name": "3号2层",
+        "named_rows": 23,
+        "positive_rows": 23,
+        "zero_rows": 0
+      },
+      {
+        "name": "3号3层",
+        "named_rows": 32,
+        "positive_rows": 31,
+        "zero_rows": 1
+      },
+      {
+        "name": "7号1层",
+        "named_rows": 11,
+        "positive_rows": 11,
+        "zero_rows": 0
+      },
+      {
+        "name": "7号2层",
+        "named_rows": 7,
+        "positive_rows": 7,
+        "zero_rows": 0
+      },
+      {
+        "name": "7号3层",
+        "named_rows": 2,
+        "positive_rows": 2,
+        "zero_rows": 0
+      },
+      {
+        "name": "8号1层",
+        "named_rows": 7,
+        "positive_rows": 7,
+        "zero_rows": 0
+      },
+      {
+        "name": "8号2层",
+        "named_rows": 2,
+        "positive_rows": 1,
+        "zero_rows": 1
+      },
+      {
+        "name": "8号3层",
+        "named_rows": 2,
+        "positive_rows": 2,
+        "zero_rows": 0
+      },
+      {
+        "name": "9号1层",
+        "named_rows": 6,
+        "positive_rows": 6,
+        "zero_rows": 0
+      },
+      {
+        "name": "9号2层",
+        "named_rows": 5,
+        "positive_rows": 5,
+        "zero_rows": 0
+      },
+      {
+        "name": "9号3层",
+        "named_rows": 3,
+        "positive_rows": 3,
+        "zero_rows": 0
+      },
+      {
+        "name": "10号架子",
+        "named_rows": 18,
+        "positive_rows": 17,
+        "zero_rows": 1
+      },
+      {
+        "name": "11号1层",
+        "named_rows": 5,
+        "positive_rows": 5,
+        "zero_rows": 0
+      },
+      {
+        "name": "11号2层",
+        "named_rows": 9,
+        "positive_rows": 9,
+        "zero_rows": 0
+      },
+      {
+        "name": "11号3层",
+        "named_rows": 4,
+        "positive_rows": 4,
+        "zero_rows": 0
+      },
+      {
+        "name": "12号1+2层",
+        "named_rows": 7,
+        "positive_rows": 7,
+        "zero_rows": 0
+      },
+      {
+        "name": "13号1层",
+        "named_rows": 6,
+        "positive_rows": 6,
+        "zero_rows": 0
+      },
+      {
+        "name": "13号2+3层",
+        "named_rows": 5,
+        "positive_rows": 5,
+        "zero_rows": 0
+      },
+      {
+        "name": "过道水泵",
+        "named_rows": 13,
+        "positive_rows": 12,
+        "zero_rows": 1
+      },
+      {
+        "name": "过道水泵2",
+        "named_rows": 19,
+        "positive_rows": 19,
+        "zero_rows": 0
+      },
+      {
+        "name": "塑料球形止回阀",
+        "named_rows": 2,
+        "positive_rows": 2,
+        "zero_rows": 0
+      },
+      {
+        "name": "RO反渗透净水设备",
+        "named_rows": 3,
+        "positive_rows": 3,
+        "zero_rows": 0
+      },
+      {
+        "name": "保鲜膜",
+        "named_rows": 1,
+        "positive_rows": 1,
+        "zero_rows": 0
+      },
+      {
+        "name": "过道拆封水泵",
+        "named_rows": 7,
+        "positive_rows": 6,
+        "zero_rows": 1
+      },
+      {
+        "name": "库外架子（管）",
+        "named_rows": 3,
+        "positive_rows": 3,
+        "zero_rows": 0
+      },
+      {
+        "name": "PVC管件",
+        "named_rows": 17,
+        "positive_rows": 16,
+        "zero_rows": 1
+      },
+      {
+        "name": "PVC管件2",
+        "named_rows": 13,
+        "positive_rows": 13,
+        "zero_rows": 0
+      },
+      {
+        "name": "1.2寸",
+        "named_rows": 3,
+        "positive_rows": 3,
+        "zero_rows": 0
+      },
+      {
+        "name": "易耗品",
+        "named_rows": 2,
+        "positive_rows": 2,
+        "zero_rows": 0
+      },
+      {
+        "name": "保温罩",
+        "named_rows": 11,
+        "positive_rows": 10,
+        "zero_rows": 1
+      },
+      {
+        "name": "5号3层",
+        "named_rows": 6,
+        "positive_rows": 6,
+        "zero_rows": 0
+      }
+    ],
+    "named_rows": 327,
+    "positive_rows": 320,
+    "zero_rows": [
+      {
+        "item_code": "ITEM00000098",
+        "item_name": "吸盐阀",
+        "spec": null,
+        "location_code": "LOC000008",
+        "location_name": "3号3层",
+        "unit_code": "EA",
+        "source_sheet": "3号3层",
+        "source_row": 128,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000148",
+        "item_name": "超滤过滤器（5方）",
+        "spec": "5方",
+        "location_code": "LOC000014",
+        "location_name": "8号2层",
+        "unit_code": "EA",
+        "source_sheet": "8号2层",
+        "source_row": 8,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000166",
+        "item_name": "阀头（71Q1中文）",
+        "spec": "71Q1中文",
+        "location_code": "LOC000019",
+        "location_name": "10号架子",
+        "unit_code": "EA",
+        "source_sheet": "10号架子",
+        "source_row": 16,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000219",
+        "item_name": "日井1500W全自动自吸泵",
+        "spec": null,
+        "location_code": "LOC000026",
+        "location_name": "过道",
+        "unit_code": "EA",
+        "source_sheet": "过道水泵",
+        "source_row": 24,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000264",
+        "item_name": "新界单相YL-90S-2",
+        "spec": null,
+        "location_code": "LOC000026",
+        "location_name": "过道",
+        "unit_code": "EA",
+        "source_sheet": "过道拆封水泵",
+        "source_row": 12,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000287",
+        "item_name": "异形三通（1寸变4分 ）",
+        "spec": "1寸变4分",
+        "location_code": "LOC000026",
+        "location_name": "过道",
+        "unit_code": "EA",
+        "source_sheet": "PVC管件",
+        "source_row": 68,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000583",
+        "item_name": "保温罩（260L罐）",
+        "spec": "260L罐",
+        "location_code": "LOC000026",
+        "location_name": "过道",
+        "unit_code": "EA",
+        "source_sheet": "保温罩",
+        "source_row": 44,
+        "qty": 0
+      }
+    ],
+    "zeroed_pressure_tanks": [
+      {
+        "item_code": "ITEM00000661",
+        "item_name": "260L压力罐（1.5厚）",
+        "spec": "260L 1.5厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 4,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000662",
+        "item_name": "260L压力罐（2.0厚）",
+        "spec": "260L 2.0厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 8,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000663",
+        "item_name": "300L压力罐（1.5厚）",
+        "spec": "300L 1.5厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 12,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000664",
+        "item_name": "300L压力罐（2.0厚）",
+        "spec": "300L 2.0厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 16,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000665",
+        "item_name": "450L压力罐（1.5厚）",
+        "spec": "450L 1.5厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 20,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000666",
+        "item_name": "450L压力罐（2.0厚）",
+        "spec": "450L 2.0厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 24,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000667",
+        "item_name": "550L压力罐（1.5厚）",
+        "spec": "550L 1.5厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 28,
+        "qty": 0
+      },
+      {
+        "item_code": "ITEM00000668",
+        "item_name": "550L压力罐（2.0厚）",
+        "spec": "550L 2.0厚",
+        "location_code": "LOC000029",
+        "location_name": "净水设备(罐类)",
+        "unit_code": "EA",
+        "source_sheet": "净水设备(罐类）",
+        "source_row": 32,
+        "qty": 0
+      }
+    ],
+    "raw_total_qty": 34817,
+    "excluded_duplicate_qty": 235,
+    "decisions": [
+      "PVC管件2 第 28、52 行为同一批补芯，保留两条来源，第 52 行不重复计入。",
+      "自动冲洗（3方）两层清点数量合并计入 7号1层，其余按物料和库位分别汇总。",
+      "净水设备(罐类）沿用上版主档，按本次确认数量归零，不计入 34 张表的具名行。"
+    ]
+  },
+  "totals": {
+    "lines": 315,
+    "unique_items": 313,
+    "total_qty": 34582
+  },
+  "lines": [
+    {
+      "item_code": "ITEM00000001",
+      "item_name": "二相压力开关",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 677,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 4,
+          "source_name": "二项压力开关",
+          "location_code": "LOC000005",
+          "quantity": 677,
+          "counted_qty": 677
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000002",
+      "item_name": "控制柜胶圈",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 725,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 8,
+          "source_name": "控制柜胶圈",
+          "location_code": "LOC000005",
+          "quantity": 725,
+          "counted_qty": 725
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000003",
+      "item_name": "浮位水球控制器（电子浮球）",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 14,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 12,
+          "source_name": "浮位水球控制器（电子浮球）",
+          "location_code": "LOC000005",
+          "quantity": 14,
+          "counted_qty": 14
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000004",
+      "item_name": "卧式止回阀（1寸）",
+      "spec": "1寸",
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 135,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 16,
+          "source_name": "卧式止回阀（1寸）",
+          "location_code": "LOC000005",
+          "quantity": 135,
+          "counted_qty": 135
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000005",
+      "item_name": "卧式止回阀（6分）",
+      "spec": "6分",
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 121,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 20,
+          "source_name": "卧式止回阀（6分）",
+          "location_code": "LOC000005",
+          "quantity": 121,
+          "counted_qty": 121
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000006",
+      "item_name": "插座（10孔）",
+      "spec": "10孔",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 29,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 4,
+          "source_name": "插座（10孔）",
+          "location_code": "LOC000006",
+          "quantity": 29,
+          "counted_qty": 29
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000007",
+      "item_name": "插座（5孔）",
+      "spec": "5孔",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 47,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 8,
+          "source_name": "插座（5孔）",
+          "location_code": "LOC000006",
+          "quantity": 47,
+          "counted_qty": 47
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000008",
+      "item_name": "插座（15孔）",
+      "spec": "15孔",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 25,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 12,
+          "source_name": "插座（15孔）",
+          "location_code": "LOC000006",
+          "quantity": 25,
+          "counted_qty": 25
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000009",
+      "item_name": "反渗透按钮开关",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 33,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 16,
+          "source_name": "反渗透按钮开关",
+          "location_code": "LOC000006",
+          "quantity": 33,
+          "counted_qty": 33
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000010",
+      "item_name": "按钮开关（三挡）",
+      "spec": "三挡",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 115,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 20,
+          "source_name": "旋钮开关（三挡）",
+          "location_code": "LOC000006",
+          "quantity": 115,
+          "counted_qty": 115
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000011",
+      "item_name": "按钮开关（常开）",
+      "spec": "常开",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 23,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 24,
+          "source_name": "按钮开关（常开）",
+          "location_code": "LOC000006",
+          "quantity": 23,
+          "counted_qty": 23
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000012",
+      "item_name": "按钮开关（常闭）",
+      "spec": "常闭",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 41,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 28,
+          "source_name": "按钮开关（常闭）",
+          "location_code": "LOC000006",
+          "quantity": 41,
+          "counted_qty": 41
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000013",
+      "item_name": "红色指示灯（220V）",
+      "spec": "220V",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 71,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 32,
+          "source_name": "红色指示灯（220V）",
+          "location_code": "LOC000006",
+          "quantity": 71,
+          "counted_qty": 71
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000014",
+      "item_name": "绿色指示灯（220V）",
+      "spec": "220V",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 79,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 36,
+          "source_name": "绿色指示灯（220V）",
+          "location_code": "LOC000006",
+          "quantity": 79,
+          "counted_qty": 79
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000015",
+      "item_name": "接线柱（6线柱）",
+      "spec": "6线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 106,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 40,
+          "source_name": "接线柱（6线柱）",
+          "location_code": "LOC000006",
+          "quantity": 106,
+          "counted_qty": 106
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000016",
+      "item_name": "接线柱（8线柱）",
+      "spec": "8线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 68,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 44,
+          "source_name": "接线柱（8线柱）",
+          "location_code": "LOC000006",
+          "quantity": 68,
+          "counted_qty": 68
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000017",
+      "item_name": "接线柱（2线柱）",
+      "spec": "2线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 194,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 48,
+          "source_name": "接线柱（2线柱）",
+          "location_code": "LOC000006",
+          "quantity": 194,
+          "counted_qty": 194
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000018",
+      "item_name": "接线柱（铜大6线柱）",
+      "spec": "铜大6线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 52,
+          "source_name": "接线柱（铜大6线柱）",
+          "location_code": "LOC000006",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000019",
+      "item_name": "接线柱（4线柱）",
+      "spec": "4线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 79,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 56,
+          "source_name": "接线柱（4线柱）",
+          "location_code": "LOC000006",
+          "quantity": 79,
+          "counted_qty": 79
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000020",
+      "item_name": "接线柱（铜大4线柱）",
+      "spec": "铜大4线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 60,
+          "source_name": "接线柱（铜大4线柱）",
+          "location_code": "LOC000006",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000021",
+      "item_name": "接线柱（10线柱）",
+      "spec": "10线柱",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 75,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 64,
+          "source_name": "接线柱（10线柱）",
+          "location_code": "LOC000006",
+          "quantity": 75,
+          "counted_qty": 75
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000022",
+      "item_name": "JTX2C大功率继电器（圆座）",
+      "spec": "圆座",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 100,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 68,
+          "source_name": "JTX2C大功率继电器（圆座）",
+          "location_code": "LOC000006",
+          "quantity": 100,
+          "counted_qty": 100
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000023",
+      "item_name": "转换器（温控插座）",
+      "spec": "温控插座",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 72,
+          "source_name": "转换器（温控插座）",
+          "location_code": "LOC000006",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000024",
+      "item_name": "漏电保护插头",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 9,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 76,
+          "source_name": "漏电保护插头",
+          "location_code": "LOC000006",
+          "quantity": 9,
+          "counted_qty": 9
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000025",
+      "item_name": "时间继电器（ZN5135S）",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 80,
+          "source_name": "时间继电器（ZN5135S）",
+          "location_code": "LOC000006",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000026",
+      "item_name": "BD-A30高压开关",
+      "spec": "BD-A30",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 47,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 84,
+          "source_name": "BD-A30高压开关",
+          "location_code": "LOC000006",
+          "quantity": 47,
+          "counted_qty": 47
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000027",
+      "item_name": "BD-A3低压开关",
+      "spec": "BD-A3",
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 45,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 88,
+          "source_name": "BD-A3低压开关",
+          "location_code": "LOC000006",
+          "quantity": 45,
+          "counted_qty": 45
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000028",
+      "item_name": "净水器负压阀",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 71,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 92,
+          "source_name": "净水器负压阀",
+          "location_code": "LOC000006",
+          "quantity": 71,
+          "counted_qty": 71
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000029",
+      "item_name": "安全阀",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 306,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 96,
+          "source_name": "安全阀",
+          "location_code": "LOC000006",
+          "quantity": 306,
+          "counted_qty": 306
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000030",
+      "item_name": "检修阀",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 319,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 100,
+          "source_name": "检修阀",
+          "location_code": "LOC000006",
+          "quantity": 319,
+          "counted_qty": 319
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000031",
+      "item_name": "25-28管夹",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 39,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 104,
+          "source_name": "25-28管夹",
+          "location_code": "LOC000006",
+          "quantity": 39,
+          "counted_qty": 39
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000032",
+      "item_name": "19-22管夹",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 20,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 108,
+          "source_name": "19-22管夹",
+          "location_code": "LOC000006",
+          "quantity": 20,
+          "counted_qty": 20
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000033",
+      "item_name": "38-40管夹",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 46,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 112,
+          "source_name": "38-40管夹",
+          "location_code": "LOC000006",
+          "quantity": 46,
+          "counted_qty": 46
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000034",
+      "item_name": "32-34管夹",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 65,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 116,
+          "source_name": "32-34管夹",
+          "location_code": "LOC000006",
+          "quantity": 65,
+          "counted_qty": 65
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000035",
+      "item_name": "51-53管夹",
+      "spec": null,
+      "location_code": "LOC000006",
+      "location_name": "4号2层",
+      "unit_code": "EA",
+      "qty": 30,
+      "source_rows": [
+        {
+          "source_sheet": "4号2层",
+          "source_row": 120,
+          "source_name": "51-53管夹",
+          "location_code": "LOC000006",
+          "quantity": 30,
+          "counted_qty": 30
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000036",
+      "item_name": "小型继电器底座",
+      "spec": null,
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 108,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 4,
+          "source_name": "小型继电器底座",
+          "location_code": "LOC000007",
+          "quantity": 108,
+          "counted_qty": 108
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000037",
+      "item_name": "继电器（带灯220V）",
+      "spec": "带灯220V",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 132,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 8,
+          "source_name": "继电器（带灯220V）",
+          "location_code": "LOC000007",
+          "quantity": 132,
+          "counted_qty": 132
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000038",
+      "item_name": "继电器（带灯380V）",
+      "spec": "带灯380V",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 44,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 12,
+          "source_name": "继电器（带灯380V）",
+          "location_code": "LOC000007",
+          "quantity": 44,
+          "counted_qty": 44
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000039",
+      "item_name": "断路器（1P+N C6A)",
+      "spec": "1P+N C6A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 16,
+          "source_name": "断路器（1P+N C6A)",
+          "location_code": "LOC000007",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000040",
+      "item_name": "漏保（2P C40A）",
+      "spec": "2P C40A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 15,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 20,
+          "source_name": "漏保（2P C40A）",
+          "location_code": "LOC000007",
+          "quantity": 15,
+          "counted_qty": 15
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000041",
+      "item_name": "断路器（2P C32A)",
+      "spec": "2P C32A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 24,
+          "source_name": "断路器（2P C32A)",
+          "location_code": "LOC000007",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000042",
+      "item_name": "交流接触器（220V/50HZ)",
+      "spec": "220V/50HZ",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 28,
+          "source_name": "交流接触器（220V/50HZ)",
+          "location_code": "LOC000007",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000043",
+      "item_name": "小型断路器（1PC 6A)",
+      "spec": "1PC 6A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 14,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 32,
+          "source_name": "小型断路器（1PC 6A)",
+          "location_code": "LOC000007",
+          "quantity": 14,
+          "counted_qty": 14
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000044",
+      "item_name": "断路器（上进线2P C型32A ）",
+      "spec": "上进线2P C32A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 9,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 36,
+          "source_name": "断路器（上进线2P C型32A ）",
+          "location_code": "LOC000007",
+          "quantity": 9,
+          "counted_qty": 9
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000045",
+      "item_name": "电子定时器（AHC 10A)",
+      "spec": "AHC 10A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 40,
+          "source_name": "电子定时器（AHC 10A)",
+          "location_code": "LOC000007",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000046",
+      "item_name": "断路器（3P C40A)",
+      "spec": "3P C40A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 23,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 44,
+          "source_name": "断路器（3P C40A)",
+          "location_code": "LOC000007",
+          "quantity": 23,
+          "counted_qty": 23
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000047",
+      "item_name": "断路器（3P+N C40A)",
+      "spec": "3P+N C40A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 48,
+          "source_name": "断路器（3P+N C40A)",
+          "location_code": "LOC000007",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000048",
+      "item_name": "交流接触器（1811）",
+      "spec": "1811",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 12,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 52,
+          "source_name": "交流接触器（1811）",
+          "location_code": "LOC000007",
+          "quantity": 12,
+          "counted_qty": 12
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000049",
+      "item_name": "交流接触器（1211）",
+      "spec": "1211",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 16,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 56,
+          "source_name": "交流接触器（1211）",
+          "location_code": "LOC000007",
+          "quantity": 16,
+          "counted_qty": 16
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000050",
+      "item_name": "交流接触器（2511）",
+      "spec": "2511",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 11,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 60,
+          "source_name": "交流接触器（2511）",
+          "location_code": "LOC000007",
+          "quantity": 11,
+          "counted_qty": 11
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000051",
+      "item_name": "交流接触器（3210）",
+      "spec": "3210",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 64,
+          "source_name": "交流接触器（3210）",
+          "location_code": "LOC000007",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000052",
+      "item_name": "电动球阀(常闭）",
+      "spec": "常闭",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 12,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 68,
+          "source_name": "电动球阀(常闭）",
+          "location_code": "LOC000007",
+          "quantity": 12,
+          "counted_qty": 12
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000053",
+      "item_name": "电动球阀（常开）",
+      "spec": "常开",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 16,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 72,
+          "source_name": "电动球阀（常开）",
+          "location_code": "LOC000007",
+          "quantity": 16,
+          "counted_qty": 16
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000054",
+      "item_name": "电动球阀（铜 6分）",
+      "spec": "铜 6分",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 45,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 76,
+          "source_name": "电动球阀（铜 6分）",
+          "location_code": "LOC000007",
+          "quantity": 45,
+          "counted_qty": 45
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000055",
+      "item_name": "热过载继电器（14-22A)",
+      "spec": "14-22A",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 80,
+          "source_name": "热过载继电器（14-22A)",
+          "location_code": "LOC000007",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000056",
+      "item_name": "时间继电器（JSZ3A-B）",
+      "spec": "JSZ3A-B",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 19,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 84,
+          "source_name": "时间继电器（JSZ3A-B）",
+          "location_code": "LOC000007",
+          "quantity": 19,
+          "counted_qty": 19
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000057",
+      "item_name": "液位继电器（JYB714 220V)",
+      "spec": "JYB714 220V",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 11,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 88,
+          "source_name": "液位继电器（JYB714 220V)",
+          "location_code": "LOC000007",
+          "quantity": 11,
+          "counted_qty": 11
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000058",
+      "item_name": "接线柱（20柱）",
+      "spec": "20柱",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 96,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 92,
+          "source_name": "接线柱（20柱）",
+          "location_code": "LOC000007",
+          "quantity": 96,
+          "counted_qty": 96
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000059",
+      "item_name": "铜内（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 176,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 96,
+          "source_name": "铜内（1寸/DN25）",
+          "location_code": "LOC000007",
+          "quantity": 176,
+          "counted_qty": 176
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000060",
+      "item_name": "铜内（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 136,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 100,
+          "source_name": "铜内（6分/DN20)",
+          "location_code": "LOC000007",
+          "quantity": 136,
+          "counted_qty": 136
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000061",
+      "item_name": "铜内（4分/DN15)",
+      "spec": "4分/DN15",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 222,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 104,
+          "source_name": "铜内（4分/DN15)",
+          "location_code": "LOC000007",
+          "quantity": 222,
+          "counted_qty": 222
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000062",
+      "item_name": "铜弯头（1寸/DN25)",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 88,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 108,
+          "source_name": "铜弯头（1寸/DN25)",
+          "location_code": "LOC000007",
+          "quantity": 88,
+          "counted_qty": 88
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000063",
+      "item_name": "铜弯头（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 83,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 112,
+          "source_name": "铜弯头（6分/DN20)",
+          "location_code": "LOC000007",
+          "quantity": 83,
+          "counted_qty": 83
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000064",
+      "item_name": "铜弯头（4分/DN15）",
+      "spec": "4分/DN15",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 116,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 116,
+          "source_name": "铜弯头（4分/DN15）",
+          "location_code": "LOC000007",
+          "quantity": 116,
+          "counted_qty": 116
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000065",
+      "item_name": "外丝弯头（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 545,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 120,
+          "source_name": "外丝弯头（6分/DN20)",
+          "location_code": "LOC000007",
+          "quantity": 545,
+          "counted_qty": 545
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000066",
+      "item_name": "外丝弯头（4分/DN15）",
+      "spec": "4分/DN15",
+      "location_code": "LOC000007",
+      "location_name": "4号3层",
+      "unit_code": "EA",
+      "qty": 146,
+      "source_rows": [
+        {
+          "source_sheet": "4号3层",
+          "source_row": 124,
+          "source_name": "外丝弯头（4分/DN15）",
+          "location_code": "LOC000007",
+          "quantity": 146,
+          "counted_qty": 146
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000067",
+      "item_name": "卧式油压表（0-1MPA）",
+      "spec": "0-1MPA",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 4,
+          "source_name": "卧式油压表（0-1MPA）",
+          "location_code": "LOC000008",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000068",
+      "item_name": "立式油压表（0-0.6MPA）",
+      "spec": "0-0.6MPA",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 63,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 8,
+          "source_name": "立式油压表（0-0.6MPA）",
+          "location_code": "LOC000008",
+          "quantity": 63,
+          "counted_qty": 63
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000069",
+      "item_name": "立式油压表（0-1MPA）",
+      "spec": "0-1MPA",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 21,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 12,
+          "source_name": "立式油压表（0-1MPA）",
+          "location_code": "LOC000008",
+          "quantity": 21,
+          "counted_qty": 21
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000070",
+      "item_name": "卧式油压表（0-1.6MPA)",
+      "spec": "0-1.6MPA",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 16,
+          "source_name": "卧式油压表（0-1.6MPA)",
+          "location_code": "LOC000008",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000071",
+      "item_name": "面板流量计（1加仑）",
+      "spec": "1加仑",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 20,
+          "source_name": "面板流量计（1加仑）",
+          "location_code": "LOC000008",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000072",
+      "item_name": "面板流量计（2加仑）",
+      "spec": "2加仑",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 18,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 24,
+          "source_name": "面板流量计（2加仑）",
+          "location_code": "LOC000008",
+          "quantity": 18,
+          "counted_qty": 18
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000073",
+      "item_name": "面板流量计（25加仑）",
+      "spec": "25加仑",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 28,
+          "source_name": "面板流量计（25加仑）",
+          "location_code": "LOC000008",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000074",
+      "item_name": "面板流量计（10加仑）",
+      "spec": "10加仑",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 32,
+          "source_name": "面板流量计（10加仑）",
+          "location_code": "LOC000008",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000075",
+      "item_name": "面板流量计（35加仑）",
+      "spec": "35加仑",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 36,
+          "source_name": "面板流量计（35加仑）",
+          "location_code": "LOC000008",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000076",
+      "item_name": "面板流量计（5加仑）",
+      "spec": "5加仑",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 12,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 40,
+          "source_name": "面板流量计（5加仑）",
+          "location_code": "LOC000008",
+          "quantity": 12,
+          "counted_qty": 12
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000077",
+      "item_name": "管道流量计（LZS-15D)",
+      "spec": "LZS-15D",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 44,
+          "source_name": "管道流量计（LZS-15D)",
+          "location_code": "LOC000008",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000078",
+      "item_name": "管道流量计（LZS-20D)",
+      "spec": "LZS-20D",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 48,
+          "source_name": "管道流量计（LZS-20D)",
+          "location_code": "LOC000008",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000079",
+      "item_name": "管道流量计（LZS-25D)",
+      "spec": "LZS-25D",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 52,
+          "source_name": "管道流量计（LZS-25D)",
+          "location_code": "LOC000008",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000080",
+      "item_name": "管道流量计（LZS-40D)",
+      "spec": "LZS-40D",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 56,
+          "source_name": "管道流量计（LZS-40D)",
+          "location_code": "LOC000008",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000081",
+      "item_name": "铜卧式止回阀（DN50）",
+      "spec": "DN50",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 60,
+          "source_name": "铜卧式止回阀（DN50）",
+          "location_code": "LOC000008",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000082",
+      "item_name": "铜卧式止回阀（DN40）",
+      "spec": "DN40",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 15,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 64,
+          "source_name": "铜卧式止回阀（DN40）",
+          "location_code": "LOC000008",
+          "quantity": 15,
+          "counted_qty": 15
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000083",
+      "item_name": "铜卧式止回阀（DN32)",
+      "spec": "DN32",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 18,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 68,
+          "source_name": "铜卧式止回阀（DN32)",
+          "location_code": "LOC000008",
+          "quantity": 18,
+          "counted_qty": 18
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000084",
+      "item_name": "铜卧式止回阀（DN15）",
+      "spec": "DN15",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 69,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 72,
+          "source_name": "铜卧式止回阀（DN15）",
+          "location_code": "LOC000008",
+          "quantity": 69,
+          "counted_qty": 69
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000085",
+      "item_name": "铜电磁阀(1.5寸）",
+      "spec": "1.5寸",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 76,
+          "source_name": "铜电磁阀(1.5寸）",
+          "location_code": "LOC000008",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000086",
+      "item_name": "铜电磁阀（1.2寸）",
+      "spec": "1.2寸",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 80,
+          "source_name": "铜电磁阀（1.2寸）",
+          "location_code": "LOC000008",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000087",
+      "item_name": "铜电磁阀（1寸）",
+      "spec": "1寸",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 84,
+          "source_name": "铜电磁阀（1寸）",
+          "location_code": "LOC000008",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000088",
+      "item_name": "铜电磁阀（6分）",
+      "spec": "6分",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 88,
+          "source_name": "铜电磁阀（6分）",
+          "location_code": "LOC000008",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000089",
+      "item_name": "铜电磁阀（4分）",
+      "spec": "4分",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 92,
+          "source_name": "铜电磁阀（4分）",
+          "location_code": "LOC000008",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000090",
+      "item_name": "不锈钢电磁阀（1.2寸）",
+      "spec": "1.2寸",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 96,
+          "source_name": "不锈钢电磁阀（1.2寸）",
+          "location_code": "LOC000008",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000091",
+      "item_name": "不锈钢电磁阀（1寸)",
+      "spec": "1寸",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 12,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 100,
+          "source_name": "不锈钢电磁阀（1寸)",
+          "location_code": "LOC000008",
+          "quantity": 12,
+          "counted_qty": 12
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000092",
+      "item_name": "不锈钢电磁阀（6分）",
+      "spec": "6分",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 104,
+          "source_name": "不锈钢电磁阀（6分）",
+          "location_code": "LOC000008",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000093",
+      "item_name": "不锈钢电磁阀（4分）",
+      "spec": "4分",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 14,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 108,
+          "source_name": "不锈钢电磁阀（4分）",
+          "location_code": "LOC000008",
+          "quantity": 14,
+          "counted_qty": 14
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000094",
+      "item_name": "立式铜弹簧止回阀（1寸）",
+      "spec": "1寸",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 32,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 112,
+          "source_name": "立式铜弹簧止回阀（1寸）",
+          "location_code": "LOC000008",
+          "quantity": 32,
+          "counted_qty": 32
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000095",
+      "item_name": "立式铜弹簧止回阀（6分）",
+      "spec": "6分",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 68,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 116,
+          "source_name": "立式铜弹簧止回阀（6分）",
+          "location_code": "LOC000008",
+          "quantity": 68,
+          "counted_qty": 68
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000096",
+      "item_name": "立式铜弹簧止回阀（4分）",
+      "spec": "4分",
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 32,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 120,
+          "source_name": "立式铜弹簧止回阀（4分）",
+          "location_code": "LOC000008",
+          "quantity": 32,
+          "counted_qty": 32
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000097",
+      "item_name": "内六角",
+      "spec": null,
+      "location_code": "LOC000008",
+      "location_name": "3号3层",
+      "unit_code": "EA",
+      "qty": 130,
+      "source_rows": [
+        {
+          "source_sheet": "3号3层",
+          "source_row": 124,
+          "source_name": "内六角",
+          "location_code": "LOC000008",
+          "quantity": 130,
+          "counted_qty": 130
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000099",
+      "item_name": "压力传感器（80CM）",
+      "spec": "80CM",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 369,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 4,
+          "source_name": "压力传感器（80CM）",
+          "location_code": "LOC000009",
+          "quantity": 369,
+          "counted_qty": 369
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000100",
+      "item_name": "压力传感器（150CM）",
+      "spec": "150CM",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 130,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 8,
+          "source_name": "压力传感器（150CM）",
+          "location_code": "LOC000009",
+          "quantity": 130,
+          "counted_qty": 130
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000101",
+      "item_name": "波纹管（10CM）",
+      "spec": "10CM",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 53,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 12,
+          "source_name": "波纹管（10CM）",
+          "location_code": "LOC000009",
+          "quantity": 53,
+          "counted_qty": 53
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000102",
+      "item_name": "波纹管（20CM）",
+      "spec": "20CM",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 42,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 16,
+          "source_name": "波纹管（20CM）",
+          "location_code": "LOC000009",
+          "quantity": 42,
+          "counted_qty": 42
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000103",
+      "item_name": "三圈生料带",
+      "spec": null,
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 160,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 20,
+          "source_name": "三圈生料带",
+          "location_code": "LOC000009",
+          "quantity": 160,
+          "counted_qty": 160
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000104",
+      "item_name": "杀菌灯卡箍",
+      "spec": null,
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 353,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 24,
+          "source_name": "杀菌灯卡箍",
+          "location_code": "LOC000009",
+          "quantity": 353,
+          "counted_qty": 353
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000105",
+      "item_name": "不锈钢三通",
+      "spec": null,
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 604,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 28,
+          "source_name": "不锈钢三通",
+          "location_code": "LOC000009",
+          "quantity": 604,
+          "counted_qty": 604
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000106",
+      "item_name": "不锈钢负压阀",
+      "spec": null,
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 224,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 32,
+          "source_name": "不锈钢负压阀",
+          "location_code": "LOC000009",
+          "quantity": 224,
+          "counted_qty": 224
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000107",
+      "item_name": "塑料堵帽（4分）",
+      "spec": "4分",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 42,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 36,
+          "source_name": "塑料堵帽（4分）",
+          "location_code": "LOC000009",
+          "quantity": 42,
+          "counted_qty": 42
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000108",
+      "item_name": "不锈钢对丝（1寸/DN25)",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 86,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 40,
+          "source_name": "不锈钢对丝（1寸/DN25)",
+          "location_code": "LOC000009",
+          "quantity": 86,
+          "counted_qty": 86
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000109",
+      "item_name": "不锈钢对丝（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 102,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 44,
+          "source_name": "不锈钢对丝（6分/DN20)",
+          "location_code": "LOC000009",
+          "quantity": 102,
+          "counted_qty": 102
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000110",
+      "item_name": "不锈钢对丝（4分/DN15)",
+      "spec": "4分/DN15",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 206,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 48,
+          "source_name": "不锈钢对丝（4分/DN15)",
+          "location_code": "LOC000009",
+          "quantity": 206,
+          "counted_qty": 206
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000111",
+      "item_name": "不锈钢外丝弯头（4分）",
+      "spec": "4分",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 180,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 52,
+          "source_name": "不锈钢外丝弯头（4分)",
+          "location_code": "LOC000009",
+          "quantity": 180,
+          "counted_qty": 180
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000112",
+      "item_name": "不锈钢堵帽（1寸）",
+      "spec": "1寸",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 91,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 56,
+          "source_name": "不锈钢堵帽（1寸）",
+          "location_code": "LOC000009",
+          "quantity": 91,
+          "counted_qty": 91
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000113",
+      "item_name": "不锈钢堵帽（4分）",
+      "spec": "4分",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 207,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 60,
+          "source_name": "不锈钢堵帽（4分）",
+          "location_code": "LOC000009",
+          "quantity": 207,
+          "counted_qty": 207
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000114",
+      "item_name": "铜闸阀（1.5寸/DN40)",
+      "spec": "1.5寸/DN40",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 64,
+          "source_name": "铜闸阀（1.5寸/DN40)",
+          "location_code": "LOC000009",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000115",
+      "item_name": "铜闸阀（1寸/DN25)",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 21,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 68,
+          "source_name": "铜闸阀（1寸/DN25)",
+          "location_code": "LOC000009",
+          "quantity": 21,
+          "counted_qty": 21
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000116",
+      "item_name": "铜闸阀（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 27,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 72,
+          "source_name": "铜闸阀（6分/DN20)",
+          "location_code": "LOC000009",
+          "quantity": 27,
+          "counted_qty": 27
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000117",
+      "item_name": "铜闸阀（4分/DN15)",
+      "spec": "4分/DN15",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 30,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 76,
+          "source_name": "铜闸阀（4分/DN15)",
+          "location_code": "LOC000009",
+          "quantity": 30,
+          "counted_qty": 30
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000118",
+      "item_name": "弹簧式安全阀（4寸6个压）",
+      "spec": "4寸6个压",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 38,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 80,
+          "source_name": "弹簧式安全阀（4寸6个压）",
+          "location_code": "LOC000009",
+          "quantity": 38,
+          "counted_qty": 38
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000119",
+      "item_name": "弹簧式安全阀（4寸4个压）",
+      "spec": "4寸4个压",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 51,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 84,
+          "source_name": "弹簧式安全阀（4寸4个压）",
+          "location_code": "LOC000009",
+          "quantity": 51,
+          "counted_qty": 51
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000120",
+      "item_name": "弹簧式安全阀（1寸4个压）",
+      "spec": "1寸4个压",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 14,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 88,
+          "source_name": "弹簧式安全阀（1寸4个压）",
+          "location_code": "LOC000009",
+          "quantity": 14,
+          "counted_qty": 14
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000121",
+      "item_name": "弹簧式安全阀（1寸6个压）",
+      "spec": "1寸6个压",
+      "location_code": "LOC000009",
+      "location_name": "3号2层",
+      "unit_code": "EA",
+      "qty": 49,
+      "source_rows": [
+        {
+          "source_sheet": "3号2层",
+          "source_row": 92,
+          "source_name": "弹簧式安全阀（1寸6个压）",
+          "location_code": "LOC000009",
+          "quantity": 49,
+          "counted_qty": 49
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000122",
+      "item_name": "杀菌灯套管（30W）",
+      "spec": "30W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 18,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 4,
+          "source_name": "杀菌灯套管（30W）",
+          "location_code": "LOC000010",
+          "quantity": 18,
+          "counted_qty": 18
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000123",
+      "item_name": "杀菌灯灯管（30W）",
+      "spec": "30W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 15,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 8,
+          "source_name": "杀菌灯灯管（30W）",
+          "location_code": "LOC000010",
+          "quantity": 15,
+          "counted_qty": 15
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000124",
+      "item_name": "杀菌灯套管（25W）",
+      "spec": "25W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 12,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 12,
+          "source_name": "杀菌灯套管（25W）",
+          "location_code": "LOC000010",
+          "quantity": 12,
+          "counted_qty": 12
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000125",
+      "item_name": "杀菌灯灯管（25W）",
+      "spec": "25W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 16,
+          "source_name": "杀菌灯灯管（25W）",
+          "location_code": "LOC000010",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000126",
+      "item_name": "杀菌灯灯管（80W）",
+      "spec": "80W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 20,
+          "source_name": "杀菌灯灯管（80W）",
+          "location_code": "LOC000010",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000127",
+      "item_name": "杀菌灯套管（16W）",
+      "spec": "16W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 24,
+          "source_name": "杀菌灯套管（16W）",
+          "location_code": "LOC000010",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000128",
+      "item_name": "杀菌灯灯管（16W）",
+      "spec": "16W",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 28,
+          "source_name": "杀菌灯灯管（16W）",
+          "location_code": "LOC000010",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000129",
+      "item_name": "正反洗超滤（3方）",
+      "spec": "3方",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 32,
+          "source_name": "正反洗超滤（3方）",
+          "location_code": "LOC000010",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000130",
+      "item_name": "正反洗超滤（5方）",
+      "spec": "5方",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 36,
+          "source_name": "正反洗超滤（5方）",
+          "location_code": "LOC000010",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000131",
+      "item_name": "精密过滤器（3*20）",
+      "spec": "3*20",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "7号1层",
+          "source_row": 40,
+          "source_name": "精密过滤器（3*20）",
+          "location_code": "LOC000010",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000132",
+      "item_name": "杀菌灯（30W带电源）",
+      "spec": "30W带电源",
+      "location_code": "LOC000011",
+      "location_name": "7号2层",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 4,
+          "source_name": "杀菌灯（30W带电源）",
+          "location_code": "LOC000011",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000133",
+      "item_name": "杀菌灯（30W无电源）",
+      "spec": "30W无电源",
+      "location_code": "LOC000011",
+      "location_name": "7号2层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 8,
+          "source_name": "杀菌灯（30W无电源）",
+          "location_code": "LOC000011",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000134",
+      "item_name": "杀菌灯（25W）",
+      "spec": "25W",
+      "location_code": "LOC000011",
+      "location_name": "7号2层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 12,
+          "source_name": "杀菌灯（25W）",
+          "location_code": "LOC000011",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000135",
+      "item_name": "杀菌灯（55W）",
+      "spec": "55W",
+      "location_code": "LOC000011",
+      "location_name": "7号2层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 16,
+          "source_name": "杀菌灯（55W）",
+          "location_code": "LOC000011",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000136",
+      "item_name": "杀菌灯（80W）",
+      "spec": "80W",
+      "location_code": "LOC000011",
+      "location_name": "7号2层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 20,
+          "source_name": "杀菌灯（80W）",
+          "location_code": "LOC000011",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000137",
+      "item_name": "自动冲洗（3方）",
+      "spec": "3方",
+      "location_code": "LOC000010",
+      "location_name": "7号1层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 24,
+          "source_name": "自动冲洗（3方）",
+          "location_code": "LOC000011",
+          "quantity": 2,
+          "counted_qty": 2
+        },
+        {
+          "source_sheet": "7号1层",
+          "source_row": 44,
+          "source_name": "3方自动冲洗",
+          "location_code": "LOC000010",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000138",
+      "item_name": "精密过滤器（5*20）",
+      "spec": "5*20",
+      "location_code": "LOC000011",
+      "location_name": "7号2层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "7号2层",
+          "source_row": 28,
+          "source_name": "精密过滤器（5*20）",
+          "location_code": "LOC000011",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000139",
+      "item_name": "带阀头超滤（5方）",
+      "spec": "5方",
+      "location_code": "LOC000012",
+      "location_name": "7号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "7号3层",
+          "source_row": 4,
+          "source_name": "带阀头超滤（5方）",
+          "location_code": "LOC000012",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000140",
+      "item_name": "袋式过滤器-1",
+      "spec": null,
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 56,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 4,
+          "source_name": "袋式过滤器-1",
+          "location_code": "LOC000013",
+          "quantity": 56,
+          "counted_qty": 56
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000141",
+      "item_name": "1号过滤袋（25微米）",
+      "spec": "25微米",
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 155,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 8,
+          "source_name": "1号过滤袋（25微米）",
+          "location_code": "LOC000013",
+          "quantity": 155,
+          "counted_qty": 155
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000142",
+      "item_name": "2号过滤袋（25微米）",
+      "spec": "25微米",
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 12,
+          "source_name": "2号过滤袋（25微米）",
+          "location_code": "LOC000013",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000143",
+      "item_name": "1号过滤袋（100微米）",
+      "spec": "100微米",
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 16,
+          "source_name": "1号过滤袋（100微米）",
+          "location_code": "LOC000013",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000144",
+      "item_name": "1号过滤袋（5微米）",
+      "spec": "5微米",
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 20,
+          "source_name": "1号过滤袋（5微米）",
+          "location_code": "LOC000013",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000145",
+      "item_name": "1号过滤袋（40微米）",
+      "spec": "40微米",
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 24,
+          "source_name": "1号过滤袋（40微米）",
+          "location_code": "LOC000013",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000146",
+      "item_name": "1号过滤袋（200微米）",
+      "spec": "200微米",
+      "location_code": "LOC000013",
+      "location_name": "8号1层",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "8号1层",
+          "source_row": 28,
+          "source_name": "1号过滤袋（200微米）",
+          "location_code": "LOC000013",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000147",
+      "item_name": "超滤过滤器（3方）",
+      "spec": "3方",
+      "location_code": "LOC000014",
+      "location_name": "8号2层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "8号2层",
+          "source_row": 4,
+          "source_name": "超滤过滤器（3方）",
+          "location_code": "LOC000014",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000149",
+      "item_name": "滤芯（大胖蓝透）",
+      "spec": "大胖蓝透",
+      "location_code": "LOC000015",
+      "location_name": "8号3层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "8号3层",
+          "source_row": 4,
+          "source_name": "滤芯（大胖蓝透）",
+          "location_code": "LOC000015",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000150",
+      "item_name": "PP棉（20寸5微米）",
+      "spec": "20寸5微米",
+      "location_code": "LOC000016",
+      "location_name": "9号1层",
+      "unit_code": "EA",
+      "qty": 277,
+      "source_rows": [
+        {
+          "source_sheet": "9号1层",
+          "source_row": 4,
+          "source_name": "PP棉（20寸5微米）",
+          "location_code": "LOC000016",
+          "quantity": 277,
+          "counted_qty": 277
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000151",
+      "item_name": "超滤膜（5方）",
+      "spec": "5方",
+      "location_code": "LOC000016",
+      "location_name": "9号1层",
+      "unit_code": "EA",
+      "qty": 22,
+      "source_rows": [
+        {
+          "source_sheet": "9号1层",
+          "source_row": 8,
+          "source_name": "超滤膜（5方）",
+          "location_code": "LOC000016",
+          "quantity": 22,
+          "counted_qty": 22
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000152",
+      "item_name": "超滤膜（3方）",
+      "spec": "3方",
+      "location_code": "LOC000016",
+      "location_name": "9号1层",
+      "unit_code": "EA",
+      "qty": 27,
+      "source_rows": [
+        {
+          "source_sheet": "9号1层",
+          "source_row": 12,
+          "source_name": "超滤膜（3方）",
+          "location_code": "LOC000016",
+          "quantity": 27,
+          "counted_qty": 27
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000153",
+      "item_name": "反渗透膜（ULP31-4040）",
+      "spec": "ULP31-4040",
+      "location_code": "LOC000016",
+      "location_name": "9号1层",
+      "unit_code": "EA",
+      "qty": 22,
+      "source_rows": [
+        {
+          "source_sheet": "9号1层",
+          "source_row": 16,
+          "source_name": "反渗透膜元件（ULP31-4040）",
+          "location_code": "LOC000016",
+          "quantity": 22,
+          "counted_qty": 22
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000154",
+      "item_name": "超大通量膜（XLE4040-HF）",
+      "spec": "XLE4040-HF",
+      "location_code": "LOC000016",
+      "location_name": "9号1层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "9号1层",
+          "source_row": 20,
+          "source_name": "超大通量膜（XLE4040-HF）",
+          "location_code": "LOC000016",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000155",
+      "item_name": "超大通量膜（ULP4040-FR）",
+      "spec": "ULP4040-FR",
+      "location_code": "LOC000016",
+      "location_name": "9号1层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "9号1层",
+          "source_row": 24,
+          "source_name": "超大通量膜（ULP4040-FR）",
+          "location_code": "LOC000016",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000156",
+      "item_name": "不锈钢膜壳",
+      "spec": null,
+      "location_code": "LOC000017",
+      "location_name": "9号2层",
+      "unit_code": "EA",
+      "qty": 21,
+      "source_rows": [
+        {
+          "source_sheet": "9号2层",
+          "source_row": 4,
+          "source_name": "不锈钢膜壳",
+          "location_code": "LOC000017",
+          "quantity": 21,
+          "counted_qty": 21
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000157",
+      "item_name": "反渗透膜（ULP31-4021)",
+      "spec": "ULP31-4021",
+      "location_code": "LOC000017",
+      "location_name": "9号2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "9号2层",
+          "source_row": 8,
+          "source_name": "反渗透膜（ULP31-4021)",
+          "location_code": "LOC000017",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000158",
+      "item_name": "反渗透膜（ULP21-4021）",
+      "spec": "ULP21-4021",
+      "location_code": "LOC000017",
+      "location_name": "9号2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "9号2层",
+          "source_row": 12,
+          "source_name": "反渗透膜（ULP21-4021）",
+          "location_code": "LOC000017",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000159",
+      "item_name": "下布水器",
+      "spec": null,
+      "location_code": "LOC000017",
+      "location_name": "9号2层",
+      "unit_code": "EA",
+      "qty": 27,
+      "source_rows": [
+        {
+          "source_sheet": "9号2层",
+          "source_row": 16,
+          "source_name": "下布水器",
+          "location_code": "LOC000017",
+          "quantity": 27,
+          "counted_qty": 27
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000160",
+      "item_name": "上布水器",
+      "spec": null,
+      "location_code": "LOC000017",
+      "location_name": "9号2层",
+      "unit_code": "EA",
+      "qty": 23,
+      "source_rows": [
+        {
+          "source_sheet": "9号2层",
+          "source_row": 20,
+          "source_name": "上布水器",
+          "location_code": "LOC000017",
+          "quantity": 23,
+          "counted_qty": 23
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000161",
+      "item_name": "PP棉大胖（20寸）",
+      "spec": "20寸",
+      "location_code": "LOC000018",
+      "location_name": "9号3层",
+      "unit_code": "EA",
+      "qty": 37,
+      "source_rows": [
+        {
+          "source_sheet": "9号3层",
+          "source_row": 4,
+          "source_name": "PP棉大胖（20寸）",
+          "location_code": "LOC000018",
+          "quantity": 37,
+          "counted_qty": 37
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000162",
+      "item_name": "活性炭大胖",
+      "spec": null,
+      "location_code": "LOC000018",
+      "location_name": "9号3层",
+      "unit_code": "EA",
+      "qty": 11,
+      "source_rows": [
+        {
+          "source_sheet": "9号3层",
+          "source_row": 8,
+          "source_name": "活性炭大胖",
+          "location_code": "LOC000018",
+          "quantity": 11,
+          "counted_qty": 11
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000163",
+      "item_name": "阀头（117Q1中文）",
+      "spec": "117Q1中文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 4,
+          "source_name": "阀头（117Q1中文）",
+          "location_code": "LOC000019",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000164",
+      "item_name": "阀头（117Q1英文）",
+      "spec": "117Q1英文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 8,
+          "source_name": "阀头（117Q1英文）",
+          "location_code": "LOC000019",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000165",
+      "item_name": "阀头（117Q1欧标英文）",
+      "spec": "117Q1欧标英文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 12,
+          "source_name": "阀头（117Q1欧标英文）",
+          "location_code": "LOC000019",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000167",
+      "item_name": "阀头（71Q1英文）",
+      "spec": "71Q1英文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 20,
+          "source_name": "阀头（71Q1英文）",
+          "location_code": "LOC000019",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000168",
+      "item_name": "阀头（67Q1中文）",
+      "spec": "67Q1中文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 24,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 24,
+          "source_name": "阀头（67Q1中文）",
+          "location_code": "LOC000019",
+          "quantity": 24,
+          "counted_qty": 24
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000169",
+      "item_name": "阀头（67Q1英文）",
+      "spec": "67Q1英文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 28,
+          "source_name": "阀头（67Q1英文）",
+          "location_code": "LOC000019",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000170",
+      "item_name": "阀头（116Q1中文）",
+      "spec": "116Q1中文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 32,
+          "source_name": "阀头（116Q1中文）",
+          "location_code": "LOC000019",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000171",
+      "item_name": "阀头（116Q1英文）",
+      "spec": "116Q1英文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 36,
+          "source_name": "阀头（116Q1英文）",
+          "location_code": "LOC000019",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000172",
+      "item_name": "阀头（F65P1中文）",
+      "spec": "F65P1中文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 40,
+          "source_name": "阀头（F65P1中文）",
+          "location_code": "LOC000019",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000173",
+      "item_name": "阀头（67B1-A)",
+      "spec": "67B1-A",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 44,
+          "source_name": "阀头（67B1-A)",
+          "location_code": "LOC000019",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000174",
+      "item_name": "阀头（N75Q1中文）",
+      "spec": "N75Q1中文",
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 48,
+          "source_name": "阀头（N75Q1中文）",
+          "location_code": "LOC000019",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000175",
+      "item_name": "细丝压力表",
+      "spec": null,
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 145,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 52,
+          "source_name": "细丝压力表",
+          "location_code": "LOC000019",
+          "quantity": 145,
+          "counted_qty": 145
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000176",
+      "item_name": "粗丝压力表",
+      "spec": null,
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 100,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 56,
+          "source_name": "粗丝压力表",
+          "location_code": "LOC000019",
+          "quantity": 100,
+          "counted_qty": 100
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000177",
+      "item_name": "力夫高压开关",
+      "spec": null,
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 32,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 60,
+          "source_name": "力夫高压开关",
+          "location_code": "LOC000019",
+          "quantity": 32,
+          "counted_qty": 32
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000178",
+      "item_name": "微电脑水泵压力控制器",
+      "spec": null,
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 17,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 64,
+          "source_name": "微电脑水泵压力控制器",
+          "location_code": "LOC000019",
+          "quantity": 17,
+          "counted_qty": 17
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000179",
+      "item_name": "电接点压力表",
+      "spec": null,
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 43,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 68,
+          "source_name": "电接点压力表",
+          "location_code": "LOC000019",
+          "quantity": 43,
+          "counted_qty": 43
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000180",
+      "item_name": "新界(PLD2-11 220V）",
+      "spec": "PLD2-11 220V",
+      "location_code": "LOC000020",
+      "location_name": "11号1层",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "11号1层",
+          "source_row": 4,
+          "source_name": "新界(PLD2-11 220V）",
+          "location_code": "LOC000020",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000180",
+      "item_name": "新界(PLD2-11 220V）",
+      "spec": "PLD2-11 220V",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道拆封水泵",
+          "source_row": 28,
+          "source_name": "新界PLD2-11",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000181",
+      "item_name": "新界（BWI4-4 380V)",
+      "spec": "BWI4-4 380V",
+      "location_code": "LOC000020",
+      "location_name": "11号1层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "11号1层",
+          "source_row": 8,
+          "source_name": "新界（BWI4-4 380V)",
+          "location_code": "LOC000020",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000182",
+      "item_name": "新界（BMI4-4 220V)",
+      "spec": "BMI4-4 220V",
+      "location_code": "LOC000020",
+      "location_name": "11号1层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "11号1层",
+          "source_row": 12,
+          "source_name": "新界（BMI4-4 220V)",
+          "location_code": "LOC000020",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000183",
+      "item_name": "新界（PLD2-9 220V)",
+      "spec": "PLD2-9 220V",
+      "location_code": "LOC000020",
+      "location_name": "11号1层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "11号1层",
+          "source_row": 16,
+          "source_name": "新界（PLD2-9 220V)",
+          "location_code": "LOC000020",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000184",
+      "item_name": "1665玻璃钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000020",
+      "location_name": "11号1层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "11号1层",
+          "source_row": 20,
+          "source_name": "1665玻璃钢滤罐",
+          "location_code": "LOC000020",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000185",
+      "item_name": "日井井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+      "spec": "90QJ2-125/26S-1.5DY单相不锈钢",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 4,
+          "source_name": "井用潜水泵（90QJ2-125/26S-1.5DY单相不锈钢）",
+          "location_code": "LOC000021",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000186",
+      "item_name": "日井井用潜水泵（90QJ2-125/26-1.5DY单相）",
+      "spec": "90QJ2-125/26-1.5DY单相",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 8,
+          "source_name": "井用潜水泵（90QJ2-125/26-1.5DY单相）",
+          "location_code": "LOC000021",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000187",
+      "item_name": "日井井用潜水泵（90QJ2-85/19S-1.1DY单相不锈钢）",
+      "spec": "90QJ2-85/19S-1.1DY单相不锈钢",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 12,
+          "source_name": "井用潜水泵（90QJ2-85/19S-1.1DY单相不锈钢）",
+          "location_code": "LOC000021",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000188",
+      "item_name": "日井井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+      "spec": "90QJ2-45/11S-0.55DY单相不锈钢",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 16,
+          "source_name": "井用潜水泵（90QJ2-45/11S-0.55DY单相不锈钢）",
+          "location_code": "LOC000021",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000189",
+      "item_name": "日井井用潜水泵（90QJ2-45/11-0.55DY单相）",
+      "spec": "90QJ2-45/11-0.55DY单相",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 20,
+          "source_name": "井用潜水泵（90QJ2-45/11-0.55DY单相）",
+          "location_code": "LOC000021",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000190",
+      "item_name": "日井井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+      "spec": "90QJ2-60/14S-0.75DY单相不锈钢",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 24,
+          "source_name": "井用潜水泵（90QJ2-60/14S-0.75DY单相不锈钢）",
+          "location_code": "LOC000021",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000191",
+      "item_name": "日井井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+      "spec": "90QJ2-85/20S-1.1DY单相不锈钢",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 28,
+          "source_name": "井用潜水泵（90QJ2-85/20S-1.1DY单相不锈钢）",
+          "location_code": "LOC000021",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000192",
+      "item_name": "日井井用潜水泵（90QJ2-85/20-1.1DY单相）",
+      "spec": "90QJ2-85/20-1.1DY单相",
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 32,
+          "source_name": "井用潜水泵（90QJ2-85/20-1.1DY单相）",
+          "location_code": "LOC000021",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000193",
+      "item_name": "0835原色滤瓶",
+      "spec": null,
+      "location_code": "LOC000022",
+      "location_name": "11号3层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "11号3层",
+          "source_row": 4,
+          "source_name": "0835原色滤罐",
+          "location_code": "LOC000022",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000194",
+      "item_name": "0844玻璃钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000022",
+      "location_name": "11号3层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "11号3层",
+          "source_row": 8,
+          "source_name": "0844玻璃钢滤罐",
+          "location_code": "LOC000022",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000195",
+      "item_name": "0844不锈钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000022",
+      "location_name": "11号3层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "11号3层",
+          "source_row": 12,
+          "source_name": "0844不锈钢滤罐",
+          "location_code": "LOC000022",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000196",
+      "item_name": "1252玻璃钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000022",
+      "location_name": "11号3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "11号3层",
+          "source_row": 16,
+          "source_name": "1252玻璃钢滤罐",
+          "location_code": "LOC000022",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000197",
+      "item_name": "新界水泵（PLD2-7 220V）",
+      "spec": "PLD2-7 220V",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 4,
+          "source_name": "新界水泵（PLD2-7 220V）",
+          "location_code": "LOC000023",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000197",
+      "item_name": "新界水泵（PLD2-7 220V）",
+      "spec": "PLD2-7 220V",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道拆封水泵",
+          "source_row": 24,
+          "source_name": "新界PLD2-7",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000198",
+      "item_name": "新界不锈钢卧式多级离心泵（BW4-4)",
+      "spec": "BW4-4",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 8,
+          "source_name": "不锈钢卧式多级离心泵（BW4-4)",
+          "location_code": "LOC000023",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000199",
+      "item_name": "新界不锈钢立式多级离心泵（BLZ-15S）",
+      "spec": "BLZ-15S",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 12,
+          "source_name": "不锈钢立式多级离心泵（BLZ-15S)",
+          "location_code": "LOC000023",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000200",
+      "item_name": "新界不锈钢立式多级离心泵（BLZ-18S)",
+      "spec": "BLZ-18S",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 16,
+          "source_name": "不锈钢立式多级离心泵（BLZ-18S)",
+          "location_code": "LOC000023",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000201",
+      "item_name": "新界水泵（BWI4-5  380V）",
+      "spec": "BWI4-5  380V",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 20,
+          "source_name": "新界水泵（BWI4-5  380V）",
+          "location_code": "LOC000023",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000202",
+      "item_name": "海兰霸（100QJ4-64/12-1.1）",
+      "spec": "100QJ4-64/12-1.1",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 24,
+          "source_name": "海兰霸（100QJ4-64/12-1.1）",
+          "location_code": "LOC000023",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000203",
+      "item_name": "手动阀头（F56A1-51104）",
+      "spec": "F56A1-51104",
+      "location_code": "LOC000024",
+      "location_name": "13号1层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "13号1层",
+          "source_row": 4,
+          "source_name": "手动阀头（F56A1-51104）",
+          "location_code": "LOC000024",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000204",
+      "item_name": "手动阀头（F56E1-5110Z-2）",
+      "spec": "F56E1-5110Z-2",
+      "location_code": "LOC000024",
+      "location_name": "13号1层",
+      "unit_code": "EA",
+      "qty": 19,
+      "source_rows": [
+        {
+          "source_sheet": "13号1层",
+          "source_row": 8,
+          "source_name": "手动阀头（F56E1-2  5110Z-2）",
+          "location_code": "LOC000024",
+          "quantity": 19,
+          "counted_qty": 19
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000205",
+      "item_name": "净泽泉家用反渗透纯水机",
+      "spec": null,
+      "location_code": "LOC000024",
+      "location_name": "13号1层",
+      "unit_code": "EA",
+      "qty": 9,
+      "source_rows": [
+        {
+          "source_sheet": "13号1层",
+          "source_row": 12,
+          "source_name": "净泽泉家用反渗透纯水机",
+          "location_code": "LOC000024",
+          "quantity": 9,
+          "counted_qty": 9
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000206",
+      "item_name": "7寸反渗透智能控制系统",
+      "spec": null,
+      "location_code": "LOC000024",
+      "location_name": "13号1层",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "13号1层",
+          "source_row": 16,
+          "source_name": "7寸反渗透智能控制系统",
+          "location_code": "LOC000024",
+          "quantity": 10,
+          "counted_qty": 10
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000207",
+      "item_name": "智能控制面板",
+      "spec": null,
+      "location_code": "LOC000024",
+      "location_name": "13号1层",
+      "unit_code": "EA",
+      "qty": 32,
+      "source_rows": [
+        {
+          "source_sheet": "13号1层",
+          "source_row": 20,
+          "source_name": "智能控制面板",
+          "location_code": "LOC000024",
+          "quantity": 32,
+          "counted_qty": 32
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000208",
+      "item_name": "4.3寸反渗透面板",
+      "spec": null,
+      "location_code": "LOC000024",
+      "location_name": "13号1层",
+      "unit_code": "EA",
+      "qty": 24,
+      "source_rows": [
+        {
+          "source_sheet": "13号1层",
+          "source_row": 24,
+          "source_name": "4.3寸反渗透面板",
+          "location_code": "LOC000024",
+          "quantity": 24,
+          "counted_qty": 24
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000209",
+      "item_name": "1265不锈钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000025",
+      "location_name": "13号2+3层",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "13号2+3层",
+          "source_row": 4,
+          "source_name": "1265不锈钢滤罐",
+          "location_code": "LOC000025",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000210",
+      "item_name": "1465玻璃钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000025",
+      "location_name": "13号2+3层",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "13号2+3层",
+          "source_row": 8,
+          "source_name": "1465玻璃钢滤罐",
+          "location_code": "LOC000025",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000211",
+      "item_name": "1054不锈钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000025",
+      "location_name": "13号2+3层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "13号2+3层",
+          "source_row": 12,
+          "source_name": "1054不锈钢滤罐",
+          "location_code": "LOC000025",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000212",
+      "item_name": "1265玻璃钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000025",
+      "location_name": "13号2+3层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "13号2+3层",
+          "source_row": 16,
+          "source_name": "1265玻璃钢滤罐",
+          "location_code": "LOC000025",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000213",
+      "item_name": "1465不锈钢滤瓶",
+      "spec": null,
+      "location_code": "LOC000025",
+      "location_name": "13号2+3层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "13号2+3层",
+          "source_row": 20,
+          "source_name": "1465不锈钢滤罐",
+          "location_code": "LOC000025",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000214",
+      "item_name": "日井200W全自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 4,
+          "source_name": "日井200W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000215",
+      "item_name": "日井800W标准自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 10,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 8,
+          "source_name": "日井800W标准自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 9,
+          "counted_qty": 9
+        },
+        {
+          "source_sheet": "过道拆封水泵",
+          "source_row": 8,
+          "source_name": "日井800W标准自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000216",
+      "item_name": "日井800W全自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 12,
+          "source_name": "日井800W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 3,
+          "counted_qty": 3
+        },
+        {
+          "source_sheet": "过道拆封水泵",
+          "source_row": 20,
+          "source_name": "日井800W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000217",
+      "item_name": "日井600W全自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 16,
+          "source_name": "日井600W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000218",
+      "item_name": "日井1500W标准自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 20,
+          "source_name": "日井1500W标准自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000220",
+      "item_name": "日井400W全自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 28,
+          "source_name": "日井400W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000221",
+      "item_name": "日井300W全自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 32,
+          "source_name": "日井300W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000222",
+      "item_name": "日井600W标准自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 11,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 36,
+          "source_name": "日井600W标准自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 9,
+          "counted_qty": 9
+        },
+        {
+          "source_sheet": "过道拆封水泵",
+          "source_row": 4,
+          "source_name": "日井600W标准自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000223",
+      "item_name": "日井RJM600SA冷热水不锈钢自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 40,
+          "source_name": "RJM600SA冷热水不锈钢自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000224",
+      "item_name": "日井RJM800SA冷热水不锈钢自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 44,
+          "source_name": "RJM800SA冷热水不锈钢自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000225",
+      "item_name": "日井W400永磁变频不锈钢多级离心泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 48,
+          "source_name": "W400永磁变频不锈钢多级离心泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000226",
+      "item_name": "日井RJT4-40H不锈钢多级离心泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵",
+          "source_row": 52,
+          "source_name": "RJT4-40H不锈钢多级离心泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000227",
+      "item_name": "日井RSA70-600A不锈钢自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 4,
+          "source_name": "RSA70-600SA不锈钢自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000228",
+      "item_name": "日井RSA80-800A不锈钢自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 8,
+          "source_name": "RSA80-800SA不锈钢自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000229",
+      "item_name": "日井R2-20永磁变频增压泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 12,
+          "source_name": "R2-20永磁变频增压泵",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000230",
+      "item_name": "日井R2-30永磁变频增压泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 16,
+          "source_name": "R2-30永磁变频增压泵",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000231",
+      "item_name": "日井1WZB45-802I恒压变频泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 20,
+          "source_name": "1WZB45-802I恒压变频泵",
+          "location_code": "LOC000026",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000232",
+      "item_name": "日井1WZB40-602I恒压变频泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 24,
+          "source_name": "1WZB40-602I恒压变频泵",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000233",
+      "item_name": "日井1WZB35-402I恒压变频泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 28,
+          "source_name": "1WZB35-402I恒压变频泵",
+          "location_code": "LOC000026",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000234",
+      "item_name": "日井1.5WZB60-1500J恒压变频泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 32,
+          "source_name": "1.5WZB60-1500J恒压变频泵",
+          "location_code": "LOC000026",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000235",
+      "item_name": "日井1000W标准自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 36,
+          "source_name": "日井1000W标准自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000236",
+      "item_name": "日井1000W全自动自吸泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 8,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 40,
+          "source_name": "日井1000W全自动自吸泵",
+          "location_code": "LOC000026",
+          "quantity": 8,
+          "counted_qty": 8
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000237",
+      "item_name": "日井RJ4-40H不锈钢多级离心泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 44,
+          "source_name": "RJ4-40H不锈钢多级离心泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000238",
+      "item_name": "日井RJ3-301恒压变频多级离心泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 48,
+          "source_name": "RJ3-301恒压变频多级离心泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000239",
+      "item_name": "日井RJ5-401恒压变频多级离心泵",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 52,
+          "source_name": "RJ5-401恒压变频多级离心泵",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000240",
+      "item_name": "反冲洗袋式过滤袋",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 56,
+          "source_name": "反冲洗袋式过滤袋",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000241",
+      "item_name": "三相压力开关",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 87,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 60,
+          "source_name": "三项压力开关",
+          "location_code": "LOC000026",
+          "quantity": 87,
+          "counted_qty": 87
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000243",
+      "item_name": "补气止回阀（不锈钢1寸）",
+      "spec": "不锈钢1寸",
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 19,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 24,
+          "source_name": "补气止回阀（不锈钢1寸）",
+          "location_code": "LOC000005",
+          "quantity": 19,
+          "counted_qty": 19
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000244",
+      "item_name": "补气止回阀（铜1寸）",
+      "spec": "铜1寸",
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 28,
+          "source_name": "补气止回阀（铜1寸）",
+          "location_code": "LOC000005",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000245",
+      "item_name": "补气止回阀（铜6分）",
+      "spec": "铜6分",
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 32,
+          "source_name": "补气止回阀（铜6分）",
+          "location_code": "LOC000005",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000246",
+      "item_name": "1寸浮球",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 11,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 36,
+          "source_name": "1寸浮球",
+          "location_code": "LOC000005",
+          "quantity": 11,
+          "counted_qty": 11
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000247",
+      "item_name": "6分浮球",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 12,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 40,
+          "source_name": "6分浮球",
+          "location_code": "LOC000005",
+          "quantity": 12,
+          "counted_qty": 12
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000248",
+      "item_name": "4分浮球",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 7,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 44,
+          "source_name": "4分浮球",
+          "location_code": "LOC000005",
+          "quantity": 7,
+          "counted_qty": 7
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000249",
+      "item_name": "C8呼吸器",
+      "spec": null,
+      "location_code": "LOC000005",
+      "location_name": "4号1层",
+      "unit_code": "EA",
+      "qty": 9,
+      "source_rows": [
+        {
+          "source_sheet": "4号1层",
+          "source_row": 48,
+          "source_name": "C8呼吸器",
+          "location_code": "LOC000005",
+          "quantity": 9,
+          "counted_qty": 9
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000250",
+      "item_name": "白色漏斗",
+      "spec": null,
+      "location_code": "LOC000015",
+      "location_name": "8号3层",
+      "unit_code": "EA",
+      "qty": 13,
+      "source_rows": [
+        {
+          "source_sheet": "8号3层",
+          "source_row": 8,
+          "source_name": "白色漏斗",
+          "location_code": "LOC000015",
+          "quantity": 13,
+          "counted_qty": 13
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000251",
+      "item_name": "PP棉（40寸 5微米）",
+      "spec": "40寸 5微米",
+      "location_code": "LOC000018",
+      "location_name": "9号3层",
+      "unit_code": "EA",
+      "qty": 20,
+      "source_rows": [
+        {
+          "source_sheet": "9号3层",
+          "source_row": 12,
+          "source_name": "PP棉（40寸 5微米）",
+          "location_code": "LOC000018",
+          "quantity": 20,
+          "counted_qty": 20
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000252",
+      "item_name": "水龙头",
+      "spec": null,
+      "location_code": "LOC000019",
+      "location_name": "10号架子",
+      "unit_code": "EA",
+      "qty": 90,
+      "source_rows": [
+        {
+          "source_sheet": "10号架子",
+          "source_row": 72,
+          "source_name": "水龙头",
+          "location_code": "LOC000019",
+          "quantity": 90,
+          "counted_qty": 90
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000253",
+      "item_name": "1054玻璃钢滤罐",
+      "spec": null,
+      "location_code": "LOC000021",
+      "location_name": "11号2层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "11号2层",
+          "source_row": 36,
+          "source_name": "1054玻璃钢滤罐",
+          "location_code": "LOC000021",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000254",
+      "item_name": "气泡柱",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 26,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 64,
+          "source_name": "气泡柱",
+          "location_code": "LOC000026",
+          "quantity": 26,
+          "counted_qty": 26
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000255",
+      "item_name": "70L盐箱",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 68,
+          "source_name": "70L盐箱",
+          "location_code": "LOC000026",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000256",
+      "item_name": "药箱",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 6,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 72,
+          "source_name": "药箱",
+          "location_code": "LOC000026",
+          "quantity": 6,
+          "counted_qty": 6
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000257",
+      "item_name": "自动反冲洗袋式过滤器  2号袋",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 4,
+      "source_rows": [
+        {
+          "source_sheet": "过道水泵2",
+          "source_row": 76,
+          "source_name": "自动反冲洗袋式过滤器  2号袋",
+          "location_code": "LOC000026",
+          "quantity": 4,
+          "counted_qty": 4
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000258",
+      "item_name": "球形塑料止回阀（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 40,
+      "source_rows": [
+        {
+          "source_sheet": "塑料球形止回阀",
+          "source_row": 4,
+          "source_name": "球形塑料止回阀（1寸/DN25）",
+          "location_code": "LOC000026",
+          "quantity": 40,
+          "counted_qty": 40
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000259",
+      "item_name": "球形塑料止回阀（6分/DN20）",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 47,
+      "source_rows": [
+        {
+          "source_sheet": "塑料球形止回阀",
+          "source_row": 8,
+          "source_name": "球形塑料止回阀（6分/DN20）",
+          "location_code": "LOC000026",
+          "quantity": 47,
+          "counted_qty": 47
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000260",
+      "item_name": "RO反渗透净水机（100加仑）",
+      "spec": "100加仑",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "RO反渗透净水设备",
+          "source_row": 4,
+          "source_name": "RO反渗透净水机（100加仑）",
+          "location_code": "LOC000026",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000261",
+      "item_name": "RO反渗透净水机（400加仑）",
+      "spec": "400加仑",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "RO反渗透净水设备",
+          "source_row": 8,
+          "source_name": "RO反渗透净水机（400加仑）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000262",
+      "item_name": "外贸出口净水机（100加仑）",
+      "spec": "100加仑",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "RO反渗透净水设备",
+          "source_row": 12,
+          "source_name": "外贸出口净水机（100加仑）",
+          "location_code": "LOC000026",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000263",
+      "item_name": "保鲜膜",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 9,
+      "source_rows": [
+        {
+          "source_sheet": "保鲜膜",
+          "source_row": 4,
+          "source_name": "保鲜膜",
+          "location_code": "LOC000026",
+          "quantity": 9,
+          "counted_qty": 9
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000265",
+      "item_name": "新界立式多级离心泵 PL2-7",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "过道拆封水泵",
+          "source_row": 16,
+          "source_name": "立式多级离心泵 PL2-7",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000268",
+      "item_name": "1寸管",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 29,
+      "source_rows": [
+        {
+          "source_sheet": "库外架子（管）",
+          "source_row": 4,
+          "source_name": "1寸管",
+          "location_code": "LOC000026",
+          "quantity": 29,
+          "counted_qty": 29
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000269",
+      "item_name": "6分管",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 27,
+      "source_rows": [
+        {
+          "source_sheet": "库外架子（管）",
+          "source_row": 8,
+          "source_name": "6分管",
+          "location_code": "LOC000026",
+          "quantity": 27,
+          "counted_qty": 27
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000270",
+      "item_name": "4分管",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 89,
+      "source_rows": [
+        {
+          "source_sheet": "库外架子（管）",
+          "source_row": 12,
+          "source_name": "4分管",
+          "location_code": "LOC000026",
+          "quantity": 89,
+          "counted_qty": 89
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000271",
+      "item_name": "活接（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 272,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 4,
+          "source_name": "活接（1寸/DN25）",
+          "location_code": "LOC000026",
+          "quantity": 272,
+          "counted_qty": 272
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000272",
+      "item_name": "活接（6分/DN20）",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 133,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 8,
+          "source_name": "活接（6分/DN20）",
+          "location_code": "LOC000026",
+          "quantity": 133,
+          "counted_qty": 133
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000273",
+      "item_name": "活接（4分/DN15）",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 426,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 12,
+          "source_name": "活接（4分/DN15）",
+          "location_code": "LOC000026",
+          "quantity": 426,
+          "counted_qty": 426
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000274",
+      "item_name": "外丝（1寸/DN25)",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 622,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 16,
+          "source_name": "外丝（1寸/DN25)",
+          "location_code": "LOC000026",
+          "quantity": 622,
+          "counted_qty": 622
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000275",
+      "item_name": "外丝（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 971,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 20,
+          "source_name": "外丝（6分/DN20)",
+          "location_code": "LOC000026",
+          "quantity": 971,
+          "counted_qty": 971
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000276",
+      "item_name": "外丝（4分/DN15)",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2118,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 24,
+          "source_name": "外丝（4分/DN15)",
+          "location_code": "LOC000026",
+          "quantity": 2118,
+          "counted_qty": 2118
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000277",
+      "item_name": "内丝（1寸/DN25)",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 633,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 28,
+          "source_name": "内丝（1寸/DN25)",
+          "location_code": "LOC000026",
+          "quantity": 633,
+          "counted_qty": 633
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000278",
+      "item_name": "内丝（6分/DN20)",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1425,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 32,
+          "source_name": "内丝（6分/DN20)",
+          "location_code": "LOC000026",
+          "quantity": 1425,
+          "counted_qty": 1425
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000279",
+      "item_name": "内丝（4分/DN15)",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 957,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 36,
+          "source_name": "内丝（4分/DN15)",
+          "location_code": "LOC000026",
+          "quantity": 957,
+          "counted_qty": 957
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000280",
+      "item_name": "弯头（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 465,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 40,
+          "source_name": "弯头（1寸/DN25）",
+          "location_code": "LOC000026",
+          "quantity": 465,
+          "counted_qty": 465
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000281",
+      "item_name": "弯头（6分/DN20）",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 649,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 44,
+          "source_name": "弯头（6分/DN20）",
+          "location_code": "LOC000026",
+          "quantity": 649,
+          "counted_qty": 649
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000282",
+      "item_name": "弯头（4分/DN15)",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1566,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 48,
+          "source_name": "弯头（4分/DN15)",
+          "location_code": "LOC000026",
+          "quantity": 1566,
+          "counted_qty": 1566
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000283",
+      "item_name": "正三通（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 309,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 52,
+          "source_name": "正三通（1寸/DN25）",
+          "location_code": "LOC000026",
+          "quantity": 309,
+          "counted_qty": 309
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000284",
+      "item_name": "正三通（6分/DN20）",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 503,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 56,
+          "source_name": "正三通（6分/DN20）",
+          "location_code": "LOC000026",
+          "quantity": 503,
+          "counted_qty": 503
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000285",
+      "item_name": "正三通（4分/DN15）",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 490,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 60,
+          "source_name": "正三通（4分/DN15）",
+          "location_code": "LOC000026",
+          "quantity": 490,
+          "counted_qty": 490
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000286",
+      "item_name": "异形三通（6分变4分 ）",
+      "spec": "6分变4分",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 276,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件",
+          "source_row": 64,
+          "source_name": "异形三通（6分变4分 ）",
+          "location_code": "LOC000026",
+          "quantity": 276,
+          "counted_qty": 276
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000288",
+      "item_name": "手开（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 4,
+          "source_name": "手开（1寸/DN25）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000289",
+      "item_name": "手开（6分/DN20）",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 227,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 8,
+          "source_name": "手开（6分/DN20）",
+          "location_code": "LOC000026",
+          "quantity": 227,
+          "counted_qty": 227
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000290",
+      "item_name": "手开（4分/DN15）",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 233,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 12,
+          "source_name": "手开（4分/DN15）",
+          "location_code": "LOC000026",
+          "quantity": 233,
+          "counted_qty": 233
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000291",
+      "item_name": "活接手开（1寸/DN25）",
+      "spec": "1寸/DN25",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 16,
+          "source_name": "活接手开（1寸/DN25）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000292",
+      "item_name": "活接手开(6分/DN20）",
+      "spec": "6分/DN20",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 234,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 20,
+          "source_name": "活接手开(6分/DN20）",
+          "location_code": "LOC000026",
+          "quantity": 234,
+          "counted_qty": 234
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000293",
+      "item_name": "活接手开（4分/DN15）",
+      "spec": "4分/DN15",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 233,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 24,
+          "source_name": "活接手开（4分/DN15）",
+          "location_code": "LOC000026",
+          "quantity": 233,
+          "counted_qty": 233
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000294",
+      "item_name": "补芯（1.5寸变1寸）",
+      "spec": "1.5寸变1寸",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 28,
+          "source_name": "补芯（1.5寸变1寸）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        },
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 52,
+          "source_name": "补芯（1.5变1）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 0
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000295",
+      "item_name": "补芯（1.2寸变1寸）",
+      "spec": "1.2寸变1寸",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 32,
+          "source_name": "补芯（1.2寸变1寸）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000296",
+      "item_name": "补芯（1寸变6分）",
+      "spec": "1寸变6分",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 230,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 36,
+          "source_name": "补芯（1寸变6分）",
+          "location_code": "LOC000026",
+          "quantity": 230,
+          "counted_qty": 230
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000297",
+      "item_name": "补芯（6分变4分）",
+      "spec": "6分变4分",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 40,
+          "source_name": "补芯（6分变4分）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000298",
+      "item_name": "补丝(4分变2分）",
+      "spec": "4分变2分",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 44,
+          "source_name": "补丝(4分变2分）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000299",
+      "item_name": "内丝（1.2寸/DN32）",
+      "spec": "1.2寸/DN32",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "1.2寸",
+          "source_row": 4,
+          "source_name": "内丝（1.2寸/DN32）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000300",
+      "item_name": "手开（1.2寸/DN32）",
+      "spec": "1.2寸/DN32",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "1.2寸",
+          "source_row": 8,
+          "source_name": "手开（1.2寸/DN32）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000301",
+      "item_name": "弯头（1.2寸/DN32）",
+      "spec": "1.2寸/DN32",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "1.2寸",
+          "source_row": 12,
+          "source_name": "弯头（1.2寸/DN32）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000569",
+      "item_name": "精密过滤器（7*20）",
+      "spec": "7*20",
+      "location_code": "LOC000012",
+      "location_name": "7号3层",
+      "unit_code": "EA",
+      "qty": 3,
+      "source_rows": [
+        {
+          "source_sheet": "7号3层",
+          "source_row": 8,
+          "source_name": "精密过滤器（7*20）",
+          "location_code": "LOC000012",
+          "quantity": 3,
+          "counted_qty": 3
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000570",
+      "item_name": "新界水泵（PLD2-5 110V）",
+      "spec": "PLD2-5 110V",
+      "location_code": "LOC000023",
+      "location_name": "12号1+2层",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "12号1+2层",
+          "source_row": 28,
+          "source_name": "新界水泵（PLD2-5 110V）",
+          "location_code": "LOC000023",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000571",
+      "item_name": "仓储用发货手套",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2904,
+      "source_rows": [
+        {
+          "source_sheet": "易耗品",
+          "source_row": 4,
+          "source_name": "仓储用发货手套",
+          "location_code": "LOC000026",
+          "quantity": 2904,
+          "counted_qty": 2904
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000572",
+      "item_name": "总装用生料带",
+      "spec": null,
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 4300,
+      "source_rows": [
+        {
+          "source_sheet": "易耗品",
+          "source_row": 8,
+          "source_name": "总装用生料带",
+          "location_code": "LOC000026",
+          "quantity": 4300,
+          "counted_qty": 4300
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000573",
+      "item_name": "保温罩（上：1400*650*1700 下：1200*770*1700）",
+      "spec": "上：1400*650*1700 下：1200*770*1700",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 4,
+          "source_name": "保温罩（上：1400*650*1700 下：1200*770*1700）",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000574",
+      "item_name": "保温罩（1238*680*1640）",
+      "spec": "1238*680*1640",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 8,
+          "source_name": "保温罩（1238*680*1640）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000575",
+      "item_name": "保温罩（730*580*1550）",
+      "spec": "730*580*1550",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 12,
+          "source_name": "保温罩（730*580*1550）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000576",
+      "item_name": "保温罩（上：1350*660*1950 下：1200*540*1480）",
+      "spec": "上：1350*660*1950 下：1200*540*1480",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 16,
+          "source_name": "保温罩（上：1350*660*1950 下：1200*540*1480）",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000577",
+      "item_name": "保温罩（550L全能反冲洗）",
+      "spec": "550L全能反冲洗",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 20,
+          "source_name": "保温罩（550L全能反冲洗）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000578",
+      "item_name": "保温罩（450L双滤）",
+      "spec": "450L双滤",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 24,
+          "source_name": "保温罩（450L双滤）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000579",
+      "item_name": "保温罩（550L双滤）",
+      "spec": "550L双滤",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 2,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 28,
+          "source_name": "保温罩（550L双滤）",
+          "location_code": "LOC000026",
+          "quantity": 2,
+          "counted_qty": 2
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000580",
+      "item_name": "保温罩（380L罐）",
+      "spec": "380L罐",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 32,
+          "source_name": "保温罩（380L罐）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000581",
+      "item_name": "保温罩（300L罐）",
+      "spec": "300L罐",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 36,
+          "source_name": "保温罩（300L罐）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000582",
+      "item_name": "保温罩（330L双滤）",
+      "spec": "330L双滤",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 1,
+      "source_rows": [
+        {
+          "source_sheet": "保温罩",
+          "source_row": 40,
+          "source_name": "保温罩（330L双滤）",
+          "location_code": "LOC000026",
+          "quantity": 1,
+          "counted_qty": 1
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000584",
+      "item_name": "热缩管",
+      "spec": null,
+      "location_code": "LOC000028",
+      "location_name": "5号3层",
+      "unit_code": "EA",
+      "qty": 14,
+      "source_rows": [
+        {
+          "source_sheet": "5号3层",
+          "source_row": 4,
+          "source_name": "热缩管",
+          "location_code": "LOC000028",
+          "quantity": 14,
+          "counted_qty": 14
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000585",
+      "item_name": "20cm导轨",
+      "spec": "20CM",
+      "location_code": "LOC000028",
+      "location_name": "5号3层",
+      "unit_code": "EA",
+      "qty": 36,
+      "source_rows": [
+        {
+          "source_sheet": "5号3层",
+          "source_row": 8,
+          "source_name": "20cm导轨",
+          "location_code": "LOC000028",
+          "quantity": 36,
+          "counted_qty": 36
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000586",
+      "item_name": "17cm导轨",
+      "spec": "17CM",
+      "location_code": "LOC000028",
+      "location_name": "5号3层",
+      "unit_code": "EA",
+      "qty": 64,
+      "source_rows": [
+        {
+          "source_sheet": "5号3层",
+          "source_row": 12,
+          "source_name": "17cm导轨",
+          "location_code": "LOC000028",
+          "quantity": 64,
+          "counted_qty": 64
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000587",
+      "item_name": "15cm导轨",
+      "spec": "15CM",
+      "location_code": "LOC000028",
+      "location_name": "5号3层",
+      "unit_code": "EA",
+      "qty": 61,
+      "source_rows": [
+        {
+          "source_sheet": "5号3层",
+          "source_row": 16,
+          "source_name": "15cm导轨",
+          "location_code": "LOC000028",
+          "quantity": 61,
+          "counted_qty": 61
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000588",
+      "item_name": "控制柜锁（2CM）",
+      "spec": "2CM",
+      "location_code": "LOC000028",
+      "location_name": "5号3层",
+      "unit_code": "EA",
+      "qty": 86,
+      "source_rows": [
+        {
+          "source_sheet": "5号3层",
+          "source_row": 20,
+          "source_name": "控制柜锁（2CM）",
+          "location_code": "LOC000028",
+          "quantity": 86,
+          "counted_qty": 86
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000589",
+      "item_name": "701计量泵（药泵）",
+      "spec": "701",
+      "location_code": "LOC000028",
+      "location_name": "5号3层",
+      "unit_code": "EA",
+      "qty": 5,
+      "source_rows": [
+        {
+          "source_sheet": "5号3层",
+          "source_row": 24,
+          "source_name": "701计量泵（药泵）",
+          "location_code": "LOC000028",
+          "quantity": 5,
+          "counted_qty": 5
+        }
+      ]
+    },
+    {
+      "item_code": "ITEM00000660",
+      "item_name": "1.5寸外丝（DN40）",
+      "spec": "1.5寸/DN40",
+      "location_code": "LOC000026",
+      "location_name": "过道",
+      "unit_code": "EA",
+      "qty": 235,
+      "source_rows": [
+        {
+          "source_sheet": "PVC管件2",
+          "source_row": 48,
+          "source_name": "1.5寸外丝（DN40）",
+          "location_code": "LOC000026",
+          "quantity": 235,
+          "counted_qty": 235
+        }
+      ]
+    }
+  ]
+}

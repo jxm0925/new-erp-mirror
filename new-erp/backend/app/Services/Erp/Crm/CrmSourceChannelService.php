@@ -39,7 +39,7 @@ final class CrmSourceChannelService
         // 停用后仍需识别历史线上渠道。线索事务内使用当前读，避免早期快照与刚锁定的渠道配置不一致。
         $required = CrmSourceChannel::query()->where('name', $name)->sharedLock()->value('requires_platform_identity');
 
-        return $required ?? ($name === '线上平台');
+        return (bool) $required;
     }
 
     public function assertSelectable(?string $name, ?int $departmentLegacyId = null, ?string $current = null): string

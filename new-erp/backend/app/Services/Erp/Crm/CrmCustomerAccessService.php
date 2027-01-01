@@ -4,8 +4,10 @@ namespace App\Services\Erp\Crm;
 
 use App\Models\Erp\SalesCustomer;
 use App\Services\Erp\AuthContextService;
+use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -14,22 +16,28 @@ use Illuminate\Support\Facades\DB;
  * 普通无负责人客户仍公开可选；已有正式线索的未分配客户按线索接收与管理范围保护。
  * 不要在各控制器里另写“按负责人过滤”，否则查重、选择器和建单会出现不同口径。
  */
+#[Scoped]
 final class CrmCustomerAccessService
 {
     public const RELATIONS = ['all', 'owner', 'department', 'collaborator', 'public', 'lead'];
 
-    private array $contexts = [];
+    private ?\WeakMap $contexts = null;
+    private ?\WeakMap $departmentNames = null;
 
     public function __construct(
         private readonly AuthContextService $auth,
         private readonly CrmAssignmentAccessService $assignments,
-        private readonly CrmSalesStaffService $staff,
     ) {}
 
     public function context(object $user): array
     {
         $id = (int) $user->legacy_id;
-        if (isset($this->contexts[$id])) return $this->contexts[$id];
+        // 一个页面会经由线索、客户与商机多次取得服务。即使宿主复用 Kernel，
+        // 也仅在同一个请求、同一个账号内复用按具体 CRM 权限求得的范围。
+        $request = request();
+        $this->contexts ??= new \WeakMap;
+        $this->contexts[$request] ??= [];
+        if (isset($this->contexts[$request][$id])) return $this->contexts[$request][$id];
         $codes = $this->auth->permissionCodes($user);
         $super = $this->auth->isSuperAdmin($user);
         $scopes = [];
@@ -45,7 +53,7 @@ final class CrmCustomerAccessService
             : (in_array('department', [$scopes['sales.customer'] ?? 'self', $scopes['sales.customer.view'] ?? 'self'], true) ? 'department' : 'self');
         $all = $super || $scope === 'all' || in_array('sales.customer.view_all', $codes, true);
 
-        return $this->contexts[$id] = [
+        return $this->contexts[$request][$id] = [
             'actor' => $id,
             'all' => $all,
             'super' => $super,
@@ -74,27 +82,23 @@ final class CrmCustomerAccessService
     {
         $ctx = $this->context($user);
         if ($ctx['all']) return;
-        $query->where(function ($visible) use ($ctx, $table, $user): void {
-            $visible->where("$table.owner_legacy_id", $ctx['actor'])
-                ->orWhere(function ($unowned) use ($ctx, $table, $user) {
-                    $unowned->whereNull("$table.owner_legacy_id")->where(function ($public) use ($ctx, $table, $user) {
-                        $public->whereNotExists(fn ($lead) => $this->formalLeads($lead)->whereColumn('l.customer_id', "$table.id"))
-                            ->orWhereExists(function ($lead) use ($ctx, $table, $user) {
-                                $this->formalLeads($lead)->whereColumn('l.customer_id', "$table.id");
-                                $this->applyRelatedLead($lead, $user, $ctx);
-                            });
-                    });
-                });
+        $delegatedIds = app(CrmSalesDelegationService::class)->activeOwnerIds($user);
+        $collaborating = $this->activeCollaboration(DB::query(), $ctx['actor'])->select('c.customer_id');
+        // 使用独立的客户 ID 集合，让数据库只计算一次协作和公海范围。公海仅给潜在客户读权，
+        // 不能替代无负责人客户的正式线索保护，也不能改变下方按钮关系的优先级。
+        $pool = $this->poolLeads($user, $ctx)->whereNotNull('l.customer_id')->select('l.customer_id');
+        $query->where(function ($visible) use ($ctx, $table, $user, $delegatedIds, $collaborating, $pool): void {
+            $visible->where("$table.owner_legacy_id", $ctx['actor']);
             if ($ctx['scope'] === 'department') $visible->orWhereIn("$table.owner_legacy_id", $ctx['department_users']);
-            $visible->orWhereIn("$table.owner_legacy_id", app(CrmSalesDelegationService::class)->activeOwners($user));
-            $visible->orWhereExists(fn ($collab) => $this->activeCollaboration($collab, $ctx['actor'])->whereColumn('c.customer_id', "$table.id"));
-            // 释放只清线索负责人，客户原归属仍保留；公海共享不能据此取得客户管理或建单权限。
-            $visible->orWhere(function ($poolCustomer) use ($table, $user, $ctx) {
-                $poolCustomer->where("$table.status", 'potential')
-                    ->whereExists(function ($lead) use ($table, $user, $ctx) {
-                        $this->formalLeads($lead)->whereColumn('l.customer_id', "$table.id");
-                        $this->applyVisiblePoolLead($lead, $user, $ctx);
-                    });
+            if ($delegatedIds) $visible->orWhereIn("$table.owner_legacy_id", $delegatedIds);
+            $visible->orWhereIn("$table.id", $collaborating)
+                ->orWhere(fn ($potential) => $potential->where("$table.status", 'potential')->whereIn("$table.id", $pool));
+            $visible->orWhere(function ($unowned) use ($ctx, $table, $user) {
+                $unowned->whereNull("$table.owner_legacy_id")->where(function ($public) use ($ctx, $table, $user) {
+                    // 草稿可不关联客户。NOT IN 必须排除 NULL，否则一条空关联就会隐藏全部普通无主客户。
+                    $public->whereNotIn("$table.id", $this->formalLeads(DB::query())->whereNotNull('l.customer_id')->select('l.customer_id'))
+                        ->orWhereIn("$table.id", $this->relatedLeads($user, $ctx)->whereNotNull('l.customer_id')->select('l.customer_id'));
+                });
             });
         });
     }
@@ -124,25 +128,21 @@ final class CrmCustomerAccessService
         return in_array($relation, ['all', 'owner', 'department', 'public', 'delegate'], true) ? $relation : null;
     }
 
-    private function customerRelation(SalesCustomer $customer, object $user): ?string
+    private function customerRelation(SalesCustomer $customer, object $user, ?array $facts = null): ?string
     {
         $ctx = $this->context($user);
         $owner = $customer->owner_legacy_id ? (int) $customer->owner_legacy_id : null;
         if ($owner === $ctx['actor']) return 'owner';
         if ($ctx['all']) return 'all';
         if ($owner && $ctx['scope'] === 'department' && in_array($owner, $ctx['department_users'], true)) return 'department';
-        if ($this->collaboration($customer->id, $ctx['actor'])) return 'collaborator';
+        if ($facts !== null ? $facts['collaboration'] : $this->collaboration($customer->id, $ctx['actor'])) return 'collaborator';
         if ($owner && app(CrmSalesDelegationService::class)->delegatesFor($user, $owner)) return 'delegate';
         if (!$owner) {
-            if (!$this->hasFormalLeads($customer->id)) return 'public';
-            $leads = $this->formalLeads(DB::query())->where('l.customer_id', $customer->id);
-            $this->applyRelatedLead($leads, $user, $ctx);
-            if ($leads->exists()) return 'lead';
+            if (!($facts['protected'] ?? $this->hasFormalLeads($customer->id))) return 'public';
+            if ($facts['related'] ?? $this->relatedLeads($user, $ctx)->where('l.customer_id', $customer->id)->exists()) return 'lead';
         }
-        if ($customer->status === 'potential') {
-            $leads = $this->formalLeads(DB::query())->where('l.customer_id', $customer->id);
-            $this->applyVisiblePoolLead($leads, $user, $ctx);
-            if ($leads->exists()) return 'public_pool';
+        if ($customer->status === 'potential' && ($facts['pool'] ?? $this->poolLeads($user, $ctx)->where('l.customer_id', $customer->id)->exists())) {
+            return 'public_pool';
         }
         return null;
     }
@@ -153,23 +153,74 @@ final class CrmCustomerAccessService
             ->when($lock, fn ($query) => $query->lockForUpdate())->select('c.*')->first();
     }
 
+    public function collaborations(array $customerIds, int $userId): Collection
+    {
+        if (!$customerIds) return collect();
+        return $this->activeCollaboration(DB::query(), $userId)->whereIn('c.customer_id', $customerIds)
+            ->get(['c.*'])->keyBy('customer_id');
+    }
+
     /** 权限按钮与对象关系同时成立才可操作；前端按钮只读这里的结果。 */
     public function abilities(SalesCustomer $customer, object $user): array
     {
-        $relation = $this->customerRelation($customer, $user);
+        return $this->resolveAbilities($customer, $user);
+    }
+
+    /** 仅合并当页读取，协作、保护和公海事实不写回模型，也不跨页或用于后续写入。 */
+    public function abilitiesForMany(iterable $customers, object $user): array
+    {
+        $rows = collect($customers)->filter()->keyBy('id');
+        if ($rows->isEmpty()) return [];
+        $ctx = $this->context($user);
+        $collaborations = $this->collaborations($rows->keys()->all(), $ctx['actor']);
+        $unowned = $rows->filter(fn ($customer) => !$customer->owner_legacy_id)->keys();
+        $protected = $department = $related = $pool = [];
+        if ($unowned->isNotEmpty()) {
+            $formal = $this->formalLeads(DB::query())->whereIn('l.customer_id', $unowned)
+                ->distinct()->get(['l.customer_id', 'l.department_legacy_id']);
+            foreach ($formal as $lead) {
+                $protected[$lead->customer_id] = true;
+                if ($lead->department_legacy_id !== null && in_array((int) $lead->department_legacy_id, $ctx['department_ids'], true)) {
+                    $department[$lead->customer_id] = true;
+                }
+            }
+            if (!$ctx['all'] && $protected) {
+                $related = array_flip($this->relatedLeads($user, $ctx)->whereIn('l.customer_id', array_keys($protected))
+                    ->distinct()->pluck('l.customer_id')->all());
+            }
+        }
+        $potential = $rows->where('status', 'potential')->keys();
+        if (!$ctx['all'] && $potential->isNotEmpty()) {
+            $pool = array_flip($this->poolLeads($user, $ctx)->whereIn('l.customer_id', $potential)
+                ->distinct()->pluck('l.customer_id')->all());
+        }
+        $result = [];
+        foreach ($rows as $id => $customer) {
+            $result[$id] = $this->resolveAbilities($customer, $user, [
+                'collaboration' => $collaborations->get($id),
+                'protected' => isset($protected[$id]), 'department' => isset($department[$id]),
+                'related' => isset($related[$id]), 'pool' => isset($pool[$id]),
+            ]);
+        }
+        return $result;
+    }
+
+    private function resolveAbilities(SalesCustomer $customer, object $user, ?array $facts = null): array
+    {
+        $relation = $this->customerRelation($customer, $user, $facts);
         $poolReadOnly = $relation === 'public_pool';
         if ($poolReadOnly) $relation = 'lead';
         $ctx = $this->context($user);
-        $protected = !$customer->owner_legacy_id && $this->hasFormalLeads($customer->id);
+        $protected = !$customer->owner_legacy_id && ($facts['protected'] ?? $this->hasFormalLeads($customer->id));
         $department = $customer->owner_legacy_id
             ? in_array((int) $customer->owner_legacy_id, $ctx['department_users'], true)
-            : ($protected && $this->formalLeads(DB::query())->where('l.customer_id', $customer->id)->whereIn('l.department_legacy_id', $ctx['department_ids'])->exists());
+            : ($protected && ($facts['department'] ?? $this->formalLeads(DB::query())->where('l.customer_id', $customer->id)->whereIn('l.department_legacy_id', $ctx['department_ids'])->exists()));
         $manages = function (string $permission) use ($customer, $user, $ctx, $relation, $protected, $department, $poolReadOnly): bool {
             $scope = $this->dataScope($user, $permission);
             return !$poolReadOnly && $relation !== null && ($ctx['super'] || $scope === 'all' || (int) $customer->owner_legacy_id === $ctx['actor']
                 || ($scope === 'department' && $department) || (!$customer->owner_legacy_id && !$protected));
         };
-        $collab = $this->collaboration($customer->id, (int) $user->legacy_id);
+        $collab = $facts !== null ? $facts['collaboration'] : $this->collaboration($customer->id, $ctx['actor']);
         $collabActions = $collab ? (json_decode($collab->actions, true) ?: []) : [];
         $edit = $relation !== null && $this->can($user, 'sales.customer.edit') && ($manages('sales.customer.edit') || !empty($collabActions['edit_master']));
 
@@ -198,9 +249,10 @@ final class CrmCustomerAccessService
         return $query->from('erp_crm_leads as l')->whereNotIn('l.status', ['draft', 'pending_review']);
     }
 
-    private function applyRelatedLead(QueryBuilder $query, object $user, array $ctx): void
+    private function relatedLeads(object $user, array $ctx): QueryBuilder
     {
-        $query->where(function ($related) use ($user, $ctx) {
+        $leads = $this->formalLeads(DB::query());
+        return $leads->where(function ($related) use ($user, $ctx) {
             $related->where('l.owner_legacy_id', $ctx['actor'])->orWhere('l.pending_user_legacy_id', $ctx['actor'])
                 ->orWhere(fn ($creator) => $creator->where('l.created_by_legacy_id', $ctx['actor'])->where('l.status', 'pending_assignment'));
             if ($ctx['scope'] === 'department') $related->orWhereIn('l.department_legacy_id', $ctx['department_ids']);
@@ -209,19 +261,18 @@ final class CrmCustomerAccessService
     }
 
     /** 只复用公海可见谓词，不能反向依赖含客户服务的线索应用服务。 */
-    private function applyVisiblePoolLead(QueryBuilder $query, object $user, array $ctx): void
+    private function poolLeads(object $user, array $ctx): QueryBuilder
     {
         $assignments = $this->assignments;
-        $query->where('l.status', 'public_pool');
+        $query = $this->formalLeads(DB::query())->where('l.status', 'public_pool');
         if (!$this->can($user, 'crm.lead.view') || !$assignments->activeAccount($ctx['actor'])) {
-            $query->whereRaw('1 = 0');
-            return;
+            return $query->whereRaw('1 = 0');
         }
         $scope = $this->dataScope($user, 'crm.lead.view');
-        if ($scope === 'all') return;
-        $departments = $assignments->visiblePoolDepartments($user, $this->staff->departmentOf($ctx['actor']), $scope);
+        if ($scope === 'all') return $query;
+        $departments = $assignments->visiblePoolDepartments($user, $assignments->salesDepartment($ctx['actor']), $scope);
         $grant = $assignments->activeGrant($user);
-        $query->where(function ($pool) use ($assignments, $user, $departments, $grant) {
+        return $query->where(function ($pool) use ($assignments, $user, $departments, $grant) {
             $pool->whereIn('l.department_legacy_id', $departments)
                 ->orWhere(fn ($assigned) => $assignments->applyVisible($assigned, $user, 'l'));
             if ($grant && in_array('claim', $grant->actions, true) && $this->can($user, 'crm.lead.claim')) {
@@ -255,9 +306,10 @@ final class CrmCustomerAccessService
 
     public function departmentName(?int $legacyId): ?string
     {
-        static $cache = [];
         if (!$legacyId) return null;
-        return $cache[$legacyId] ??= DB::table('erp_departments')->where('legacy_id', $legacyId)->value('name');
+        $this->departmentNames ??= new \WeakMap;
+        $this->departmentNames[request()] ??= DB::table('erp_departments')->pluck('name', 'legacy_id')->all();
+        return $this->departmentNames[request()][$legacyId] ?? null;
     }
 
     private function activeCollaboration(QueryBuilder $query, int $userId): QueryBuilder

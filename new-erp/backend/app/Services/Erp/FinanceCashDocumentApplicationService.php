@@ -23,6 +23,7 @@ class FinanceCashDocumentApplicationService
         private readonly PaymentMethodApplicationService $paymentMethods,
         private readonly FinanceAllocationApplicationService $allocations,
         private readonly FinanceCashPurchaseAllocationApplicationService $purchasePurposes,
+        private readonly SystemSettingService $settings,
     ) {}
 
     public function create(string $direction, array $data, ?int $operatorId, ?string $operatorName): FinanceCashDocument
@@ -65,7 +66,7 @@ class FinanceCashDocumentApplicationService
                 'platform_fee_currency' => $feeAccount?->currency,
                 'platform_fee_account_id' => $feeAccount?->id,
                 'platform_fee_base_amount' => $feeAccount ? $this->rates->convert($fee, $exchange['rate']) : '0.0000',
-                'platform_fee_type' => $feeAccount ? ($data['platform_fee_type'] ?? 'platform') : null,
+                'platform_fee_type' => $feeAccount ? $this->settings->resolveFeeType($data['platform_fee_type'] ?? null) : null,
                 'base_amount' => $baseAmount,
                 'payment_method' => $paymentMethod->method_code,
                 'payment_method_id' => $paymentMethod->id,
@@ -138,6 +139,7 @@ class FinanceCashDocumentApplicationService
             if (Money::compare($fee, '0') < 0 || Money::compare($fee, $amount) >= 0) throw ValidationException::withMessages(['platform_fee_amount' => '平台手续费必须大于等于零且小于收付款金额。']);
             if (Money::compare($fee, '0') > 0) {
                 $feeAccount = $this->accounts->enabledAccount($changes['platform_fee_account_id'] ?? $document->platform_fee_account_id ?? $account->id, 'platform_fee_account_id', true, $currency);
+                $changes['platform_fee_type'] = $this->settings->resolveFeeType($changes['platform_fee_type'] ?? $document->platform_fee_type);
                 $rate = $changes['business_exchange_rate'] ?? $document->business_exchange_rate;
                 $changes = [...$changes, 'platform_fee_currency' => $feeAccount->currency, 'platform_fee_account_id' => $feeAccount->id, 'platform_fee_base_amount' => $this->rates->convert($fee, (string) $rate)];
             } else {
@@ -184,6 +186,7 @@ class FinanceCashDocumentApplicationService
                 ? $this->accounts->enabledAccount($document->platform_fee_account_id ?: $document->finance_account_id, 'platform_fee_account_id', true, $document->currency)
                 : null;
             $baseAmount = $this->rates->convert((string) $document->amount, $exchange['rate']);
+            if ($feeAccount) $document->platform_fee_type = $this->settings->resolveFeeType($document->platform_fee_type);
             $this->purchasePurposes->freezeForConfirmation($document, $operatorId, $operatorName);
             $document->update([
                 'base_currency' => $exchange['target_currency'], 'exchange_rate_id' => $exchange['exchange_rate_id'],
@@ -203,7 +206,7 @@ class FinanceCashDocumentApplicationService
             ]);
             if ($feeAccount) {
                 $feeBase = $this->rates->convert((string) $document->platform_fee_amount, $exchange['rate']);
-                $fee = FinancePlatformFee::create(['fee_no' => $this->numbers->next('finance_platform_fee', 'FF'), 'finance_account_id' => $feeAccount->id, 'cash_document_id' => $document->id, 'currency' => $feeAccount->currency, 'amount' => $document->platform_fee_amount, 'base_currency' => $exchange['target_currency'], 'exchange_rate_id' => $exchange['exchange_rate_id'], 'exchange_rate' => $exchange['rate'], 'base_amount' => $feeBase, 'fee_type' => $document->platform_fee_type ?: 'platform', 'business_date' => $document->business_date, 'status' => 'confirmed', 'created_by' => $operatorId]);
+                $fee = FinancePlatformFee::create(['fee_no' => $this->numbers->next('finance_platform_fee', 'FF'), 'finance_account_id' => $feeAccount->id, 'cash_document_id' => $document->id, 'currency' => $feeAccount->currency, 'amount' => $document->platform_fee_amount, 'base_currency' => $exchange['target_currency'], 'exchange_rate_id' => $exchange['exchange_rate_id'], 'exchange_rate' => $exchange['rate'], 'base_amount' => $feeBase, 'fee_type' => $document->platform_fee_type, 'business_date' => $document->business_date, 'status' => 'confirmed', 'created_by' => $operatorId]);
                 $this->ledger->append(['finance_account_id' => $feeAccount->id, 'movement_type' => 'platform_fee', 'source_type' => 'platform_fee', 'source_id' => $fee->id, 'direction' => 'out', 'currency' => $feeAccount->currency, 'original_amount' => $fee->amount, 'base_currency' => $exchange['target_currency'], 'base_amount' => $feeBase, 'business_date' => $document->business_date, 'status' => 'confirmed', 'created_by' => $operatorId]);
                 $document->update(['platform_fee_base_amount' => $feeBase]);
             }

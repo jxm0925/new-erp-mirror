@@ -4,7 +4,7 @@
     <section class="sheet-section cockpit-hero-section">
       <div class="combat-banner cockpit-hero-banner">
         <div>
-          <div class="cockpit-hero-title">简云智水 C 端 3.0 经营驾驶舱</div>
+          <div class="cockpit-hero-title">{{ $brand.company_name || $brand.short_name }} 经营驾驶舱</div>
           <div class="cockpit-hero-sub">统计日期：{{ date }} · 汇报币种：{{ currency }}</div>
         </div>
         <div class="cockpit-hero-meta">
@@ -152,10 +152,10 @@
       </div>
     </section>
 
-    <!-- 三、C端人员经营诊断 -->
+    <!-- 三、人员经营诊断 -->
     <section class="sheet-section">
       <div class="sheet-section-head">
-        <h3><span class="section-badge">三</span> C端人员经营诊断</h3>
+        <h3><span class="section-badge">三</span> 人员经营诊断</h3>
         <div class="sheet-toolbar-group">
           <span class="daily-muted">点击姓名可直接查阅该销售当日作战表</span>
           <el-select v-model="inspectId" filterable clearable placeholder="快速查阅销售日报" size="small" style="width: 180px" @change="inspect">
@@ -163,49 +163,44 @@
           </el-select>
         </div>
       </div>
-      <el-table :data="people.slice((page-1)*10, page*10)" border size="mini" class="combat-table" empty-text="当日尚无已确认的销售日报">
-        <el-table-column
-          v-for="f in personFields"
-          :key="f.key"
-          :label="f.label"
-          :fixed="f.key === 'name' ? 'left' : false"
-          :align="f.money ? 'right' : (f.key === 'risk' || f.key === 'key_count' || f.key === 'high_count' ? 'center' : 'left')"
-          :min-width="f.key === 'coord' ? 200 : (f.key === 'reason' ? 175 : (f.key === 'name' ? 105 : 118))"
-        >
-          <template slot-scope="{ row }">
-            <el-button v-if="f.key === 'name'" size="mini" type="text" class="staff-link-btn" @click="$emit('inspect', row)">
-              {{ row.name }}
-            </el-button>
-            <span v-else-if="f.money && !showMoney" class="daily-muted">未提供</span>
-            <el-select v-else-if="f.key === 'risk'" :value="row.risk" clearable size="mini" placeholder="选择" @input="override(row.id, f.key, $event)">
-              <el-option v-for="v in ['低','中','高']" :key="v" :value="v" />
-            </el-select>
-            <el-input
-              v-else-if="f.edit && !row.fromDaily[f.key]"
-              :value="row[f.key]"
-              size="mini"
-              :type="f.key === 'reason' ? 'text' : 'number'"
-              min="0"
-              @input="override(row.id, f.key, $event)"
-            />
-            <span v-else :class="{ 'tab-num': f.money || f.key === 'key_count' || f.key === 'high_count' }">
-              {{ f.money && row[f.key] != null ? formatMoneyVal(row[f.key]) : (row[f.key] ?? '—') }}
-            </span>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div v-if="!people.length" class="daily-muted">当日尚无已确认的销售日报</div>
+      <article v-for="row in people.slice((page - 1) * 10, page * 10)" :key="row.id" class="staff-card">
+        <div v-for="f in personFields" :key="f.key" class="staff-field">
+          <span class="daily-muted">{{ f.label }}</span>
+          <el-button v-if="f.key === 'name'" size="mini" type="text" class="staff-link-btn" @click="$emit('inspect', row)">
+            {{ row.name }}
+          </el-button>
+          <span v-else-if="f.money && !showMoney" class="daily-muted">未提供</span>
+          <el-select v-else-if="f.key === 'risk'" :value="row.risk" :aria-label="f.label" clearable size="mini" placeholder="选择" @input="override(row.id, f.key, $event)">
+            <el-option v-for="v in ['低','中','高']" :key="v" :value="v" />
+          </el-select>
+          <el-input
+            v-else-if="f.edit && !row.fromDaily[f.key]"
+            :value="row[f.key]"
+            :aria-label="f.label"
+            size="mini"
+            :type="f.key === 'reason' ? 'textarea' : 'number'"
+            :autosize="f.key === 'reason' ? { minRows: 1, maxRows: 5 } : false"
+            min="0"
+            @input="override(row.id, f.key, $event)"
+          />
+          <span v-else :class="{ 'tab-num': f.money || f.key === 'key_count' || f.key === 'high_count' }">
+            {{ f.money && row[f.key] != null ? formatMoneyVal(row[f.key]) : (row[f.key] ?? '—') }}
+          </span>
+        </div>
+      </article>
       <div v-if="people.length > 10" style="margin-top: 10px; display: flex; justify-content: flex-end">
         <el-pagination small layout="prev,pager,next,total" :page-size="10" :current-page.sync="page" :total="people.length" />
       </div>
     </section>
 
-    <!-- 四、今日三项重点推进与辅导 -->
+    <!-- 四、今日重点推进与辅导 -->
     <section class="sheet-section">
       <div class="sheet-section-head">
-        <h3><span class="section-badge">四</span> 今日三项重点推进与辅导</h3>
-        <span class="daily-muted">按 P1 / P2 / P3 明确今日重点客户结果目标与主管支持动作</span>
+        <h3><span class="section-badge">四</span> 今日重点推进与辅导</h3>
+        <span class="daily-muted">共 {{ actionSlots.length }} 项，按 {{ actionSlots.join(' / ') }} 明确今日重点客户结果目标与主管支持动作</span>
       </div>
-      <crm-combat-grid :rows="form.coaching" :columns="coachingColumns" editable :show-money="showMoney">
+      <crm-combat-grid coaching :rows="form.coaching" :columns="coachingColumns" editable :show-money="showMoney">
         <template v-if="suggestions && suggestions.coaching && suggestions.coaching.length" #advice="{ row }">
           <crm-ai-field-hint
             v-if="coachingHints[row.priority]"
@@ -216,6 +211,10 @@
           />
         </template>
       </crm-combat-grid>
+      <template v-if="historicalCoaching.length">
+        <div class="subsection-head">已停用优先级的辅导记录（只读）</div>
+        <crm-combat-grid coaching :rows="historicalCoaching" :columns="coachingColumns" :show-money="showMoney" />
+      </template>
     </section>
 
     <!-- AI 经营分析面板 -->
@@ -233,7 +232,7 @@
           <div class="ai-cc-val">{{ suggestions.conclusions[f.key] }}</div>
         </div>
       </div>
-      <crm-combat-grid :rows="suggestions.coaching || []" :columns="coachingColumns" :show-money="showMoney" />
+      <crm-combat-grid coaching :rows="suggestions.coaching || []" :columns="coachingColumns" :show-money="showMoney" />
     </section>
   </div>
 </template>
@@ -259,6 +258,11 @@ export default {
   }),
   computed: {
     settings() { return this.form.settings },
+    actionSlots() { return this.form.coaching.map(row => row.priority) },
+    historicalCoaching() {
+      return (this.data.historical_coaching || []).filter(row =>
+        Object.keys(row).some(key => key !== 'priority' && !aiBlank(row[key])))
+    },
     showMoney() { return this.data.amounts != null },
     completionPct() {
       const r = this.days.rate
@@ -405,8 +409,9 @@ export default {
     exportSheets() {
       return [['主管经营总览', [['日期',this.date],['币种',this.currency], ...this.calendarCells.map(c => [c.label,c.value]),
         ...this.metrics.map(c => [c.label,this.display(c)])]], ['今日经营结论', conclusions.map(c => [c.label,c.sensitive && !this.showMoney ? '未提供' : this.form.conclusions[c.key]])],
-        ['C端人员经营诊断', tableValues(this.personFields, this.people, this.showMoney)],
-        ['三项重点推进与辅导', tableValues(this.coachingColumns, this.form.coaching, this.showMoney)],
+        ['人员经营诊断', tableValues(this.personFields, this.people, this.showMoney)],
+        ['重点推进与辅导', tableValues(this.coachingColumns, this.form.coaching, this.showMoney)],
+        ...(this.historicalCoaching.length ? [['历史辅导记录', tableValues(this.coachingColumns, this.historicalCoaching, this.showMoney)]] : []),
         ['协调事项', [['销售','事项','状态','办理结果'], ...this.data.help.map(h => [h.author_name,h.help_request,
           ({pending:'待协调',accepted:'处理中',returned:'已退回',done:'已完成'})[h.help_status],h.manager_note])]]]
     }
@@ -422,7 +427,11 @@ export default {
   margin-bottom: 12px;
   padding: 13px 18px;
 }
+.cockpit-hero-banner > div:first-child {
+  min-width: 0;
+}
 .cockpit-hero-title {
+  overflow-wrap: anywhere;
   font-size: 16px;
   font-weight: 700;
   color: #ffffff;
@@ -450,6 +459,7 @@ export default {
   gap: 10px;
 }
 .cal-tile {
+  min-width: 0;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -470,9 +480,7 @@ export default {
   color: #475569;
   font-weight: 600;
   margin-bottom: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .cal-tile strong {
   font-size: 16px;
@@ -490,6 +498,7 @@ export default {
   gap: 14px;
 }
 .overview-group {
+  min-width: 0;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -506,6 +515,7 @@ export default {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .metric-card {
+  min-width: 0;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -526,6 +536,7 @@ export default {
   color: #00763f;
 }
 .metric-card strong {
+  overflow-wrap: anywhere;
   font-size: 15px;
   line-height: 1.3;
 }
@@ -561,9 +572,44 @@ export default {
 .conclusion-locked {
   padding: 10px 0;
 }
+.staff-card {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.staff-card + .staff-card {
+  margin-top: 10px;
+}
+.staff-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  align-content: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .staff-link-btn {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
   padding: 0;
   font-weight: 700;
+}
+@media (max-width: 820px) {
+  .staff-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .staff-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .ai-conclusion-grid {
   display: grid;

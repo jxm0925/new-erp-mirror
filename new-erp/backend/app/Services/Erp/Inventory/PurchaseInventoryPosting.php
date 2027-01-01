@@ -15,6 +15,7 @@ use App\Services\Erp\CuttingDecimal;
 use App\Services\Erp\InventoryAvailabilityService;
 use App\Services\Erp\InventorySerialApplicationService;
 use App\Services\Erp\MaterialPhysicalService;
+use App\Services\Erp\PurchaseCurrencyService;
 use App\Services\Erp\PurchaseReceiptAllocationService;
 use App\Services\Erp\PurchaseReceiptManagementScopeService;
 use App\Services\Erp\PurchaseReceiptPostingEligibilityService;
@@ -92,18 +93,18 @@ class PurchaseInventoryPosting
                 'remark' => '采购到货入库过账',
             ]);
 
+            $charges = app(PurchaseFinancialFactService::class)->landedCharges($receipt);
             foreach ($receipt->items as $line) {
                 if (!(bool) $line->is_stock_item_snapshot) continue;
                 $qty = $this->qualifiedBaseQuantity($line);
                 if ($qty <= 0) continue;
-                $unitCost = $qty > 0 ? (float) $line->inventory_cost_amount / $qty : 0;
                 app(PurchaseFinancialFactService::class)->assertUnitPrice(bcdiv((string) $line->inventory_cost_amount, number_format($qty, 8, '.', ''), 8));
                 $pipeLotId = $this->pipeLotId($line);
                 $remainingCost = (string) $line->inventory_cost_amount;
                 $remainingQty = number_format($qty, 8, '.', '');
                 $originalQty = (string) ($line->original_received_base_qty ?: $line->actual_base_qty ?: $line->standard_base_qty ?: $line->receipt_qty);
-                $remainingFreight = $line->finance_actual_amount === null
-                    ? CuttingDecimal::share((string) $line->freight_allocated_amount, $originalQty, $remainingQty) : '0.0000';
+                $remainingFreight = CuttingDecimal::share($charges[$line->id]['freight'], $originalQty, $remainingQty);
+                $remainingOther = CuttingDecimal::share($charges[$line->id]['other'], $originalQty, $remainingQty);
                 foreach ($line->allocations as $allocation) {
                     $allocationQty = (float) $allocation->base_qty;
                     if ($allocationQty <= 0) continue;
@@ -111,6 +112,7 @@ class PurchaseInventoryPosting
                     $allocationCost = CuttingDecimal::share($remainingCost, $remainingQty, $allocationQtyDecimal);
                     app(PurchaseFinancialFactService::class)->assertUnitPrice(bcdiv($allocationCost, $allocationQtyDecimal, 8));
                     $allocationFreight = CuttingDecimal::share($remainingFreight, $remainingQty, $allocationQtyDecimal);
+                    $allocationOther = CuttingDecimal::share($remainingOther, $remainingQty, $allocationQtyDecimal);
                     $transactionItem = $this->kernel->apply($transaction, [
                         'item_id' => $line->item_id,
                         'warehouse_id' => $allocation->warehouse_id,
@@ -118,13 +120,9 @@ class PurchaseInventoryPosting
                         'batch_no' => $line->batch_no,
                         'unit_id' => $line->base_unit_id ?: $line->item?->unit_id,
                         'change_qty' => $allocationQty,
-                        'unit_cost' => $unitCost,
+                        'unit_cost' => bcdiv($allocationCost, $allocationQtyDecimal, 8),
                         'cost_amount' => $allocationCost,
-                        'purchase_amount_snapshot' => bcsub($allocationCost, $allocationFreight, 4),
-                        'freight_amount_snapshot' => $allocationFreight,
-                        'other_purchase_cost_amount_snapshot' => $qty > 0
-                            ? round((float) $line->other_purchase_cost_amount * $allocationQty / $qty, 4)
-                            : 0,
+                        ...PurchaseFinancialFactService::costBreakdown($allocationCost, $allocationFreight, $allocationOther),
                         'cost_source_type' => $receipt->settlement_mode === 'replacement_no_charge'
                             ? 'purchase_exchange_replacement'
                             : 'purchase_receipt_frozen_fact',
@@ -142,6 +140,7 @@ class PurchaseInventoryPosting
                     $this->registerReceiptSerials($receipt, $line, $allocation, $transactionItem);
                     $remainingCost = bcsub($remainingCost, $allocationCost, 4);
                     $remainingFreight = bcsub($remainingFreight, $allocationFreight, 4);
+                    $remainingOther = bcsub($remainingOther, $allocationOther, 4);
                     $remainingQty = bcsub($remainingQty, $allocationQtyDecimal, 8);
                 }
             }
@@ -210,6 +209,7 @@ class PurchaseInventoryPosting
                 ->whereIn('posting.transaction_type', ['purchase_receipt_posting', 'purchase_receipt_quality_release'])->where('posting.posting_status', 'posted')
                 ->where('movement.source_item_id', $line->id)
                 ->selectRaw('COALESCE(SUM(movement.change_qty), 0) as qty, COALESCE(SUM(movement.cost_amount), 0) as cost, COALESCE(SUM(movement.freight_amount_snapshot), 0) as freight')
+                ->selectRaw('COALESCE(SUM(movement.other_purchase_cost_amount_snapshot), 0) as other_cost')
                 ->first();
             $delta = bcsub(number_format($this->qualifiedBaseQuantity($line), 8, '.', ''), (string) $posted->qty, 8);
             if (bccomp($delta, '0', 8) <= 0) return null;
@@ -217,9 +217,10 @@ class PurchaseInventoryPosting
             if (bccomp($cost, '0', 4) < 0) $cost = '0.0000';
             app(PurchaseFinancialFactService::class)->assertUnitPrice(bcdiv($cost, $delta, 8));
             $originalQty = (string) ($line->original_received_base_qty ?: $line->actual_base_qty ?: $line->standard_base_qty ?: $line->receipt_qty);
-            $freight = $line->finance_actual_amount === null
-                ? bcsub(CuttingDecimal::share((string) $line->freight_allocated_amount, $originalQty, number_format($this->qualifiedBaseQuantity($line), 8, '.', '')), (string) $posted->freight, 4)
-                : '0.0000';
+            $charges = app(PurchaseFinancialFactService::class)->landedCharges($receipt)[$line->id];
+            $qualifiedQty = number_format($this->qualifiedBaseQuantity($line), 8, '.', '');
+            $freight = bcsub(CuttingDecimal::share($charges['freight'], $originalQty, $qualifiedQty), (string) $posted->freight, 4);
+            $other = bcsub(CuttingDecimal::share($charges['other'], $originalQty, $qualifiedQty), (string) $posted->other_cost, 4);
 
             $allocation = $line->allocations->sortBy('id')->first();
             if (!$allocation) {
@@ -251,11 +252,9 @@ class PurchaseInventoryPosting
                 'batch_no' => $line->batch_no,
                 'unit_id' => $line->base_unit_id ?: $line->item?->unit_id,
                 'change_qty' => (float) $delta,
-                'unit_cost' => (float) $delta > 0 ? (float) $cost / (float) $delta : 0,
+                'unit_cost' => bcdiv($cost, $delta, 8),
                 'cost_amount' => $cost,
-                'purchase_amount_snapshot' => bcsub($cost, $freight, 4),
-                'freight_amount_snapshot' => $freight,
-                'other_purchase_cost_amount_snapshot' => 0,
+                ...PurchaseFinancialFactService::costBreakdown($cost, $freight, $other),
                 'cost_source_type' => 'purchase_receipt_frozen_fact',
                 'source_type' => 'purchase_receipt',
                 'source_id' => $receipt->id,
@@ -369,6 +368,7 @@ class PurchaseInventoryPosting
             }
 
             $first = $purchaseReturn->items->first();
+            $receipt = PurchaseReceipt::query()->findOrFail($purchaseReturn->source_receipt_id);
             $transaction = $this->kernel->begin([
                 
                 'transaction_type' => 'purchase_return_outbound',
@@ -442,7 +442,7 @@ class PurchaseInventoryPosting
                         'change_qty' => -$quantity,
                         'unit_cost' => $unitCost,
                         'cost_amount' => bcsub('0', $returnCost, 4),
-                        'purchase_amount_snapshot' => bcsub('0', (string) $line->settlement_amount, 4),
+                        'purchase_amount_snapshot' => bcsub('0', app(PurchaseCurrencyService::class)->toBase($receipt, (string) $line->settlement_amount), 4),
                         'cost_source_type' => 'purchase_return_frozen_fact',
                         'source_type' => 'purchase_return',
                         'source_id' => $purchaseReturn->id,

@@ -13,7 +13,7 @@ use App\Models\Erp\PurchaseSettlementSource;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
- * Read model for the CNY purchasing settlement facts.
+ * Read model for purchasing settlement facts in each original currency.
  *
  * It deliberately reads PurchaseSettlementSource instead of reconstructing
  * payable figures from receipt screens.  A receipt, a quality hold, a return,
@@ -25,9 +25,9 @@ class PurchasePayableQueryService
 {
     public function payables(array $filters, int $perPage): array
     {
-        $query = $this->baseSourceQuery($filters)->with('supplier:id,supplier_code,supplier_name');
+        $query = $this->baseSourceQuery($filters);
         $summary = $this->sourceSummary(clone $query);
-        $page = $query->latest('business_date')->latest('id')->paginate($perPage);
+        $page = $query->with('supplier:id,supplier_code,supplier_name')->latest('business_date')->latest('id')->paginate($perPage);
         $page->getCollection()->load('receiptItem.item');
 
         $sourceExtras = $this->sourceExtras($page->getCollection());
@@ -38,16 +38,18 @@ class PurchasePayableQueryService
             ->where('direction', FinanceConstants::DIRECTION_PAYMENT)
             ->where('party_type', 'supplier')->where('status', FinanceConstants::STATUS_CONFIRMED)
             ->whereIn('party_id', $page->getCollection()->pluck('supplier_id')->unique())
-            ->where('amount', '>', $allocated)->distinct()->pluck('party_id')->map(fn ($id) => (int) $id)->all();
+            ->where('amount', '>', $allocated)->distinct()->get(['party_id', 'currency'])
+            ->keyBy(fn ($doc) => $doc->party_id.':'.$doc->currency);
 
         return [
             ...$page->toArray(),
             'data' => $page->getCollection()->map(fn (PurchaseSettlementSource $source) => $this->payablePayload(
                 $source,
                 $sourceExtras[(int) $source->id] ?? ['prepayment_applied_amount' => '0.0000', 'pending_refund_amount' => '0.0000', 'red_invoice_amount' => '0.0000'],
-                in_array((int) $source->supplier_id, $prepaidSuppliers, true),
+                $prepaidSuppliers->has($source->supplier_id.':'.$source->currency),
             ))->values(),
-            'summary' => $summary,
+            'summary_by_currency' => $summary,
+            'summary' => count($summary) === 1 ? $summary[0] : null,
         ];
     }
 
@@ -61,7 +63,8 @@ class PurchasePayableQueryService
 
     private function baseSourceQuery(array $filters): Builder
     {
-        $query = PurchaseSettlementSource::query()->where('currency', 'CNY');
+        $query = PurchaseSettlementSource::query();
+        if (!empty($filters['currency'])) $query->where('currency', strtoupper(trim($filters['currency'])));
         if (!empty($filters['supplier_id'])) $query->where('supplier_id', (int) $filters['supplier_id']);
         if (!empty($filters['source_id'])) $query->whereKey((int) $filters['source_id']);
         if (!empty($filters['purchase_order_no'])) $query->where('purchase_order_no_snapshot', 'like', '%'.trim((string) $filters['purchase_order_no']).'%');
@@ -106,20 +109,20 @@ class PurchasePayableQueryService
 
     private function sourceSummary(Builder $query): array
     {
-        $rows = $query->get(['eligible_amount', 'ap_offset_amount', 'frozen_amount', 'allocated_amount', 'invoice_matched_amount']);
-        return $rows->reduce(function (array $carry, PurchaseSettlementSource $source): array {
-            $payable = Money::maxZero(Money::sub(Money::settle((string) $source->eligible_amount), Money::settle((string) $source->ap_offset_amount)));
-            $carry['current_payable_amount'] = Money::add($carry['current_payable_amount'], $payable);
-            $carry['quality_frozen_amount'] = Money::add($carry['quality_frozen_amount'], Money::settle((string) $source->frozen_amount));
-            $carry['paid_amount'] = Money::add($carry['paid_amount'], Money::settle((string) $source->allocated_amount));
-            $carry['unpaid_amount'] = Money::add($carry['unpaid_amount'], Money::maxZero(Money::sub($payable, Money::settle((string) $source->allocated_amount))));
-            $carry['received_invoice_amount'] = Money::add($carry['received_invoice_amount'], Money::settle((string) $source->invoice_matched_amount));
-            $carry['unreceived_invoice_amount'] = Money::add($carry['unreceived_invoice_amount'], Money::maxZero(Money::sub($payable, Money::settle((string) $source->invoice_matched_amount))));
-            return $carry;
-        }, [
-            'current_payable_amount' => '0.0000', 'quality_frozen_amount' => '0.0000', 'paid_amount' => '0.0000',
-            'unpaid_amount' => '0.0000', 'received_invoice_amount' => '0.0000', 'unreceived_invoice_amount' => '0.0000',
-        ]);
+        // 与明细一致，逐笔取分、抵扣、截零后才按原币汇总，避免一笔超付吞掉另一笔未付。
+        $payable = 'GREATEST(ROUND(eligible_amount, 2) - ROUND(ap_offset_amount, 2), 0)';
+        return $query->toBase()->select('currency')
+            ->selectRaw("SUM($payable) AS current_payable_amount")
+            ->selectRaw('SUM(ROUND(frozen_amount, 2)) AS quality_frozen_amount')
+            ->selectRaw('SUM(ROUND(allocated_amount, 2)) AS paid_amount')
+            ->selectRaw("SUM(GREATEST($payable - ROUND(allocated_amount, 2), 0)) AS unpaid_amount")
+            ->selectRaw('SUM(ROUND(invoice_matched_amount, 2)) AS received_invoice_amount')
+            ->selectRaw("SUM(GREATEST($payable - ROUND(invoice_matched_amount, 2), 0)) AS unreceived_invoice_amount")
+            ->groupBy('currency')->orderBy('currency')->get()->map(function ($row): array {
+                $values = (array) $row;
+                unset($values['currency']);
+                return ['currency' => $row->currency] + array_map([Money::class, 'normalize'], $values);
+            })->all();
     }
 
     private function payablePayload(PurchaseSettlementSource $source, array $extras, bool $hasAvailablePrepayment): array
@@ -145,6 +148,8 @@ class PurchasePayableQueryService
             'purchase_order_no' => $source->purchase_order_no_snapshot,
             'business_date' => $source->business_date?->toDateString(),
             'currency' => $source->currency,
+            'base_currency' => $source->base_currency,
+            'business_exchange_rate' => $source->business_exchange_rate,
             'current_payable_amount' => $payable,
             'quality_frozen_amount' => Money::settle((string) $source->frozen_amount),
             'ap_offset_amount' => Money::settle((string) $source->ap_offset_amount),

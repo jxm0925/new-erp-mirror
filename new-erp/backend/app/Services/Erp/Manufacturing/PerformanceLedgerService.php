@@ -5,6 +5,7 @@ namespace App\Services\Erp\Manufacturing;
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Services\Erp\ProductionPerformanceCalculator;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -13,9 +14,8 @@ use Illuminate\Support\Facades\DB;
  *   已结算工时 = 工单工时 × 已出库件数 ÷ 产出件数；没出库的部分一直挂着，叫“未结算”。
  * - 报废单独列：工时按“合格 + 报废”件数平摊，报废那部分在报废审批当月记为“报废工时”，不摊给合格品、不进订单。
  * - 月度滚动：上月结转（月初未结）+ 本月新做 − 本月出库结算 − 本月报废 = 结转下月。没结算的不会重复累加，只是往后结转，等出库那个月再结。
- * - 提成只在出库时产生：订单折后金额 × 出库占比 × 工序提成比例，按工序参与人份额分（负责人按分摊规则固定比例、其余平分；
- *   订单可人工调整并确认结算，见 ProductionShareResolver；集中开料仍按实际工时）。
- * - 发货包装作业：随发货单发货结算。
+ * - 提成按订单策略从作业计提事件归集。工单完工计提绝不能伪造出库或把工时提前结转。
+ * - 发货执行作业：随发货单发货结算。
  * - 集中开料记录：一批只开一个 BOM，按实际计时；工单下料「已备料」按件数领走，这批的工时按 领走件数 ÷ 总件数 跟着那张工单的产品出库结算，
  *   没领完的件留在这批里（结余）一直往后结转。提成：那张工单下料工序的提成池按工时占比分给这批开料的人（和在工单上计时的人一起按工时分）。
  * - 客户退货：只记录（哪个月、哪张订单、退了几件、对应哪些工单），不扣工时和提成——退货一般伴随售后，
@@ -24,13 +24,15 @@ use Illuminate\Support\Facades\DB;
  */
 final class PerformanceLedgerService
 {
-    private const SOURCE_LABELS = ['sales_order' => '订单工单', 'stock' => '备货工单', 'work_order' => '半成品工单', 'packing' => '发货包装'];
+    private const SOURCE_LABELS = ['sales_order' => '订单工单', 'stock' => '备货工单', 'work_order' => '半成品工单', 'packing' => '发货执行'];
 
     private bool $loaded = false;
     private array $wos = [];
     private array $woByKey = [];
     private array $consumers = [];
     private array $direct = [];
+    private array $completionSources = [];
+    private array $completionMemo = [];
     private array $labor = [];
     private array $ops = [];
     private array $shares = [];
@@ -39,6 +41,7 @@ final class PerformanceLedgerService
     private array $packing = [];
     private array $memo = [];
     private array $issues = [];
+    private array $operationDates = [];
     private array $occMaps = [];
     private array $lineShipped = [];
     private array $lineReturns = [];
@@ -56,48 +59,65 @@ final class PerformanceLedgerService
     /** 份额取数口径：key => opId => [type, id, ids, owner, labor]；未登记的（集中开料）沿用 $shares。 */
     private array $shareInfo = [];
 
-    public function __construct(private readonly ProductionPerformanceCalculator $calc, private readonly ProductionShareResolver $resolver) {}
+    public function __construct(private readonly ProductionPerformanceCalculator $calc, private readonly ProductionShareResolver $resolver, private readonly PerformanceStages $stages) {}
 
     /** 月度结算：每人的 上月结转 / 本月新做 / 本月出库结算 / 结转下月 工时，和本月结算提成；可展开到工单。 */
-    public function month(string $month, bool $amounts, ?int $employeeId = null): array
+    public function month(string $month, bool $amounts, ?int $employeeId = null, ?int $stageId = null): array
     {
         if (! preg_match('/^\d{4}-\d{2}$/', $month)) throw new WorkOrderDomainException('month_invalid', '月份格式应为 2026-11。', 422);
         $this->load();
         $start = Carbon::parse($month.'-01')->toDateString();
         $end = Carbon::parse($month.'-01')->endOfMonth()->toDateString();
         $people = [];
+        $byStage = [];
         foreach ($this->units() as $unit) {
             foreach ($unit['ops'] as $opId => $op) {
+                $stage = $op['stage'] ?? $this->stages->fields(null);
+                if (! PerformanceStages::matches($stage, $stageId)) continue;
                 $fb = $this->fraction($unit, $start, false);
                 $fe = $this->fraction($unit, $end, true);
                 $sb = $this->scrapFraction($unit, $start, false);
                 $se = $this->scrapFraction($unit, $end, true);
                 $events = array_filter($this->events($unit), fn ($e) => $e['date'] >= $start && $e['date'] <= $end);
                 $allocated = [];
-                foreach ($this->commissionPools($unit, $opId, $op, $events) as $pool) {
+                $prices = [];
+                $accruals = array_filter($this->commissionEvents($unit, $op), fn ($e) => $e['date'] >= $start && $e['date'] <= $end);
+                foreach ($this->commissionPools($unit, $opId, $op, $accruals, $prices) as $pool) {
                     foreach ($pool['allocated'] as $emp => $amount)
                         $allocated[$emp] = bcadd($allocated[$emp] ?? '0', $amount, 2);
                 }
                 // 没有计时的协同人也按份额分提成（用户规则不看工时），工时部分为 0。
                 $laborRows = $this->labor[$unit['key']][$opId] ?? [];
                 foreach (array_keys($allocated) as $emp) $laborRows[$emp] ??= [];
+                // 已完工且有产出的发货作业可能没有计时或免提成，仅在实际完工月补列参与人，不生成工时。
+                $completed = $unit['completed_on'] ?? null;
+                $outputIds = $completed && $completed >= $start && $completed <= $end
+                    ? $this->shareInfo[$unit['key']][$opId]['ids'] : [];
+                foreach ($outputIds as $emp) $laborRows[$emp] ??= [];
                 foreach ($laborRows as $emp => $rows) {
                     if ($employeeId && $emp !== $employeeId) continue;
                     $lb = $this->sumLabor($rows, $start, false);
                     $le = $this->sumLabor($rows, $end, true);
-                    if ($le <= 0 && bccomp($allocated[$emp] ?? '0', '0', 4) === 0) continue;
                     $opening = $lb * (1 - $fb - $sb);
                     $closing = $le * (1 - $fe - $se);
                     $new = $le - $lb;
                     $settled = $le * $fe - $lb * $fb;
                     $scrap = $le * $se - $lb * $sb;
                     $commission = $allocated[$emp] ?? '0.00';
-                    if (abs($opening) < 0.05 && abs($new) < 0.05 && abs($settled) < 0.05 && abs($scrap) < 0.05 && bccomp($commission, '0', 4) === 0) continue;
+                    // 展示精度不能决定是否有报工。只跳过当月无会话、产出、提成和结转的空行。
+                    if (max(abs($opening), abs($new), abs($settled), abs($scrap)) < 0.00000001
+                        && bccomp($commission, '0', 4) === 0 && ! in_array($emp, $outputIds, true)
+                        && ! array_filter($rows, fn ($row) => $row[0] >= $start && $row[0] <= $end)) continue;
                     $people[$emp] ??= ['employee_legacy_id' => $emp, 'employee_name' => $this->name($unit['key'], $opId, $emp),
                         'opening' => 0.0, 'new' => 0.0, 'settled' => 0.0, 'scrap' => 0.0, 'closing' => 0.0, 'commission' => '0', 'rows' => []];
                     $p = &$people[$emp];
                     foreach (['opening' => $opening, 'new' => $new, 'settled' => $settled, 'scrap' => $scrap, 'closing' => $closing] as $k => $v) $p[$k] += $v;
                     $p['commission'] = bcadd($p['commission'], $commission, 12);
+                    $dimension = (int) $stage['production_stage_id'];
+                    $byStage[$dimension] ??= $stage + ['commission' => '0', 'new' => 0.0, 'settled' => 0.0];
+                    $byStage[$dimension]['commission'] = bcadd($byStage[$dimension]['commission'], $commission, 12);
+                    $byStage[$dimension]['new'] += $new;
+                    $byStage[$dimension]['settled'] += $settled;
                     $rk = $unit['key'];
                     $p['rows'][$rk] ??= $this->unitInfo($unit, $end) + ['operations' => [], 'opening' => 0.0, 'new' => 0.0, 'settled' => 0.0, 'scrap' => 0.0, 'closing' => 0.0,
                         'commission' => '0', 'shipped_in_month' => $this->shippedTo($events)];
@@ -105,20 +125,28 @@ final class PerformanceLedgerService
                     foreach (['opening' => $opening, 'new' => $new, 'settled' => $settled, 'scrap' => $scrap, 'closing' => $closing] as $k => $v) $r[$k] += $v;
                     $r['commission'] = bcadd($r['commission'], $commission, 12);
                     if (! in_array($op['name'], $r['operations'], true)) $r['operations'][] = $op['name'];
+                    $fallback = $unit['kind'] === 'work_order' ? PerformancePlanRateService::pricing((array) $op['operation'])
+                        : ($op['pricing'] ?? PerformancePlanRateService::pricing());
+                    $display = array_map(fn ($v) => PerformanceAccrual::display($v, $amounts), array_values($prices));
+                    $pricing = count($display) > 1 ? ['pricing_mode' => 'mixed', 'performance_rate' => null, 'fixed_unit_price' => null]
+                        : ($display[0] ?? PerformanceAccrual::display($fallback, $amounts));
+                    $r['operation_details'][] = $stage + $pricing + ['operation_name' => $op['name'], 'pricing_details' => $display,
+                        'new' => round($new, 2), 'settled' => round($settled, 2), 'commission' => $amounts ? $this->calc->round($commission) : null];
                     unset($p, $r);
                 }
             }
         }
         // 返工工时：按本月干活的时间单列，不进结转、结算和提成。
         foreach ($this->rework as $emp => $list) {
+            if ($stageId !== null) $list = array_values(array_filter($list, fn ($row) => PerformanceStages::matches($row[5], $stageId)));
             if ($employeeId && $emp !== $employeeId) continue;
             $m = array_sum(array_map(fn ($r) => $r[0] >= $start && $r[0] <= $end ? $r[1] : 0, $list));
-            if ($m < 0.05) continue;
+            if ($m <= 0) continue;
             $people[$emp] ??= ['employee_legacy_id' => $emp, 'employee_name' => $list[0][4],
                 'opening' => 0.0, 'new' => 0.0, 'settled' => 0.0, 'scrap' => 0.0, 'closing' => 0.0, 'commission' => '0', 'rows' => []];
             $people[$emp]['rework'] = $m;
         }
-        $additional = app(OrderChangeLaborService::class)->monthAdditional($start, $end, $employeeId);
+        $additional = app(OrderChangeLaborService::class)->monthAdditional($start, $end, $employeeId, $stageId);
         foreach (['disposition_labor' => 'disposition', 'cancelled_labor' => 'cancelled'] as $kind => $field) {
             foreach ($additional[$kind]['rows'] as $row) {
                 $emp = $row['employee_legacy_id'];
@@ -136,7 +164,7 @@ final class PerformanceLedgerService
             $p['actual_new_minutes'] = $p['new'] + $p['rework'] + $p['disposition'] + $p['cancelled'];
             foreach (['opening', 'new', 'settled', 'scrap', 'closing', 'rework', 'disposition', 'cancelled', 'actual_new_minutes'] as $k) $totals[$k] += $p[$k];
             $totals['commission'] = bcadd($totals['commission'], $p['commission'], 12);
-            $rows = array_values(array_map(fn ($r) => $this->roundRow($r, $amounts), $p['rows']));
+            $rows = array_values(array_map(fn ($r) => $this->roundRow($r, $amounts) + PerformanceStages::row($r['operation_details']), $p['rows']));
             usort($rows, fn ($a, $b) => [$b['settled'], $b['closing']] <=> [$a['settled'], $a['closing']]);
             $out[] = ['rows' => $rows] + $this->roundRow($p, $amounts);
         }
@@ -148,10 +176,18 @@ final class PerformanceLedgerService
             // 预留：以后按售后责任算出的工时 / 提成调整接在这里，现在为空、不参与结算。
             'labor_adjustment' => null, 'commission_adjustment' => null, 'adjustment_status' => '待定（售后按责任手动处理）'];
         usort($returns, fn ($a, $b) => $a['date'] <=> $b['date']);
-        return ['month' => $month, 'start' => $start, 'end' => $end, 'employees' => $out, 'returns' => $returns, 'totals' => $this->roundRow($totals, $amounts), 'amount_visible' => $amounts,
+        $stageTotals = [];
+        foreach ($this->stages->options() as $stage) {
+            $group = $byStage[$stage['id']] ?? null;
+            if ($group) $stageTotals[] = array_replace($group, ['new' => round($group['new'], 2), 'settled' => round($group['settled'], 2),
+                'commission' => $amounts ? $this->calc->round($group['commission']) : null]);
+        }
+        $summary = PerformanceAccrual::summary($this->resolver->policyForOrder(null));
+        $summary['rule'] .= '工时独立结转，月初未结 + 本月新做 − 本月出库结算 − 本月报废 = 结转下月。返工工时单列，不参与提成。';
+        return $summary + ['stages' => $this->stages->options(), 'production_stage_id' => $stageId, 'stage_totals' => $stageTotals,
+            'month' => $month, 'start' => $start, 'end' => $end, 'employees' => $out, 'returns' => $returns, 'totals' => $this->roundRow($totals, $amounts), 'amount_visible' => $amounts,
             'additional_labor' => $additional,
-            'issues' => array_values(array_unique($this->issues)),
-            'rule' => '月初未结（上月结转）+ 本月新做 − 本月出库结算 − 本月报废 = 结转下月。报废的工时单独列出，不摊给合格品。工时挂在做出来的产品上，产品出库（或被装进的整机出库）那个月才结算，没出库的往后结转，不会重复累加。集中开料按实际计时，工单领几件带走几件的工时（这批总工时 ÷ 总件数 × 件数），没领的留在开料记录里往后结转。返工工时按本月实际干活单独列，不进结转和结算，不算提成。'];
+            'issues' => array_values(array_unique($this->issues))];
     }
 
     /**
@@ -160,9 +196,9 @@ final class PerformanceLedgerService
      * - 本人每台工时 = 本人在这张工单上累计工时 ÷ 工单投入台数；工单每台工时 = 工单全部人累计工时 ÷ 投入台数。
      *   工单还没做完时累计工时会继续增加，每台工时以完工后为准。
      * - 成品工单只算它自己的工时；架子、电箱等半成品和集中开料在各自的行里单独列。
-     * $kind：finished 只看成品，semi 只看半成品（含集中开料），packing 只看发货包装，空为全部。
+     * $kind：finished 只看成品，semi 只看半成品（含集中开料），packing 只看发货执行，空为全部。
      */
-    public function production(string $month, ?string $kind = null, ?int $employeeId = null): array
+    public function production(string $month, ?string $kind = null, ?int $employeeId = null, ?int $stageId = null): array
     {
         if (! preg_match('/^\d{4}-\d{2}$/', $month)) throw new WorkOrderDomainException('month_invalid', '月份格式应为 2026-11。', 422);
         $this->load();
@@ -175,13 +211,13 @@ final class PerformanceLedgerService
         $itemIds = array_values(array_unique(array_map(fn ($wo) => (int) $wo->item_id, $this->wos)));
         $itemTypes = DB::table('erp_items')->whereIn('id', $itemIds ?: [0])->pluck('item_type', 'id')->all();
 
-        // 统计对象：工单、发货包装（按包装作业自己的完工时间）、集中开料（含还没结束的批次，已结束的计时段照算）。
+        // 统计对象：工单、发货执行（按包装作业自己的完工时间）、集中开料（含还没结束的批次，已结束的计时段照算）。
         $targets = [];
         foreach ($this->units() as $unit) {
             if ($unit['kind'] === 'cut') continue;
             $key = $unit['key'];
             if ($unit['kind'] === 'packing') {
-                $targets[] = ['unit' => $unit, 'key' => $key, 'class' => 'packing', 'class_label' => '发货包装', 'labor' => $this->labor[$key] ?? [], 'ops' => $unit['ops'],
+                $targets[] = ['unit' => $unit, 'key' => $key, 'class' => 'packing', 'class_label' => '发货执行', 'labor' => $this->labor[$key] ?? [], 'ops' => $unit['ops'],
                     'base' => 1.0, 'done' => null, 'info' => $this->unitInfo($unit, $end), 'name' => fn ($emp) => $this->name($key, 0, $emp)];
                 continue;
             }
@@ -230,6 +266,8 @@ final class PerformanceLedgerService
             $unitTotal = 0.0;
             $mine = [];
             foreach ($t['ops'] as $opId => $op) {
+                $stage = $op['stage'] ?? $this->stages->fields(null);
+                if (! PerformanceStages::matches($stage, $stageId)) continue;
                 foreach ($t['labor'][$opId] ?? [] as $emp => $rows) {
                     $total = $this->sumLabor($rows, $end, true);
                     $unitTotal += $total;
@@ -238,6 +276,8 @@ final class PerformanceLedgerService
                     $mine[$emp] ??= ['month' => 0.0, 'total' => 0.0, 'ops' => [], 'all_ops' => [], 'name' => ($t['name'])($emp)];
                     $mine[$emp]['month'] += $inMonth;
                     $mine[$emp]['total'] += $total;
+                    if ($total > 0) $mine[$emp]['details'][] = $stage + ['operation_name' => $op['name'],
+                        'month_minutes' => round($inMonth, 2), 'total_minutes' => round($total, 2)];
                     if ($total > 0.0001 && ! in_array($op['name'], $mine[$emp]['all_ops'], true)) $mine[$emp]['all_ops'][] = $op['name'];
                     if ($inMonth > 0.0001 && ! in_array($op['name'], $mine[$emp]['ops'], true)) $mine[$emp]['ops'][] = $op['name'];
                 }
@@ -255,7 +295,7 @@ final class PerformanceLedgerService
                 elseif ($t['class'] === 'finished') $p['finished_units'] += $doneMonth;
                 elseif ($t['class'] === 'semi') $p['semi_units'] += $doneMonth;
                 else $p['packing_count'] += $doneMonth;
-                $p['rows'][] = [
+                $p['rows'][] = PerformanceStages::row($m['details'] ?? []) + [
                     'key' => $t['key'], 'class' => $t['class'], 'class_label' => $t['class_label'],
                     'work_order_id' => $info['work_order_id'] ?? null, 'cutting_run_id' => $info['cutting_run_id'] ?? null,
                     'work_order_no' => $info['work_order_no'], 'source_label' => $info['source_label'], 'item_name' => $info['item_name'],
@@ -273,6 +313,7 @@ final class PerformanceLedgerService
         }
         // 返工：每人每张工单一行（标“返工”），工时单列，不算完工台数、不进本月工时合计。
         foreach ($this->rework as $emp => $list) {
+            if ($stageId !== null) $list = array_values(array_filter($list, fn ($row) => PerformanceStages::matches($row[5], $stageId)));
             if ($employeeId && $emp !== $employeeId) continue;
             foreach (collect($list)->groupBy(fn ($r) => $r[2]) as $woId => $rows) {
                 $wo = $this->wos[(int) $woId] ?? DB::table('erp_mfg_work_orders')->find($woId);
@@ -285,7 +326,8 @@ final class PerformanceLedgerService
                 $people[$emp] ??= ['employee_legacy_id' => $emp, 'employee_name' => $rows->first()[4], 'finished_units' => 0.0, 'semi_units' => 0.0, 'cut_pieces' => 0.0, 'packing_count' => 0,
                     'month_minutes' => 0.0, 'work_order_count' => 0, 'rows' => []];
                 $people[$emp]['month_rework_minutes'] = ($people[$emp]['month_rework_minutes'] ?? 0) + $monthReworkMinutes;
-                $people[$emp]['rows'][] = ['key' => 'R'.$woId, 'class' => $semi ? 'semi' : 'finished', 'class_label' => $semi ? '半成品' : '成品', 'is_rework' => true,
+                $details = $rows->map(fn ($r) => $r[5] + ['operation_name' => $r[3]])->unique()->values()->all();
+                $people[$emp]['rows'][] = PerformanceStages::row($details) + ['key' => 'R'.$woId, 'class' => $semi ? 'semi' : 'finished', 'class_label' => $semi ? '半成品' : '成品', 'is_rework' => true,
                     'work_order_id' => (int) $woId, 'cutting_run_id' => null, 'work_order_no' => $wo->work_order_no,
                     'source_label' => $wo->rework_of_work_order_id ? '返工工单' : (self::SOURCE_LABELS[$wo->source_type] ?? $wo->source_type),
                     'item_name' => $wo->item_name, 'sales_order_no' => $wo->sales_order_no, 'unit_name' => $wo->unit_name ?: '台',
@@ -302,9 +344,10 @@ final class PerformanceLedgerService
         }
         unset($p);
         usort($out, fn ($a, $b) => [$b['finished_units'], $b['month_minutes']] <=> [$a['finished_units'], $a['month_minutes']]);
-        return ['month' => $month, 'start' => $start, 'end' => $end, 'kind' => $kind, 'employees' => $out,
-            'additional_labor' => app(OrderChangeLaborService::class)->monthAdditional($start, $end, $employeeId),
-            'rule' => '按干活时间统计，不看出库。只要在工单上做过工序就算参与了这张工单本月完工的台数（多人一起做每人都算）；本人每台工时 = 本人在这张工单上累计工时 ÷ 工单投入台数，工单每台工时 = 全部人累计工时 ÷ 投入台数，工单没做完时还会增加。成品只算整机工单自己的工时，架子、电箱等半成品和集中开料单独列；集中开料还没结束的批次照算已计时的工时，件数在结束那天计入；发货包装按包装完成的日期计入。返工（返工计时、返工工单）单独标「返工」、单列返工工时，不算完工台数，也不进本月工时。'];
+        return ['stages' => $this->stages->options(), 'production_stage_id' => $stageId,
+            'month' => $month, 'start' => $start, 'end' => $end, 'kind' => $kind, 'employees' => $out,
+            'additional_labor' => app(OrderChangeLaborService::class)->monthAdditional($start, $end, $employeeId, $stageId),
+            'rule' => '按干活时间统计，不看出库。只要在工单上做过工序就算参与了这张工单本月完工的台数（多人一起做每人都算）；本人每台工时 = 本人在这张工单上累计工时 ÷ 工单投入台数，工单每台工时 = 全部人累计工时 ÷ 投入台数，工单没做完时还会增加。成品只算整机工单自己的工时，架子、电箱等半成品和集中开料单独列；集中开料还没结束的批次照算已计时的工时，件数在结束那天计入；发货执行按作业完成的日期计入。返工（返工计时、返工工单）单独标「返工」、单列返工工时，不算完工台数，也不进本月工时。'];
     }
 
     /** 按工单看工时对应的产品去向：已出库多少、已领用待出库多少、在库多少；已结算 / 未结算工时。 */
@@ -312,18 +355,27 @@ final class PerformanceLedgerService
     {
         $this->load();
         $today = now()->toDateString();
+        $stageId = isset($filters['production_stage_id']) ? (int) $filters['production_stage_id'] : null;
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $rows = [];
         foreach ($this->units() as $unit) {
             if (! in_array($unit['kind'], ['work_order', 'cut'], true)) continue;
             $total = 0.0;
-            foreach ($this->labor[$unit['key']] ?? [] as $emps) foreach ($emps as $r) $total += $this->sumLabor($r, $today, true);
+            $details = [];
+            foreach ($this->labor[$unit['key']] ?? [] as $id => $emps) {
+                $op = $unit['ops'][$id] ?? [];
+                $stage = $op['stage'] ?? $this->stages->fields(null);
+                if (! PerformanceStages::matches($stage, $stageId)) continue;
+                $before = $total;
+                foreach ($emps as $r) $total += $this->sumLabor($r, $today, true);
+                if ($total > $before) $details[] = $stage + ['operation_name' => $op['name'] ?? '', 'labor_minutes' => round($total - $before, 2)];
+            }
             if ($total <= 0) continue;
             $info = $this->unitInfo($unit, $today);
             if ($keyword !== '' && ! str_contains($info['work_order_no'].$info['item_name'].($info['sales_order_no'] ?? ''), $keyword)) continue;
             $f = $this->fraction($unit, $today, true);
             $sf = $this->scrapFraction($unit, $today, true);
-            $row = $info + ['labor_minutes' => round($total, 1), 'settled_minutes' => round($total * $f, 1), 'scrap_minutes' => round($total * $sf, 1),
+            $row = $info + PerformanceStages::row($details) + ['labor_minutes' => round($total, 1), 'settled_minutes' => round($total * $f, 1), 'scrap_minutes' => round($total * $sf, 1),
                 'unsettled_minutes' => round(max(0, $total * (1 - $f - $sf)), 1)];
             if (! empty($filters['only_unsettled']) && $row['unsettled_minutes'] < 0.05) continue;
             $rows[] = $row;
@@ -332,7 +384,7 @@ final class PerformanceLedgerService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $per = min(50, max(1, (int) ($filters['per_page'] ?? 10)));
         $sum = fn ($k) => round(array_sum(array_column($rows, $k)), 1);
-        return ['data' => array_slice($rows, ($page - 1) * $per, $per), 'total' => count($rows), 'current_page' => $page, 'per_page' => $per,
+        return ['stages' => $this->stages->options(), 'data' => array_slice($rows, ($page - 1) * $per, $per), 'total' => count($rows), 'current_page' => $page, 'per_page' => $per,
             'summary' => ['labor_minutes' => $sum('labor_minutes'), 'settled_minutes' => $sum('settled_minutes'), 'scrap_minutes' => $sum('scrap_minutes'), 'unsettled_minutes' => $sum('unsettled_minutes')]];
     }
 
@@ -393,13 +445,13 @@ final class PerformanceLedgerService
         $wanted = array_fill_keys($orderIds, true);
         $totals = [];
         foreach ($this->units() as $unit) {
-            $months = [];
-            foreach ($this->events($unit) as $event) {
-                $id = $this->lines[$event['line_id']]['order_id'] ?? null;
-                if (isset($wanted[$id]) && !empty($event['date'])) $months[substr($event['date'], 0, 7)][] = $event;
-            }
-            foreach ($months as $events) {
-                foreach ($unit['ops'] as $opId => $op) {
+            foreach ($unit['ops'] as $opId => $op) {
+                $months = [];
+                foreach ($this->commissionEvents($unit, $op) as $event) {
+                    $id = $this->lines[$event['line_id']]['order_id'] ?? null;
+                    if (isset($wanted[$id]) && ! empty($event['date'])) $months[substr($event['date'], 0, 7)][] = $event;
+                }
+                foreach ($months as $events) {
                     foreach ($this->commissionPools($unit, $opId, $op, $events) as $id => $pool) {
                         // 同一提成池跨多行，只有订单总额有账本依据，不自行拆分员工结算尾差。
                         $line = count($pool['lines']) === 1 ? array_key_first($pool['lines']) : 0;
@@ -415,21 +467,56 @@ final class PerformanceLedgerService
 
     // ---------- 内部 ----------
 
+    /** 产出与真实出库分开。完工口径只补订单工单尚未出库的余额，发货后同一份数量改由实发来源承接，仍归原完工月。 */
+    private function commissionEvents(array $unit, array $op): array
+    {
+        if ($unit['kind'] === 'packing') return $unit['events'];
+        $events = $this->events($unit, true);
+        $out = [];
+        foreach ($events as $event) {
+            $line = $this->lines[$event['line_id']] ?? null;
+            if (! $line) continue;
+            $operation = $op['operation'] ?? $event['cut_operation'] ?? null;
+            if (! $operation || $operation->execution_context !== 'production') continue;
+            if ($line['trigger'] === 'work_order_completed' && empty($event['from_stock'])) {
+                $wo = $this->wos[$operation->work_order_id];
+                $operationDone = PerformanceAccrual::operationComplete($operation);
+                if (! PerformanceAccrual::complete($wo) && ! $operationDone) continue;
+                // 旧工序表没有 completed_at，以合格报工、完工入库的时间为准。无历史报工的完工状态取其变更日。
+                $date = $wo->completed_at ?: ($this->operationDates[$operation->id] ?? $wo->closed_at
+                    ?? ($operationDone ? $operation->updated_at : $wo->updated_at));
+                if (! $date) {
+                    $this->issues[] = "{$wo->work_order_no}：缺少完工日期，无法归入结算月份。";
+                    continue;
+                }
+                $event['date'] = substr((string) $date, 0, 10);
+            }
+            $out[] = $event;
+        }
+        return $out;
+    }
+
     /** 同一批产品可能卖进不同订单、不同整机位置，提成池必须按订单分开。 */
-    private function commissionPools(array $unit, int $opId, array $op, array $events): array
+    private function commissionPools(array $unit, int $opId, array $op, array $events, array &$prices = []): array
     {
         $pools = [];
         foreach ($events as $event) {
-            if ($unit['kind'] === 'work_order') {
-                $event['rf'] = $this->opRateFor((int) $unit['wo']->id, $op['operation'], $event);
-            }
             $line = $this->lines[$event['line_id']] ?? null;
-            $amount = $line['amount'] ?? null;
-            $factor = $op['rate'] === 'event' ? ($event['rf'] ?? null) : $op['rate'];
-            if ($amount === null || $factor === null || bccomp($factor, '0', 12) <= 0) continue;
+            if (! $line || ! ($event['eligible'] ?? true)) continue;
+            $operation = $op['operation'] ?? $event['cut_operation'] ?? null;
+            $price = $event['price'] ?? $this->opRateFor((int) $operation->work_order_id, $operation, $event);
+            $prices[implode('|', [$price['pricing_mode'], $price['rate'], $price['fixed_unit_price']])] = $price;
+            $pool = PerformanceAccrual::pool($this->calc, $price, $line['amount'], $event['lf'], $event['pieces']);
+            if ($pool === null) {
+                $this->issues[] = ($price['source'] === 'missing' ? '未配置提成' : '缺少销售金额或业务汇率')
+                    ."：{$op['name']}（{$line['order_no']}）";
+                continue;
+            }
+            if (isset($event['cut_share'])) $pool = bcmul($pool, $event['cut_share'], 12);
+            if (bccomp($pool, '0', 12) <= 0) continue;
             $id = $line['order_id'];
             $pools[$id]['lines'][$event['line_id']] = true;
-            $pools[$id]['amount'] = bcadd($pools[$id]['amount'] ?? '0', bcmul(bcmul($amount, $event['lf'], 12), $factor, 12), 12);
+            $pools[$id]['amount'] = bcadd($pools[$id]['amount'] ?? '0', $pool, 12);
         }
         foreach ($pools as $id => $pool) {
             $pools[$id]['allocated'] = $this->calc->splitCommission($pool['amount'], $this->sharesFor($unit['key'], $opId, $id));
@@ -493,61 +580,80 @@ final class PerformanceLedgerService
     }
 
     /** 产品最终出库事件（日期、订单行、占这张工单产出的件数 qty、占订单行的比例 lf）。 */
-    private function events(array $unit): array
+    private function events(array $unit, bool $commission = false): array
     {
         if ($unit['kind'] === 'packing') return $unit['events'];
-        if ($unit['kind'] === 'cut') return $this->runEvents($unit['run']);
+        if ($unit['kind'] === 'cut') return $this->runEvents($unit['run'], $commission);
         $id = (int) $unit['wo']->id;
-        if (isset($this->memo[$id])) return $this->memo[$id];
-        $this->memo[$id] = [];
+        if ($commission) $memo = &$this->completionMemo;
+        else $memo = &$this->memo;
+        if (isset($memo[$id])) return $memo[$id];
+        $memo[$id] = [];
         $events = $this->direct[$id] ?? [];
         usort($events, fn ($a, $b) => $a['date'] <=> $b['date']);
+        if ($commission && isset($this->completionSources[$id])) $events[] = $this->completionSources[$id];
         $events = $this->cap($events, $unit['output']);
         foreach ($this->consumers[$id] ?? [] as $c) {
             $cu = $this->woUnit($this->wos[$c['consumer']]);
             if ($cu['base'] <= 0 || $c['N'] <= 0) continue;
-            foreach ($this->events($cu) as $e) {
+            foreach ($this->events($cu, $commission) as $e) {
                 $position = $c['position_path'] === '' || $e['position_path'] === null ? null
                     : ($e['position_path'] === '' ? $c['position_path'] : $e['position_path'].'/'.$c['position_path']);
                 // qty 只管原有工时结算；lf 按本位置完整需求/净领用分母分提成，外购批次同样占池。
-                $events[] = ['qty' => $c['n'] * $e['qty'] / $cu['base'], 'lf' => bcmul($e['lf'], bcdiv((string) $c['n'], (string) $c['N'], 12), 12),
+                $pieces = PerformanceAccrual::childPieces($e['pieces'], number_format($cu['base'], 8, '.', ''), $c['required'], $c['n'], $c['N']);
+                $events[] = ['pieces' => $pieces, 'qty' => $c['n'] * $e['qty'] / $cu['base'], 'lf' => bcmul($e['lf'], bcdiv((string) $c['n'], (string) $c['N'], 12), 12),
                     'position_path' => $position] + $e;
             }
         }
-        return $this->memo[$id] = $events;
+        if ($commission) {
+            // 母单完工事件会沿领料关系向下传。经过备货件时只保留实发事件，后续各级均归发运月。
+            $fromStock = $unit['wo']->source_type === 'stock';
+            if ($fromStock) $events = array_filter($events, fn ($event) => $event['type'] === 'ship');
+            $remaining = PerformanceAccrual::goodOutput($unit['wo'], (string) array_sum(array_column($this->scraps[$id] ?? [], 1)));
+            foreach ($events as &$event) {
+                if ($fromStock) $event['from_stock'] = true;
+                $event['pieces'] = PerformanceAccrual::minimum($remaining, $event['pieces']);
+                $remaining = bcsub($remaining, $event['pieces'], 12);
+            }
+            unset($event);
+        }
+        return $memo[$id] = $events;
     }
 
     /** 集中开料：领用工单的产品出库时，按领走件数 ÷ 那张工单投入件数 结算这批的件数；提成比例随事件带上。 */
-    private function runEvents(object $r): array
+    private function runEvents(object $r, bool $commission): array
     {
         $key = 'C'.$r->id;
-        if (isset($this->memo[$key])) return $this->memo[$key];
+        if ($commission) $memo = &$this->completionMemo;
+        else $memo = &$this->memo;
+        if (isset($memo[$key])) return $memo[$key];
         $events = [];
         foreach ($this->runAlloc[(int) $r->id] ?? [] as $c) {
             if (! isset($this->wos[$c['consumer']])) continue;
             $cu = $this->woUnit($this->wos[$c['consumer']]);
             if ($cu['base'] <= 0) continue;
-            foreach ($this->events($cu) as $e) {
-                $rate = isset($this->runOps[$c['op']]) ? $this->opRateFor($c['consumer'], $this->runOps[$c['op']], $e) : null;
-                $rf = $rate === null ? '0' : bcmul($rate, $this->runShare[(int) $r->id][$c['consumer']][$c['op']] ?? '0', 12);
-                $events[] = ['qty' => $c['n'] * $e['qty'] / $cu['base'], 'rf' => $rf] + $e;
+            if (! isset($this->runOps[$c['op']])) continue;
+            foreach ($this->events($cu, $commission) as $e) {
+                $events[] = ['qty' => $c['n'] * $e['qty'] / $cu['base'], 'cut_operation' => $this->runOps[$c['op']],
+                    'cut_share' => $this->runShare[(int) $r->id][$c['consumer']][$c['op']] ?? '0'] + $e;
             }
         }
-        return $this->memo[$key] = $events;
+        return $memo[$key] = $events;
     }
 
     /** 同一批产品最多按产出件数结算一次：退回后再发出去的，超出部分不再计工时和提成。 */
     private function cap(array $events, float $output): array
     {
-        $left = $output;
+        $left = number_format($output, 8, '.', '');
         $out = [];
         foreach ($events as $e) {
-            if ($left <= 0.00000001) break;
-            if ($e['qty'] > $left) {
-                $e['lf'] = bcmul($e['lf'], bcdiv(number_format($left, 8, '.', ''), number_format($e['qty'], 8, '.', ''), 12), 12);
-                $e['qty'] = $left;
+            if (bccomp($left, '0', 8) <= 0) break;
+            if (bccomp($e['pieces'], $left, 8) > 0) {
+                $e['lf'] = bcmul($e['lf'], bcdiv($left, $e['pieces'], 12), 12);
+                $e['pieces'] = $left;
+                $e['qty'] = (float) $left;
             }
-            $left -= $e['qty'];
+            $left = bcsub($left, $e['pieces'], 8);
             $out[] = $e;
         }
         return $out;
@@ -614,8 +720,8 @@ final class PerformanceLedgerService
     {
         if ($unit['kind'] === 'packing') {
             $shipped = $unit['events'] && $unit['events'][0]['date'] <= $date;
-            return ['key' => $unit['key'], 'kind' => 'packing', 'work_order_id' => null, 'work_order_no' => $unit['shipment_no'], 'source_label' => '发货包装',
-                'item_name' => $unit['name'], 'sales_order_no' => $unit['order_no'], 'unit_name' => '', 'output_qty' => 1,
+            return ['key' => $unit['key'], 'kind' => 'packing', 'work_order_id' => null, 'work_order_no' => $unit['shipment_no'], 'source_label' => '发货执行',
+                'item_name' => trim(($unit['package_no'] ?? '').' '.$unit['item_name']), 'sales_order_no' => $unit['order_no'], 'unit_name' => '', 'output_qty' => 1,
                 'shipped_qty' => $shipped ? 1 : 0, 'consumed_pending_qty' => 0, 'in_stock_qty' => 0, 'other_qty' => 0, 'pending_qty' => $shipped ? 0 : 1, 'scrapped_qty' => 0,
                 'status_label' => $shipped ? '已发货' : '未发货'];
         }
@@ -673,8 +779,7 @@ final class PerformanceLedgerService
 
     private function roundRow(array $r, bool $amounts): array
     {
-        foreach (['opening', 'new', 'closing', 'scrap', 'rework', 'disposition', 'cancelled', 'actual_new_minutes'] as $k) $r[$k] = round(max(0, $r[$k] ?? 0), 1);
-        $r['settled'] = round(max(0, $r['settled']), 1);
+        foreach (['opening', 'new', 'settled', 'closing', 'scrap', 'rework', 'disposition', 'cancelled', 'actual_new_minutes'] as $k) $r[$k] = round(max(0, $r[$k] ?? 0), 2);
         $r['commission'] = $amounts ? $this->calc->round($r['commission']) : null;
         return $r;
     }
@@ -688,7 +793,7 @@ final class PerformanceLedgerService
     {
         if ($this->loaded) return;
         $this->loaded = true;
-        foreach (DB::table('erp_mfg_work_orders')->where('status', '!=', 'cancelled')->get() as $wo) {
+        foreach (DB::table('erp_mfg_work_orders')->where('status', '!=', 'cancelled')->orderBy('id')->get() as $wo) {
             $this->wos[(int) $wo->id] = $wo;
             $this->woByKey[$wo->item_id.'|'.$wo->work_order_no] = (int) $wo->id;
         }
@@ -696,17 +801,28 @@ final class PerformanceLedgerService
             ->groupBy('work_order_id', DB::raw('DATE(reviewed_at)'))->selectRaw('work_order_id, DATE(reviewed_at) AS d, COUNT(DISTINCT unit_id) AS n')->get() as $r)
             $this->scraps[(int) $r->work_order_id][] = [(string) $r->d, (float) $r->n];
         // 订单行金额（折人民币）和数量
-        $orders = DB::table('erp_sales_orders')->whereIn('id', DB::table('erp_sales_shipments')->select('sales_order_id'))->get()->keyBy('id');
+        $orders = DB::table('erp_sales_orders')->whereIn('id', DB::table('erp_sales_shipments')->select('sales_order_id'))
+            ->orWhereIn('id', DB::table('erp_mfg_work_orders')->where('source_type', 'sales_order')->whereNotNull('sales_order_id')->select('sales_order_id'))
+            ->get()->keyBy('id');
+        $this->resolver->preloadOrders($orders->keys()->all());
         foreach (DB::table('erp_sales_order_lines')->whereIn('sales_order_id', $orders->keys()->all() ?: [0])->where('line_status', '!=', 'removed')->get() as $l) {
             $o = $orders[$l->sales_order_id];
             $foreign = strtoupper((string) ($o->currency ?: 'CNY')) !== strtoupper((string) ($o->base_currency ?: 'CNY'));
             $rate = ! $foreign ? '1' : (bccomp((string) ($o->business_exchange_rate ?? 0), '0', 10) > 0 ? (string) $o->business_exchange_rate : null);
             $q = (float) $l->item_base_required_qty > 0 ? (string) $l->item_base_required_qty : (string) $l->order_qty;
+            $policy = $this->resolver->policyForOrder((int) $o->id);
             $this->lines[(int) $l->id] = ['amount' => $rate === null || $l->amount_incl_tax === null ? null : bcmul((string) $l->amount_incl_tax, $rate, 12),
-                'qty' => $q, 'order_no' => $o->sales_order_no, 'order_id' => (int) $o->id, 'item_name' => $l->product_name ?: $l->item_name];
+                'trigger' => $policy['settlement_trigger'], 'accessory_enabled' => $policy['accessory_commission_enabled'],
+                'demand' => PerformanceAccrual::demand($l, $q),
+                'active' => $o->order_status !== 'cancelled' && $l->line_status !== 'cancelled'
+                    && ! in_array($l->line_type, ['service', 'no_delivery', 'fee', 'auxiliary', 'deduction'], true),
+                'qty' => $q, 'order_no' => $o->sales_order_no, 'order_id' => (int) $o->id, 'item_name' => $l->product_name ?: $l->item_name,
+                'shipment_item_name' => $l->item_name ?: $l->sku_name ?: $l->product_name];
         }
         // 出库（发货）事实
         $shipDates = [];
+        $shippedByLine = [];
+        $shippedByOrderWork = [];
         $ships = DB::table('erp_sales_shipment_lines as l')->join('erp_sales_shipments as s', 's.id', '=', 'l.shipment_id')
             ->whereNotIn('l.line_status', ['cancelled', 'replaced'])
             ->where('s.shipment_status', '!=', 'cancelled')->where(fn ($w) => $w->whereNotNull('l.dispatched_at')->orWhereIn('s.shipment_status', ['shipped', 'completed']))
@@ -715,13 +831,19 @@ final class PerformanceLedgerService
             $shipDates[(int) $s->shipment_id] = min($shipDates[(int) $s->shipment_id] ?? $s->d, $s->d);
             $woId = $this->woByKey[$s->item_id.'|'.$s->batch_no] ?? null;
             $line = $this->lines[(int) $s->sales_order_line_id] ?? null;
-            if (! $woId || ! $line || bccomp($line['qty'], '0', 8) <= 0) continue;
+            if (! $line || bccomp($line['qty'], '0', 8) <= 0) continue;
+            $shippedByLine[$s->sales_order_line_id] = bcadd($shippedByLine[$s->sales_order_line_id] ?? '0', $s->base_qty, 8);
+            if (! $woId) continue;
+            if ((int) $this->wos[$woId]->sales_order_line_id === (int) $s->sales_order_line_id) {
+                $shippedByOrderWork[$woId] = bcadd($shippedByOrderWork[$woId] ?? '0', $s->base_qty, 8);
+            }
             $this->direct[$woId][] = ['type' => 'ship', 'date' => $s->d, 'line_id' => (int) $s->sales_order_line_id, 'order_no' => $line['order_no'], 'shipment_no' => $s->shipment_no,
-                'qty' => (float) $s->base_qty, 'lf' => bcdiv((string) $s->base_qty, $line['qty'], 12), 'shipment_line_id' => (int) $s->id,
+                'qty' => (float) $s->base_qty, 'pieces' => $s->base_qty, 'lf' => bcdiv((string) $s->base_qty, $line['qty'], 12), 'shipment_line_id' => (int) $s->id,
                 'root_work_order_id' => $woId, 'position_path' => '',
                 'root_plan' => json_decode((string) ($s->performance_plan ?: $this->wos[$woId]->performance_plan), true)];
             $this->lineShipped[(int) $s->sales_order_line_id][$woId] = ($this->lineShipped[(int) $s->sales_order_line_id][$woId] ?? 0) + (float) $s->base_qty;
         }
+        $this->loadCompletionSources($shippedByLine, $shippedByOrderWork);
         $this->loadReturns();
         // 领退料先按物理用料行回冲，再按 BOM 位置归池；同一位置可拆给多道工序领料。
         $net = [];
@@ -730,19 +852,21 @@ final class PerformanceLedgerService
         $required = [];
         foreach ($materials as $material) {
             $posKey = $material->position_path ?: '#'.$material->id;
-            $required[(int) $material->work_order_id][$posKey] = ($required[(int) $material->work_order_id][$posKey] ?? 0) + (float) $material->required_qty;
+            $required[(int) $material->work_order_id][$posKey] = bcadd($required[(int) $material->work_order_id][$posKey] ?? '0', $material->required_qty, 8);
         }
         foreach (DB::table('erp_inventory_transaction_items as ti')->join('erp_mfg_material_issues as i', 'i.id', '=', 'ti.source_id')->where('ti.source_type', 'mfg_material_issue')
             ->groupBy('i.work_order_id', 'ti.source_item_id', 'ti.item_id', 'ti.batch_no', DB::raw('DATE(ti.created_at)'))
             ->selectRaw('i.work_order_id, ti.source_item_id, ti.item_id, ti.batch_no, DATE(ti.created_at) AS d, SUM(-ti.change_qty) AS q')->get() as $r) {
-            $net[$r->work_order_id][$r->source_item_id][$r->item_id][(string) $r->batch_no] = ($net[$r->work_order_id][$r->source_item_id][$r->item_id][(string) $r->batch_no] ?? 0) + (float) $r->q;
+            $net[$r->work_order_id][$r->source_item_id][$r->item_id][(string) $r->batch_no] = bcadd(
+                $net[$r->work_order_id][$r->source_item_id][$r->item_id][(string) $r->batch_no] ?? '0', $r->q, 8);
             $dated[$r->work_order_id][$r->source_item_id][$r->item_id][(string) $r->batch_no][] = [$r->d, (float) $r->q];
         }
         foreach (DB::table('erp_mfg_material_return_lines as l')->join('erp_mfg_material_returns as r', 'r.id', '=', 'l.return_id')->where('r.status', 'approved')
             ->groupBy('l.work_order_id', 'l.material_id', 'l.component_item_id', 'l.batch_no', DB::raw('DATE(COALESCE(r.reviewed_at, r.updated_at))'))
             ->selectRaw('l.work_order_id, l.material_id, l.component_item_id, l.batch_no, DATE(COALESCE(r.reviewed_at, r.updated_at)) AS d, SUM(l.qty) AS q')->get() as $r)
             if (isset($net[$r->work_order_id][$r->material_id][$r->component_item_id][(string) $r->batch_no])) {
-                $net[$r->work_order_id][$r->material_id][$r->component_item_id][(string) $r->batch_no] -= (float) $r->q;
+                $net[$r->work_order_id][$r->material_id][$r->component_item_id][(string) $r->batch_no] = bcsub(
+                    $net[$r->work_order_id][$r->material_id][$r->component_item_id][(string) $r->batch_no], $r->q, 8);
                 $dated[$r->work_order_id][$r->material_id][$r->component_item_id][(string) $r->batch_no][] = [$r->d, -(float) $r->q];
             }
         foreach ($net as $consumer => $materialRows) {
@@ -751,19 +875,20 @@ final class PerformanceLedgerService
             foreach ($materialRows as $materialId => $items) {
                 $path = (string) ($materials->get($materialId)?->position_path ?? '');
                 $posKey = $path !== '' ? $path : '#'.$materialId;
-                $positions[$posKey] ??= ['path' => $path, 'total' => 0.0, 'rows' => []];
+                $positions[$posKey] ??= ['path' => $path, 'total' => '0', 'rows' => []];
                 foreach ($items as $itemId => $batches) foreach ($batches as $batch => $q) {
-                    $positions[$posKey]['total'] += max(0, $q);
+                    if (bccomp($q, '0', 8) > 0) $positions[$posKey]['total'] = bcadd($positions[$posKey]['total'], $q, 8);
                     $positions[$posKey]['rows'][] = ['material' => $materialId, 'item' => $itemId, 'batch' => $batch, 'qty' => $q];
                 }
             }
             // 未领用的拆分用料行也属于该位置完整需求，不能因只领了一道工序而提前分完池子。
             foreach ($positions as $posKey => $position) {
-                $total = max($position['total'], $required[(int) $consumer][$posKey] ?? 0);
+                $demand = $required[(int) $consumer][$posKey] ?? '0';
+                $total = bccomp($position['total'], $demand, 8) > 0 ? $position['total'] : $demand;
                 foreach ($position['rows'] as $row) {
                     $producer = $this->woByKey[$row['item'].'|'.$row['batch']] ?? null;
                     if ($producer && $producer !== $consumer && $row['qty'] > 0.00000001)
-                        $this->consumers[$producer][] = ['consumer' => $consumer, 'n' => $row['qty'], 'N' => $total,
+                        $this->consumers[$producer][] = ['consumer' => $consumer, 'n' => $row['qty'], 'N' => $total, 'required' => $demand,
                             'material_id' => $row['material'], 'position_path' => $position['path'],
                             'dated' => $dated[$consumer][$row['material']][$row['item']][$row['batch']] ?? []];
                 }
@@ -773,9 +898,9 @@ final class PerformanceLedgerService
         $reworkWos = DB::table('erp_mfg_work_orders')->whereNotNull('rework_of_work_order_id')->pluck('id')->all();
         foreach (DB::table('erp_mfg_labor_sessions as s')->join('erp_mfg_work_order_operations as o', 'o.id', '=', 's.work_order_operation_id')
             ->where('s.status', '!=', 'active')->whereNotNull('s.ended_at')->where(fn ($w) => $w->where('s.is_rework', true)->orWhereIn('s.work_order_id', $reworkWos ?: [0]))
-            ->groupBy('s.work_order_id', 'o.operation_name', 's.employee_legacy_id', 's.employee_name', DB::raw('DATE(s.ended_at)'))
-            ->selectRaw('s.work_order_id, o.operation_name, s.employee_legacy_id, s.employee_name, DATE(s.ended_at) AS d, SUM(s.labor_minutes) AS m')->get() as $s)
-            $this->rework[(int) $s->employee_legacy_id][] = [(string) $s->d, (float) $s->m, (int) $s->work_order_id, $s->operation_name.'（返工）', $s->employee_name];
+            ->groupBy('s.work_order_id', 'o.production_stage_id', 'o.stage_name', 'o.operation_name', 's.employee_legacy_id', 's.employee_name', DB::raw('DATE(s.ended_at)'))
+            ->selectRaw('s.work_order_id, o.production_stage_id, o.stage_name, o.operation_name, s.employee_legacy_id, s.employee_name, DATE(s.ended_at) AS d, SUM(s.labor_minutes) AS m')->get() as $s)
+            $this->rework[(int) $s->employee_legacy_id][] = [(string) $s->d, (float) $s->m, (int) $s->work_order_id, $s->operation_name.'（返工）', $s->employee_name, $this->stages->fields($s)];
         foreach (DB::table('erp_mfg_labor_sessions')->where('status', '!=', 'active')->whereNotNull('ended_at')->where('is_rework', false)->whereNotIn('work_order_id', $reworkWos ?: [0])
             ->groupBy('work_order_id', 'work_order_operation_id', 'employee_legacy_id', 'employee_name', DB::raw('DATE(ended_at)'))
             ->selectRaw('work_order_id, work_order_operation_id, employee_legacy_id, employee_name, DATE(ended_at) AS d, SUM(labor_minutes) AS m')->get() as $s) {
@@ -791,9 +916,10 @@ final class PerformanceLedgerService
         $partWoIds = $fixedAll->pluck('work_order_id')->map(fn ($v) => (int) $v)->unique()->all();
         $reportWoIds = DB::table('erp_mfg_work_order_operations')->whereIn('id', array_keys(array_filter($contributions)) ?: [0])->pluck('work_order_id')->all();
         $woIds = array_values(array_unique(array_merge($laborWoIds, $partWoIds, $reportWoIds)));
-        foreach (DB::table('erp_mfg_work_order_operations')->whereIn('work_order_id', $woIds ?: [0])->get() as $op)
-            $this->ops['W'.$op->work_order_id][(int) $op->id] = ['name' => $op->operation_name, 'rate' => 'event', 'operation' => $op];
+        foreach (DB::table('erp_mfg_work_order_operations')->whereIn('work_order_id', $woIds ?: [0])->where('execution_context', 'production')->get() as $op)
+            $this->ops['W'.$op->work_order_id][(int) $op->id] = ['name' => $op->operation_name, 'rate' => 'event', 'operation' => $op, 'stage' => $this->stages->fields($op)];
         foreach ($woIds as $woId) {
+            if (! isset($this->wos[$woId])) continue;
             $key = 'W'.$woId;
             $opsLabor = $this->labor[$key] ?? [];
             foreach ($this->ops[$key] ?? [] as $opId => $op) {
@@ -804,6 +930,10 @@ final class PerformanceLedgerService
                 $actual = $contributions[$opId] ?? [];
                 foreach ($actual as $id => $person) $this->shares[$key.'#names'][$id] ??= $person['name'];
                 $runs = $this->runMinutes[$woId][$opId] ?? [];
+                // 与订单统计一致，只有派工、没有任何出工或产出的工序不进入分摊。
+                if (! $actual && ! $runs && (float) $op['operation']->completed_qty <= 0
+                    && ! PerformanceAccrual::operationComplete($op['operation'])
+                    && ($this->wos[$woId]->source_type === 'stock' || ! PerformanceAccrual::complete($this->wos[$woId]))) continue;
                 // 并入集中开料的工序：本道计时的人与开料人一起按工时分（runShare 另算开料人），不套负责人规则。
                 // 换下的人有真实工时或合格报工就保留；未出工的历史挂名不进入分摊池。
                 $ids = array_values(array_unique(array_merge($runs ? array_keys($emps) : array_keys($actual), $activeIds)));
@@ -812,7 +942,8 @@ final class PerformanceLedgerService
                 if ($labor !== null) $this->shares[$key][$opId] = $labor;
                 $owner = $people->firstWhere('role', 'owner');
                 $this->shareInfo[$key][$opId] = ['type' => ProductionShareResolver::SOURCE_MFG, 'id' => (int) $opId, 'ids' => $ids,
-                    'owner' => $owner ? (int) $owner->employee_legacy_id : null, 'labor' => $labor];
+                    'owner' => $owner ? (int) $owner->employee_legacy_id : null, 'labor' => $labor,
+                    'operation_id' => $op['operation']->operation_id, 'production_stage_id' => $op['operation']->production_stage_id];
             }
         }
         // 集中开料在领用工序里的工时占比（这道工序自己计时的人 + 各批开料按领走工时，一起按工时分提成）。
@@ -827,6 +958,31 @@ final class PerformanceLedgerService
         foreach (DB::table('erp_inventory_balances')->where('quantity_on_hand', '>', 0)->groupBy('item_id', 'batch_no')->selectRaw('item_id, batch_no, SUM(quantity_on_hand) AS q')->get() as $b) {
             $woId = $this->woByKey[$b->item_id.'|'.$b->batch_no] ?? null;
             if ($woId) $this->stock[$woId] = (float) $b->q;
+        }
+    }
+
+    /** 仅为订单工单补未发余额。备货即使被整机领用，也须等销售出库。 */
+    private function loadCompletionSources(array $assigned, array $shippedByWork): void
+    {
+        if (! in_array('work_order_completed', array_column($this->lines, 'trigger'), true)) return;
+        $this->operationDates = DB::table('erp_mfg_unit_reports')->where('result', 'passed')->where('is_rework', false)
+            ->where(fn ($q) => $q->whereNull('review_status')->orWhere('review_status', 'approved'))
+            ->groupBy('work_order_operation_id')->selectRaw('work_order_operation_id, MAX(COALESCE(reviewed_at, created_at)) as completed')
+            ->pluck('completed', 'work_order_operation_id')->all();
+        foreach ($this->wos as $id => $wo) {
+            $lineId = (int) $wo->sales_order_line_id;
+            $line = $this->lines[$lineId] ?? null;
+            if (! $line || ! $line['active'] || $line['trigger'] !== 'work_order_completed'
+                || $wo->source_type !== 'sales_order' || $wo->rework_of_work_order_id || (int) $wo->sales_order_id !== $line['order_id']) continue;
+            $left = bcsub($line['demand'], $assigned[$lineId] ?? '0', 8);
+            $output = PerformanceAccrual::goodOutput($wo, (string) array_sum(array_column($this->scraps[$id] ?? [], 1)));
+            $remaining = bcsub($output, $shippedByWork[$id] ?? '0', 8);
+            $qty = PerformanceAccrual::minimum($left, $remaining);
+            if (bccomp($qty, '0', 8) <= 0) continue;
+            $assigned[$lineId] = bcadd($assigned[$lineId] ?? '0', $qty, 8);
+            $this->completionSources[$id] = ['type' => 'completion', 'line_id' => $lineId,
+                'order_no' => $line['order_no'], 'qty' => (float) $qty, 'pieces' => $qty, 'lf' => bcdiv($qty, $line['qty'], 12),
+                'root_work_order_id' => $id, 'position_path' => '', 'root_plan' => json_decode((string) $wo->performance_plan, true)];
         }
     }
 
@@ -900,19 +1056,40 @@ final class PerformanceLedgerService
         foreach ($shipped as $woId => $q) $this->returnsByWo[$woId][] = ['date' => $date, 'qty' => -$qty * $q / $total, 'no' => $no, 'order_no' => $line['order_no']];
     }
 
-    /** 发货包装作业：一道包装作业是一个结算单元，随发货单发货结算，提成按包裹里各订单行数量占比。 */
+    /** 仅按作业冻结的内容 ID 取商品，分批装入路线快照，避免月账同时保留全部历史单据的 JSON。 */
+    private function packingContents(Collection $ops): iterable
+    {
+        foreach ($ops->chunk(200) as $batch) {
+            $byContent = DB::table('erp_shipment_packing_contents as c')->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 'c.shipment_line_id')
+                ->whereIn('c.shipment_id', $batch->pluck('shipment_id')->unique())->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
+                ->get(['c.id', 'c.shipment_id', 'c.sales_order_line_id', 'c.base_qty', 'c.routing_snapshot', 'c.source_snapshot',
+                    'sl.dispatched_at', 'sl.batch_no', 'sl.item_id', 'sl.performance_plan'])->keyBy('id');
+            foreach ($batch as $op) {
+                $ids = array_map('intval', json_decode((string) $op->packing_content_ids, true) ?: []);
+                yield [$op, $byContent->only($ids)->where('shipment_id', $op->shipment_id)];
+            }
+        }
+    }
+
+    /** 发货执行作业：一道包装作业是一个结算单元，随发货单发货结算，提成按包裹里各订单行数量占比。 */
     private function loadPacking(array $shipDates): void
     {
         $this->loadPicking();
         $ops = DB::table('erp_shipment_packing_operations as op')->join('erp_sales_shipments as s', 's.id', '=', 'op.shipment_id')->leftJoin('erp_sales_orders as o', 'o.id', '=', 's.sales_order_id')
+            ->join('erp_sales_shipment_packages as p', 'p.id', '=', 'op.package_id')
             ->where('op.status', '!=', 'CANCELLED')->where('s.shipment_status', '!=', 'cancelled')
+            ->orderBy('op.shipment_id')->orderBy('op.id')
             ->get(['op.id', 'op.shipment_id', 'op.operation_id', 'op.routing_operation_id', 'op.operation_name_snapshot', 'op.shipment_operation_type_snapshot',
-                'op.performance_rate_snapshot', 'op.packing_content_ids', 's.shipment_no', 'o.sales_order_no']);
+                'op.production_stage_id', 'op.stage_code_snapshot', 'op.stage_name_snapshot', 'op.sequence', 'op.capabilities_snapshot',
+                'op.quality_mode_snapshot', 'op.pricing_mode_snapshot', 'op.fixed_unit_price_snapshot',
+                'op.performance_rate_snapshot', 'op.packing_content_ids', 'op.status', 'op.completed_at', 'op.completed_base_qty',
+                'p.package_no', 's.shipment_no', 's.shipment_status', 'o.sales_order_no']);
         if ($ops->isEmpty()) return;
         $sessions = DB::table('erp_shipment_packing_labor_sessions')->whereIn('operation_id', $ops->pluck('id'))->whereNotNull('ended_at')
             ->groupBy('operation_id', 'employee_legacy_id', DB::raw('DATE(ended_at)'))->selectRaw('operation_id, employee_legacy_id, DATE(ended_at) AS d, SUM(actual_labor_minutes) AS m')->get()->groupBy('operation_id');
         $names = DB::table('erp_shipment_packing_participants')->whereIn('operation_id', $ops->pluck('id'))->get()->groupBy('operation_id');
-        foreach ($ops as $op) {
+        $rates = app(PerformancePlanRateService::class);
+        foreach ($this->packingContents($ops) as [$op, $contents]) {
             $active = $names->get($op->id, collect())->where('is_active', true);
             // 没计时但有有效参与人的包装/发货作业也必须进月度结算，否则订单统计有提成而月度台账漏算。
             if (! $sessions->has($op->id) && $active->isEmpty()) continue;
@@ -924,33 +1101,33 @@ final class PerformanceLedgerService
             $activeIds = array_values(array_unique($active->pluck('employee_legacy_id')->map(fn ($v) => (int) $v)->all()));
             $this->shareInfo[$key][0] = ['type' => ProductionShareResolver::SOURCE_PACKING, 'id' => (int) $op->id,
                 'ids' => $activeIds ?: array_keys($this->labor[$key][0]),
+                'operation_id' => $op->operation_id, 'production_stage_id' => $op->production_stage_id,
                 'owner' => $owner ? (int) $owner->employee_legacy_id : null, 'labor' => null];
             $events = [];
             $date = $shipDates[(int) $op->shipment_id] ?? null;
+            $products = $contents->map(fn ($c) => $this->lines[$c->sales_order_line_id]['shipment_item_name'] ?? null)->filter()->unique();
             if ($date) {
-                $ids = array_map('intval', json_decode((string) $op->packing_content_ids, true) ?: []);
-                // 历史成员不改写；提成事件只接本行实际发货，不能借同包裹其他商品发货生效。
-                $contents = DB::table('erp_shipment_packing_contents as c')->join('erp_sales_shipment_lines as sl', 'sl.id', '=', 'c.shipment_line_id')
-                    ->join('erp_sales_shipments as s', 's.id', '=', 'c.shipment_id')->whereIn('c.id', $ids ?: [0])
-                    ->whereNotIn('sl.line_status', ['cancelled', 'replaced'])
-                    ->where(fn ($query) => $query->whereNotNull('sl.dispatched_at')->orWhereIn('s.shipment_status', ['shipped', 'completed']))
-                    ->get(['c.*', 'sl.dispatched_at', 'sl.batch_no', 'sl.item_id', 'sl.performance_plan']);
                 // D4：混批包裹按各内容行自己的产出工单冻结比例分别计提（事件级比例 rf），同一作业的工时/份额只记一次；查不到记未配置，不回退包装作业单一快照。
                 foreach ($contents as $c) {
-                    $r = app(PerformancePlanRateService::class)->packingContentRate($c, $op,
-                        fn ($b, $i) => ($this->wos[$this->woByKey[$i.'|'.$b] ?? 0] ?? null)
-                            ?: DB::table('erp_mfg_work_orders')->where('work_order_no', $b)->where('item_id', $i)->first());
+                    if (! $c->dispatched_at && ! in_array($op->shipment_status, ['shipped', 'completed'], true)) continue;
                     $line = $this->lines[(int) $c->sales_order_line_id] ?? null;
                     if (! $line || bccomp($line['qty'], '0', 8) <= 0) continue;
-                    if ($r['rate'] === null) $this->issues[] = "未配置提成：{$op->operation_name_snapshot}（发货包裹，{$line['order_no']}）";
+                    $price = $this->resolver->confirmedPackingPrice($line['order_id'], $op->id, $c->id)
+                        ?? $rates->packingContentRate($c, $op,
+                            fn ($b, $i) => ($this->wos[$this->woByKey[$i.'|'.$b] ?? 0] ?? null)
+                                ?: DB::table('erp_mfg_work_orders')->where('work_order_no', $b)->where('item_id', $i)->first(), $line['accessory_enabled']);
                     $events[] = ['date' => $c->dispatched_at ? substr((string) $c->dispatched_at, 0, 10) : $date, 'line_id' => (int) $c->sales_order_line_id, 'order_no' => $line['order_no'], 'shipment_no' => $op->shipment_no,
-                        'qty' => 0.0, 'lf' => bcdiv((string) $c->base_qty, $line['qty'], 12),
-                        'rf' => $r['rate'] !== null && (float) $r['rate'] > 0 ? bcadd((string) $r['rate'], '0', 12) : '0'];
+                        'qty' => 0.0, 'pieces' => $c->base_qty, 'lf' => bcdiv((string) $c->base_qty, $line['qty'], 12),
+                        'price' => $price, 'eligible' => $op->status === 'COMPLETED'];
                 }
                 if ($events) $events[0]['qty'] = 1.0;
             }
             $this->packing[] = ['key' => $key, 'kind' => 'packing', 'output' => 1.0, 'events' => $events, 'shipment_no' => $op->shipment_no, 'order_no' => $op->sales_order_no,
-                'name' => $op->operation_name_snapshot, 'ops' => [0 => ['name' => $op->operation_name_snapshot, 'rate' => 'event']]];
+                'package_no' => $op->package_no, 'item_name' => $products->implode('、'),
+                'completed_on' => $op->status === 'COMPLETED' && $op->completed_base_qty > 0 ? substr((string) $op->completed_at, 0, 10) : null,
+                'ops' => [0 => ['name' => $op->operation_name_snapshot, 'stage' => $this->stages->fields($op, 'shipment'),
+                    'pricing' => PerformancePlanRateService::pricing(['pricing_mode' => $op->pricing_mode_snapshot,
+                        'rate' => $op->performance_rate_snapshot, 'fixed_unit_price' => $op->fixed_unit_price_snapshot])]]];
         }
     }
 
@@ -999,8 +1176,6 @@ final class PerformanceLedgerService
                 $line = $this->lines[(int) $task->sales_order_line_id];
                 if (bccomp($line['qty'], '0', 8) > 0) {
                     $qty = (string) ($task->picked_base_qty > 0 ? $task->picked_base_qty : $task->planned_base_qty);
-                    $rf = $task->performance_mode === 'rate' && $task->performance_rate_snapshot !== null && (float) $task->performance_rate_snapshot > 0
-                        ? bcadd((string) $task->performance_rate_snapshot, '0', 12) : '0';
                     $events[] = [
                         'date' => $task->dispatched_at ? substr((string) $task->dispatched_at, 0, 10) : $date,
                         'line_id' => (int) $task->sales_order_line_id,
@@ -1008,47 +1183,28 @@ final class PerformanceLedgerService
                         'shipment_no' => $task->shipment_no,
                         'qty' => 1.0,
                         'lf' => bcdiv($qty, $line['qty'], 12),
-                        'rf' => $rf,
+                        'price' => PerformancePlanRateService::pickingPrice($task), 'pieces' => $qty,
+                        'eligible' => $task->status === 'COMPLETED' && $task->picked_base_qty > 0,
                     ];
                 }
             }
             $this->packing[] = ['key' => $key, 'kind' => 'packing', 'output' => 1.0, 'events' => $events, 'shipment_no' => $task->shipment_no, 'order_no' => $task->sales_order_no,
-                'name' => '拣配', 'ops' => [0 => ['name' => '拣配', 'rate' => 'event']]];
+                'item_name' => $this->lines[$task->sales_order_line_id]['shipment_item_name'] ?? '发货明细 #'.$task->shipment_line_id,
+                'completed_on' => $task->status === 'COMPLETED' && $task->picked_base_qty > 0 ? substr((string) $task->completed_at, 0, 10) : null,
+                'ops' => [0 => ['name' => '拣配', 'pricing' => PerformancePlanRateService::pickingPrice($task), 'stage' => $this->stages->fields(null, 'shipment')]]];
         }
     }
 
     /** 按这次实际消费去向取比例，不按生产工单缓存；同一批可进入多个整机、位置或单独销售方案。 */
-    private function opRateFor(int $woId, object $op, array $event): ?string
+    private function opRateFor(int $woId, object $op, array $event): array
     {
         $root = (int) $event['root_work_order_id'] === $woId && $event['position_path'] === '';
         $plan = $event['root_plan'];
-        if ($root && ($plan['source'] ?? null) !== 'alone_sale') return $op->performance_rate !== null ? (string) $op->performance_rate : null;
-        $occ = $this->woOpOccurrence($woId, $op);
+        if ($root && ($plan['source'] ?? null) !== 'alone_sale') return PerformancePlanRateService::pricing((array) $op);
         $service = app(PerformancePlanRateService::class);
-        $resolved = ! $occ ? ['rate' => null, 'source' => 'missing'] : ($root
-            ? $service->ownPlanRate($plan, (int) $op->operation_id, $occ)
-            : ($event['position_path'] !== null ? $service->positionRate($plan, $event['position_path'], (int) $op->operation_id, $occ)
-                : ['rate' => null, 'source' => 'missing']));
-        if ($resolved['rate'] === null || $resolved['source'] === 'missing') {
-            $wo = $this->wos[$woId];
-            $location = $root ? '本次单独销售方案' : '根 BOM 位置 '.($event['position_path'] ?? '无法匹配');
-            $this->issues[] = "未配置提成：{$wo->item_name} {$op->operation_name}（{$event['order_no']}，{$location}）";
-        }
-        return $resolved['rate'] !== null ? (string) $resolved['rate'] : null;
-    }
-
-    /** (operation_id, 在工单生产工序按序第几次出现)，与 PerformancePlanRateService::occurrenceMap 同口径。 */
-    private function woOpOccurrence(int $woId, object $op): ?int
-    {
-        $this->occMaps[$woId] ??= DB::table('erp_mfg_work_order_operations')->where('work_order_id', $woId)
-            ->where('execution_context', 'production')->orderBy('sequence')->get(['id', 'operation_id']);
-        $occ = 0;
-        foreach ($this->occMaps[$woId] as $row) {
-            if ((int) $row->operation_id !== (int) $op->operation_id) continue;
-            $occ++;
-            if ((int) $row->id === (int) $op->id) return $occ;
-        }
-        return null;
+        $wo = $this->wos[$woId];
+        $this->occMaps[$woId] ??= $service->occurrenceMap($wo);
+        return $service->productionPlanRate($wo, $op, $plan, $event['position_path'], $this->occMaps[$woId][$op->id]['occurrence'] ?? null);
     }
 
     /** 该作业在这张订单里的个人份额：负责人规则 / 人工调整 / 结算快照统一走 ProductionShareResolver；集中开料仍按工时。 */
@@ -1056,7 +1212,11 @@ final class PerformanceLedgerService
     {
         $info = $this->shareInfo[$key][$opId] ?? null;
         if (! $info) return $this->shares[$key][$opId] ?? [];
-        return $this->resolver->resolve($orderId ?: null, $info['type'], $info['id'], $info['ids'], $info['owner'], $info['labor'])['shares'];
+        $minutes = array_map(fn ($rows) => array_sum(array_column($rows, 1)), $this->labor[$key][$opId] ?? []);
+        return $this->resolver->resolve($orderId ?: null, $info['type'], $info['id'], $info['ids'], $info['owner'], $info['labor'], [
+            'operation_id' => $info['operation_id'] ?? null, 'production_stage_id' => $info['production_stage_id'] ?? null,
+            'labor_minutes_by_employee' => $minutes,
+        ])['shares'];
     }
 
     /**

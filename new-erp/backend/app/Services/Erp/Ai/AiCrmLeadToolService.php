@@ -8,7 +8,7 @@ use App\Models\Erp\{CrmAttachment, CrmLead, SalesCustomer};
 use App\Services\Erp\{AuthContextService, CustomerRegionService, TradePlatformApplicationService};
 use App\Services\Erp\Crm\{
     CrmAssignmentAccessService, CrmAttachmentApplicationService, CrmBusinessLineOptions,
-    CrmCustomerAccessService, CrmCustomerDedupeService, CrmCustomerPoolService,
+    CrmCurrencyService, CrmCustomerAccessService, CrmCustomerDedupeService, CrmCustomerPoolService,
     CrmLeadApplicationService, CrmNineStepCatalog, CrmPlatformIdentityService,
     CrmSalesStaffService, CrmSourceChannelService, CrmTeamApplicationService
 };
@@ -24,7 +24,6 @@ final class AiCrmLeadToolService
 {
     private const CACHE_PREFIX = 'erp:ai:crm_confirm:';
     private const TTL = 300;
-    private const CURRENCIES = ['CNY', 'USD', 'EUR', 'HKD'];
     private const KINDS = ['individual' => '个人', 'enterprise' => '企业'];
     private const REGION_LEVELS = ['province' => 1, 'city' => 2, 'district' => 3];
 
@@ -77,7 +76,7 @@ TEXT;
         $properties += [
             'mode' => ['type' => 'string', 'enum' => ['submit', 'draft']],
             'customer_kind' => ['type' => 'string', 'enum' => array_keys(self::KINDS)],
-            'currency' => ['type' => 'string', 'enum' => self::CURRENCIES],
+            'currency' => ['type' => 'string', 'maxLength' => 10],
             'expected_amount' => ['type' => 'number', 'minimum' => 0, 'maximum' => 9999999999999999],
             'attachment_ids' => ['type' => 'array', 'maxItems' => 30, 'items' => $id],
         ];
@@ -278,7 +277,7 @@ TEXT;
             'department_legacy_id' => $dept, 'department_name' => $selectedDept['name'] ?? null,
             'trade_type' => $selectedDept['trade_type'] ?? null, 'customer_pool' => $options['default_customer_pool'] ?? null,
             'source_channel' => $channelAutoLocked ? $resolvedChannel : null,
-            'currency' => 'CNY', 'is_new_inquiry' => true,
+            'currency' => CrmCurrencyService::baseCurrency(), 'is_new_inquiry' => true,
         ], 'filled');
         $requiredFields = [
             'customer_kind' => '客户类型（个人/企业，可优先根据名称自动判断）',
@@ -314,7 +313,7 @@ TEXT;
 
     private function profileOptions(object $actor, array $options): array
     {
-        $profile = ['currencies' => self::CURRENCIES, 'customer_grades' => $options['customer_grade'], 'industries' => $options['industry']];
+        $profile = ['currencies' => CrmCurrencyService::options()['currencies'], 'customer_grades' => $options['customer_grade'], 'industries' => $options['industry']];
         $query = CrmLead::query();
         $this->leads->applyVisible($query, $actor);
         foreach (['lead_type' => ['普通咨询'], 'trade_type' => ['内贸销售', '内贸业务', '外贸']] as $field => $defaults) {
@@ -442,7 +441,7 @@ TEXT;
     /** 精确命中（含重名）就停止扩展，避免把另一条带后缀的记录误当成同一地区。 */
     private function regionCandidates(int $level, string $inputName): array
     {
-        $query = DB::table('erp_regions')->where('level', $level);
+        $query = DB::table('erp_regions')->where('level', $level)->where('is_retired', 0);
         $matches = (clone $query)->where('name', $inputName)->pluck('name', 'id')->all();
         if ($matches || $level === 3) return $matches;
 
@@ -508,7 +507,8 @@ TEXT;
         }
         if ($id) {
             try {
-                $address = $this->regions->address((int) $id, (string) ($fields['detail_address'] ?? ''));
+                $address = $this->regions->address((int) $id, (string) ($fields['detail_address'] ?? ''),
+                    $lead?->region_id ? (int) $lead->region_id : null);
                 if (!$this->matchesRegion($provided, $address)) $errors[] = $mismatch;
                 if (isset($changes['full_address']) && $changes['full_address'] !== $address['full_address']) {
                     $errors[] = '完整地址与所选地区不一致，请把街道门牌填入详细地址。';
@@ -614,12 +614,16 @@ TEXT;
         $fields = array_replace($original, Arr::except($changes, ['department_name', 'platform_name']));
         $fields['mode'] ??= 'submit';
         $submit = $fields['mode'] === 'submit';
-        $fields['currency'] ??= 'CNY';
+        $currencyOptions = CrmCurrencyService::options();
+        $fields['currency'] ??= $currencyOptions['base_currency'];
         $fields['is_new_inquiry'] ??= true;
         if (!isset($fields['customer_kind'])) $missing[] = '客户类型（个人/企业）';
         if (!filled($fields['customer_name'] ?? null)) $missing[] = '客户姓名 / 企业名称';
         if (isset($fields['customer_kind']) && !isset(self::KINDS[$fields['customer_kind']])) $errors[] = '请选择个人或企业。';
-        if (!in_array($fields['currency'], self::CURRENCIES, true)) $errors[] = '请选择有效币种。';
+        if ($fields['currency'] !== $lead?->currency) {
+            $fields['currency'] = strtoupper(trim((string) $fields['currency']));
+            if (!in_array($fields['currency'], $currencyOptions['currencies'], true)) $errors[] = '请选择有效币种。';
+        }
         if (!$id && isset($fields['version'])) $errors[] = '新增线索请勿提供历史版本。';
 
         $departments = $entry['departments'];

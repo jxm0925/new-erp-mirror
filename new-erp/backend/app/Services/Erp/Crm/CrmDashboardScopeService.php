@@ -167,7 +167,8 @@ final class CrmDashboardScopeService
                 || ($opportunities && $opportunities->where('business_line', $line)->exists());
             if (!$exists) throw ValidationException::withMessages(['business_line' => '所选业务线不存在或已不在当前可见范围内。']);
         }
-        if (!empty($filters['currency'])) {
+        // 新启用币种可能尚无单据。停用或未登记的历史币种仍须从本人可见的业务记录取得。
+        if (!empty($filters['currency']) && !in_array($filters['currency'], CrmCurrencyService::options()['currencies'], true)) {
             $exists = false;
             foreach ([$this->orders($actor), $this->opportunities($actor), $this->leads($actor)] as $query) {
                 if ($query && $query->where('currency', $filters['currency'])->exists()) { $exists = true; break; }
@@ -176,12 +177,56 @@ final class CrmDashboardScopeService
         }
     }
 
-    public function salesIds(object $actor, array $filters = []): \Illuminate\Database\Query\Builder
+    /**
+     * 部门与币种取所有可见记录。只有历史业务线受所选币种限制（客户没有币种）。
+     * 合并投影后每张业务表只扫描一次；树状展示补出的祖先不参与业务线授权。
+     */
+    public function metadataOptions(object $actor, array $filters): array
+    {
+        $all = $this->auth->dataScope($actor) === 'all';
+        $departments = $currencies = $history = [];
+        foreach ([
+            [$this->orders($actor), 'sales_department_id', null],
+            [$this->opportunities($actor), 'department_legacy_id', 'business_line'],
+            [$this->leads($actor), 'department_legacy_id', 'customer_business_lines'],
+            [$this->customers($actor), 'owner_department_legacy_id', 'business_lines'],
+        ] as [$query, $department, $field]) {
+            if (!$query) continue;
+            $hasCurrency = $field !== 'business_lines';
+            $query->select([]);
+            if (!$all) $query->addSelect("$department AS department_id");
+            if ($hasCurrency) $query->addSelect('currency');
+            if ($field) {
+                $valid = $field === 'business_line' ? "$field IS NOT NULL" : "JSON_LENGTH($field) > 0";
+                $currency = $hasCurrency && !empty($filters['currency']);
+                if ($currency) $valid .= ' AND currency = ?';
+                if ($all && !$hasCurrency) $query->whereRaw($valid);
+                $query->selectRaw("IF($valid, CAST($field AS BINARY), NULL) AS line_value", $currency ? [$filters['currency']] : []);
+            }
+            foreach ($query->distinct()->toBase()->get() as $row) {
+                if (!$all && $row->department_id) $departments[] = (int) $row->department_id;
+                if ($hasCurrency) $currencies[] = $row->currency;
+                if (!isset($row->line_value)) continue;
+                $names = $field === 'business_line' ? [$row->line_value] : json_decode($row->line_value);
+                if (is_array($names)) array_push($history, ...$names);
+            }
+        }
+        $id = (int) $actor->legacy_id;
+        $this->businessDepartments[$id] = $all ? null : CrmDepartmentScope::activeForUser($id, array_unique($departments));
+        return ['currencies' => array_values(array_unique($currencies)),
+            'business_lines' => CrmBusinessLineOptions::withHistory($history, $this->businessDepartments[$id])];
+    }
+
+    public function salesIds(object $actor, array $filters = [], bool $includeCustomers = true): \Illuminate\Database\Query\Builder
     {
         $parts = [];
-        foreach ([[$this->customers($actor, $filters), 'owner_legacy_id'], [$this->leads($actor, $filters), 'owner_legacy_id'],
+        foreach ([[$includeCustomers ? $this->customers($actor, $filters) : null, 'owner_legacy_id'], [$this->leads($actor, $filters), 'owner_legacy_id'],
             [$this->opportunities($actor, $filters), 'owner_legacy_id'], [$this->orders($actor, $filters), 'sales_user_legacy_id']] as [$query, $field]) {
-            if ($query) $parts[] = $query->selectRaw($query->qualifyColumn($field).' AS sales_id')->toBase();
+            if (!$query) continue;
+            // 带可见范围、币种等条件时按负责人单列索引顺序去重会对每条记录随机回表。
+            $column = $query->qualifyColumn($field);
+            if ($query->getQuery()->wheres) $column = "CAST($column AS UNSIGNED)";
+            $parts[] = $query->selectRaw($column.' AS sales_id')->distinct()->toBase();
         }
         $users = DB::table('erp_legacy_admin_users as u')->selectRaw('u.legacy_id AS sales_id')
             ->whereNull('u.deleted_at')->whereIn(DB::raw('LOWER(TRIM(u.status))'), ['normal', 'active'])
@@ -201,7 +246,8 @@ final class CrmDashboardScopeService
         $parts[] = $users;
         $union = array_shift($parts);
         foreach ($parts as $part) $union->union($part);
-        return DB::query()->fromSub($union, 'dashboard_sales')->select('sales_id')->distinct();
+        // 各来源先压缩为少量负责人，UNION 已跨来源去重，保留一个未归属的 NULL 组。
+        return DB::query()->fromSub($union, 'dashboard_sales')->select('sales_id');
     }
 
     /** null 表示全公司，空数组表示没有有效业务部门。展示用祖先不能引入额外的推进模板。 */
@@ -214,7 +260,7 @@ final class CrmDashboardScopeService
         $ids = [];
         foreach ([[$this->customers($actor), 'owner_department_legacy_id'], [$this->leads($actor), 'department_legacy_id'],
             [$this->opportunities($actor), 'department_legacy_id'], [$this->orders($actor), 'sales_department_id']] as [$query, $field]) {
-            if ($query) $ids = array_merge($ids, $query->distinct()->pluck($field)->all());
+            if ($query) $ids = array_merge($ids, $query->selectRaw("CAST($field AS UNSIGNED) AS department_id")->distinct()->toBase()->pluck('department_id')->all());
         }
         return $this->businessDepartments[$userId] = CrmDepartmentScope::activeForUser($userId, array_unique(array_filter($ids)));
     }

@@ -6,6 +6,7 @@ namespace App\Services\Erp\Ai;
 
 use App\Exceptions\Erp\WorkOrderDomainException;
 use App\Models\Erp\{AiConnector, AiTool};
+use App\Services\Erp\Attendance\AttendanceAiWorkbenchService;
 use App\Services\Erp\DingTalk\DingTalkAttendanceService;
 use App\Services\Erp\{AuthContextService, SalesCostVisibilityService};
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -21,6 +22,30 @@ final class AiToolRegistry
     public const PERSONAL_MEMORY = 'erp.personal.memory_profile';
     public const PERSONAL_TOOLS = [self::PERSONAL_KNOWLEDGE, self::PERSONAL_MEMORY];
     public const ATTENDANCE = 'erp.dingtalk.attendance';
+    public const ATTENDANCE_RULES = 'erp.attendance.rules';
+    public const ATTENDANCE_QUERY_TOOLS = [
+        self::ATTENDANCE, self::ATTENDANCE_RULES, 'erp.attendance.daily', 'erp.attendance.monthly',
+        'erp.attendance.schedules', 'erp.attendance.comp_leave', 'erp.attendance.approvals',
+    ];
+    public const ATTENDANCE_CARD_TOOLS = [
+        'erp.attendance.draft_schedule', 'erp.attendance.draft_rule', 'erp.attendance.draft_action', 'erp.attendance.suggest_memory',
+    ];
+    public const ATTENDANCE_TOOLS = [
+        ...self::ATTENDANCE_QUERY_TOOLS, 'erp.attendance.compute_schedule', ...self::ATTENDANCE_CARD_TOOLS,
+    ];
+    private const ATTENDANCE_DEFINITIONS = [
+        self::ATTENDANCE_RULES => ['值班规则与补休余额', '查询生效规则与补休余额。管理者起草前指定部门和 inspect=true 核对版本、公司作息和草案。', 'attendance.view'],
+        'erp.attendance.daily' => ['每日考勤与异常', '按日期、部门、员工、状态或待核验条件查明细与总数。传 record_id 追查当日打卡、外勤、审批和核验记录。', 'attendance.view'],
+        'erp.attendance.monthly' => ['月度考勤汇总', '按月份、部门和员工查月报及未绑定钉钉的员工。', 'attendance.view'],
+        'erp.attendance.schedules' => ['排班月历与历史负荷', '按部门和目标月份查当前班次、近三个月负荷、上月末、已批请假和有权读取的部门习惯。', 'attendance.view'],
+        'erp.attendance.comp_leave' => ['补休余额与流水', '查补休余额、即将到期的补休或明细流水。', 'attendance.view'],
+        'erp.attendance.approvals' => ['钉钉考勤审批', '查请假、加班、外出、出差和补卡审批。', 'attendance.view'],
+        'erp.attendance.compute_schedule' => ['计算均衡排班', '按实际负荷、请假及指定要求计算班次。仅试算，须再调用 erp_attendance_draft_schedule 生成审核稿。', 'attendance.schedule.manage'],
+        'erp.attendance.draft_schedule' => ['起草排班与换班', '预检整月排班或局部换班。按每日主副值人数排班，工作日副值默认 0 人，可加排。提交完整日期班次，生成待审核卡片，不保存。', 'attendance.schedule.manage'],
+        'erp.attendance.draft_rule' => ['起草值班规则', '依据最近核对的规则起草变更并试算。生效日不明确时先询问，不猜日期，不保存。', 'attendance.rule.manage'],
+        'erp.attendance.draft_action' => ['起草考勤操作', '按 action_type 逐项检查核验、调账、同步或月报导出权限。仅生成待人工确认的卡片，不执行操作。', 'attendance.view'],
+        'erp.attendance.suggest_memory' => ['建议部门习惯', '仅提炼明确的长期排班或规则习惯。按部门和作用范围鉴权，由用户在卡片中确认记住。', 'attendance.view'],
+    ];
     private const SKU_EMPTY_GUIDANCE = '若关键词与空关键词查询均返回 0 条，说明当前商品库暂无在售 SKU，请立即停止重复搜索并优先检索公司知识库。';
     public const CRM_LEAD_OPTIONS = 'erp.crm.lead_options';
     public const CRM_LEAD_WRITE = 'erp.crm.lead_write';
@@ -137,8 +162,9 @@ final class AiToolRegistry
                 'allow_external_mcp' => true,
                 'allowed_roles' => [...$salesRoles, 'technology_user', 'production_manager', 'fulfillment_manager', 'warehouse_manager', 'purchaser']],
             [self::ATTENDANCE, '钉钉考勤记录',
-                '按当前账号数据范围读取原始打卡、外勤地点、请假及加班摘要。默认近7天，最多31天。冬夏令时作息默认每天8小时、周日单休，以返回配置为准。销售主副值及大促补休排班未接入，不将早晚打卡定性为早退、缺卡或旷工。', 'L2', [],
+                '按当前账号数据范围读取原始打卡、外勤地点、请假及加班摘要。默认近7天，最多31天。请用 erp.attendance.rules 核对部门值班规则和补休余额，不能仅凭原始打卡定性早退、缺卡或旷工。', 'L2', ['attendance.view'],
                 ['date_from' => ['type' => 'string', 'format' => 'date'], 'date_to' => ['type' => 'string', 'format' => 'date'],
+                    'limit' => ['default' => 10] + $pagination['limit'],
                     'keyword' => ['type' => 'string', 'maxLength' => 200, 'description' => '员工姓名或部门']]],
             ['erp.purchase.documents', '采购进度与单据', '按单据类型、工厂或办公范围、状态、关键词和日期查询采购履约进度及物料明细。日期跨度最多 365 天，不含采购价和金额。', 'L2',
                 ['purchase.order.view', 'purchase.request.view', 'purchase.plan.view', 'purchase.receipt.view'],
@@ -181,16 +207,27 @@ final class AiToolRegistry
                     'group_by' => ['type' => 'string', 'enum' => ['month', 'product', 'customer', 'order'], 'default' => 'product'],
                 ] + $dateRange + $costPage],
         ];
+        // 与考勤页共用参数定义。不能给逐日班次、规则变更或行动草案补上通用的 page/limit。
+        // 排班服务间接依赖智能体目录，必须等 Registry 构造完成后再解析。
+        $attendance = app(AttendanceAiWorkbenchService::class);
+        foreach (self::ATTENDANCE_DEFINITIONS as $code => [$name, $description, $permission]) {
+            $rows[] = [$code, $name, $description, 'L2', [$permission], [], 'allow_external_mcp' => false];
+        }
         $result = [];
         foreach ($rows as $row) {
             [$code, $name, $description, $level, $permissions, $properties] = $row;
-            // 线索工具各自声明分页，尤其 commit 不能被客户端自动补入 page / limit。
-            if ($code !== self::PERSONAL_MEMORY && !isset(self::CRM_LEAD_PERMISSIONS[$code])) $properties += $pagination;
-            $schema = ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false];
-            if (in_array($code, self::CRM_LEAD_ACTION_TOOLS, true)) $schema['required'] = ['action'];
+            if (isset(self::ATTENDANCE_DEFINITIONS[$code])) {
+                $schema = $attendance->parameters($code);
+                $properties = (array) $schema['properties'];
+            } else {
+                // 线索工具各自声明分页，尤其 commit 不能被客户端自动补入 page / limit。
+                if ($code !== self::PERSONAL_MEMORY && !isset(self::CRM_LEAD_PERMISSIONS[$code])) $properties += $pagination;
+                $schema = ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false];
+                if (in_array($code, self::CRM_LEAD_ACTION_TOOLS, true)) $schema['required'] = ['action'];
+            }
             $result[$code] = ['code' => $code, 'name' => $name, 'description' => $description,
                 'parameters' => $schema,
-                'source_type' => 'builtin', 'enabled' => true, 'max_limit' => $properties['limit']['maximum'] ?? self::ERP_MAX_LIMIT, 'business_version' => 0,
+                'source_type' => 'builtin', 'enabled' => true, 'max_limit' => $properties['limit']['maximum'] ?? $properties['per_page']['maximum'] ?? self::ERP_MAX_LIMIT, 'business_version' => 0,
                 'allowed_roles' => $row['allowed_roles'] ?? [], 'access_custom' => false,
                 'security_level' => $level, 'sensitivity_level' => $level, 'required_permissions' => $permissions,
                 'allow_external_mcp' => $row['allow_external_mcp'] ?? false];
@@ -221,7 +258,7 @@ final class AiToolRegistry
                 $entry['required_permissions'] = array_values($tool->required_permissions_json ?? []);
             }
             // 考勤含员工身份与外勤位置，历史覆盖配置也不能将其开放给外部令牌。
-            if ($tool->code === self::ATTENDANCE) $entry['allow_external_mcp'] = false;
+            if (in_array($tool->code, self::ATTENDANCE_TOOLS, true)) $entry['allow_external_mcp'] = false;
             unset($entry);
         }
         return $definitions;
@@ -229,7 +266,7 @@ final class AiToolRegistry
 
     public static function fixedAccess(string $code): bool
     {
-        return $code === self::ATTENDANCE || str_starts_with($code, 'erp.personal.') || in_array($code, self::COST_TOOLS, true);
+        return in_array($code, self::ATTENDANCE_TOOLS, true) || str_starts_with($code, 'erp.personal.') || in_array($code, self::COST_TOOLS, true);
     }
 
     public function searchSchema(string $source, array $config): array
@@ -363,6 +400,10 @@ final class AiToolRegistry
         return array_filter($this->catalog($actor, $actual, $super, $roles), static function ($tool) use ($level, $super, $roles, $actual): bool {
             if (!in_array($tool['security_level'], $level === 'L1' ? ['L1'] : ['L1', 'L2'], true)) return false;
             if ($super) return true;
+            // 操作权限不能替代查看权限。目录和实际执行都按本次工作台权限与实时 RBAC 的交集过滤。
+            if (in_array($tool['code'], self::ATTENDANCE_TOOLS, true)) {
+                return in_array('attendance.view', $actual, true) && !array_diff($tool['required_permissions'], $actual);
+            }
             // 自定义开放范围只能收窄线索权限，不能通过角色并集给没有 CRM 权限的账号下发工具。
             $leadPermissions = self::CRM_LEAD_PERMISSIONS[$tool['code']] ?? null;
             if ($leadPermissions && !array_intersect($leadPermissions, $actual)) return false;
@@ -384,7 +425,7 @@ final class AiToolRegistry
     {
         if (!in_array($maxLevel, ['L1', 'L2'], true)) return [];
         return array_filter($this->available($actor, $permCodes, $maxLevel), static fn ($tool) =>
-            $tool['allow_external_mcp'] === true
+            $tool['allow_external_mcp'] === true && !in_array($tool['code'], self::ATTENDANCE_TOOLS, true)
             && in_array($tool['security_level'], ['L1', 'L2'], true) && $tool['source_type'] !== 'mcp_remote');
     }
 
@@ -461,13 +502,15 @@ final class AiToolRegistry
 
     public function execute(
         string $code, array $arguments, object $actor, array $permCodes, string $level = 'L2', ?array $allowedTools = null,
-        bool $tablePage = false,
+        bool $tablePage = false, array $attendanceContext = [],
     ): array {
         $started = microtime(true);
         $definition = null;
         $ok = $denied = $invalid = $isKnowledge = $isCost = false;
         $leadTool = isset(self::CRM_LEAD_PERMISSIONS[$code]);
         $leadAction = in_array($code, self::CRM_LEAD_ACTION_TOOLS, true);
+        $attendanceTool = isset(self::ATTENDANCE_DEFINITIONS[$code]);
+        $attendanceCard = null;
         $businessStatus = null;
         try {
             // 外部调用在真正执行时重算交集，不能沿用 tools/list 时返回的过期目录。
@@ -483,7 +526,16 @@ final class AiToolRegistry
                 abort_unless(!$isKnowledge && $allowedTools === null && in_array($definition['source_type'], AiPagedTableService::SOURCES, true), 403);
                 abort_unless(in_array($arguments['limit'] ?? null, AiPagedTableService::PAGE_SIZES, true), 422);
             }
-            if ($leadTool) {
+            if ($attendanceTool) {
+                // 只有旧余额清单使用通用分页。翻页入口绝不能接收草案或携带上轮未保存的内容。
+                abort_if($allowedTools !== null || ($tablePage && ($code !== self::ATTENDANCE_RULES
+                    || !empty($arguments['inspect']) || $attendanceContext)), 403, '考勤工具仅限工作台内授权使用。');
+                // 嵌套的班次、审批与规则字段由正式考勤服务逐项校验。通用字段过滤会丢失这些数据。
+                $schema = $definition['parameters'];
+                abort_if(array_diff_key($arguments, (array) $schema['properties'])
+                    || array_diff($schema['required'] ?? [], array_keys($arguments)), 422, '请核对考勤工具的字段名称与必填项。');
+                $args = $arguments;
+            } elseif ($leadTool) {
                 abort_unless(self::matchesParameters($arguments, $definition['parameters']), 422, '线索工具参数不符合定义，请核对字段名称、类型和范围。');
                 $args = $arguments;
             } elseif ($definition['security_level'] === 'L3') {
@@ -506,6 +558,8 @@ final class AiToolRegistry
                 abort_if(array_diff_key($arguments, $properties), 422);
                 $args = Validator::make($arguments, [
                     'keyword' => 'sometimes|string|max:200', 'limit' => 'sometimes|integer|min:1|max:'.$definition['max_limit'],
+                    'department_name' => 'sometimes|required|string|max:120',
+                    'department_legacy_id' => 'sometimes|required|integer|min:1',
                     'spec_keyword' => 'sometimes|required|string|max:200|prohibits:bom_id',
                     'page' => 'sometimes|integer|min:1|max:1000',
                     'entity' => 'sometimes|required|string|in:'.implode(',', $properties['entity']['enum'] ?? []),
@@ -522,7 +576,15 @@ final class AiToolRegistry
                 }
             }
             if ($definition['source_type'] === 'builtin') {
-                $data = $this->runBuiltin($code, $args, $actor, $tablePage, $permCodes);
+                $data = $this->runBuiltin($code, $args, $actor, $tablePage, $permCodes, $attendanceContext);
+                if ($attendanceTool) {
+                    // 只接受服务端预检产生的卡片。先分离再脱敏、裁剪，避免把完整班表送给模型或将截断的结果用作保存参数。
+                    if (in_array($code, self::ATTENDANCE_CARD_TOOLS, true)) {
+                        $attendanceCard = $data['_attendance_card'] ?? null;
+                        unset($data['days'], $data['calendar'], $data['schedule_draft'], $data['rule_draft'], $data['action_drafts'], $data['memory_suggestions']);
+                    }
+                    unset($data['_attendance_card']);
+                }
             } else {
                 // 目录校验和加载密文之间可能发生编辑或停用，拒绝用新配置执行旧授权。
                 $tool = AiTool::query()->where('code', $code)->where('enabled', true)
@@ -557,7 +619,11 @@ final class AiToolRegistry
             $items = $isCost ? ($data['items'] ?? $data['materials'] ?? $data['candidates'] ?? []) : ($data['items'] ?? []);
             if ($code === self::PERSONAL_MEMORY) $items = $data['rules'];
             $summary = '已读取 '.count($items).' 项'.$definition['name'].'摘要';
-            if ($leadAction) {
+            if ($attendanceCard) {
+                $summary = $definition['name'].'已预检，待人工确认';
+            } elseif ($attendanceTool) {
+                $summary = isset($data['items']) ? '已查询'.$definition['name'].'，本次返回 '.count($items).' 条' : $definition['name'].'已完成';
+            } elseif ($leadAction) {
                 $assign = $code === self::CRM_LEAD_ASSIGN;
                 if (!empty($data['committed'])) {
                     $summary = ($assign ? '已确认分配线索 ' : '已确认录入线索 ').($data['lead']['lead_no'] ?? '');
@@ -580,7 +646,7 @@ final class AiToolRegistry
             $ok = true;
         } catch (Throwable $e) {
             $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : ($e instanceof WorkOrderDomainException ? $e->status : null);
-            if ($leadTool) {
+            if ($leadTool || $attendanceTool) {
                 if ($e instanceof HttpResponseException) $status = $e->getResponse()->getStatusCode();
                 if ($e instanceof ValidationException) $status = $e->status;
             }
@@ -594,20 +660,28 @@ final class AiToolRegistry
             if ($leadTool && in_array($status, [403, 409, 422], true)
                 && ($e instanceof HttpExceptionInterface || $e instanceof HttpResponseException || $e instanceof ValidationException)) {
                 $businessStatus = $status;
-                $summary = $this->leadErrorMessage($e);
+                $summary = $this->businessErrorMessage($e, '线索操作未通过，请核对当前权限和线索状态。');
             } elseif ($leadAction) {
                 $summary = '线索操作结果暂时无法确认，请先核对 ERP 线索状态，避免重复提交。';
             }
             $data = ['error' => $denied ? 'permission_denied' : ($invalid ? 'invalid_arguments' : 'tool_failed'), 'message' => $summary];
+            if ($attendanceTool && in_array($status, [403, 404, 409, 422], true)
+                && ($e instanceof HttpExceptionInterface || $e instanceof HttpResponseException || $e instanceof ValidationException)) {
+                // 部门重名或草案冲突时把原因交给模型追问。审计轨迹只记录错误类别，不携带姓名与部门清单。
+                $businessStatus = $status;
+                $data['status'] = $status;
+                $data['message'] = $this->businessErrorMessage($e, $summary);
+            }
         }
         return ['payload_for_llm' => json_encode($isKnowledge || $isCost ? $data : $this->costs->redact($data), self::JSON_FLAGS),
             'trace_summary' => ['tool' => $definition ? $code : 'unknown', 'name' => $definition['name'] ?? '未知工具',
                 'security_level' => $definition['security_level'] ?? null, 'invalid' => $invalid,
                 'summary' => $summary, 'ms' => (int) round((microtime(true) - $started) * 1000), 'ok' => $ok, 'denied' => $denied]
-                + ($businessStatus ? ['business_status' => $businessStatus] : [])];
+                + ($businessStatus ? ['business_status' => $businessStatus] : [])]
+            + ($ok && is_array($attendanceCard) && $attendanceCard ? ['_attendance_card' => $attendanceCard] : []);
     }
 
-    private function leadErrorMessage(Throwable $error): string
+    private function businessErrorMessage(Throwable $error, string $fallback): string
     {
         // 查重及老客冲突会抛出 JSON 响应，只取业务提示，不能把原始响应或异常堆栈返回外部。
         $message = match (true) {
@@ -616,12 +690,17 @@ final class AiToolRegistry
             default => $error->getMessage(),
         };
         if (!is_string($message) || trim($message) === '' || AiToolOutput::containsCredentialValue($message)
-            || preg_match('/lead[aw]_[a-f0-9]{32}|(?<![a-z0-9])L3(?![a-z0-9])/iu', $message)) return '线索操作未通过，请核对当前权限和线索状态。';
+            || preg_match('/lead[aw]_[a-f0-9]{32}|(?<![a-z0-9])L3(?![a-z0-9])/iu', $message)) return $fallback;
         return mb_substr($this->output->sanitizeSecretsOnly($message), 0, 500);
     }
 
-    private function runBuiltin(string $code, array $args, object $actor, bool $tablePage, array $permCodes): array
+    private function runBuiltin(
+        string $code, array $args, object $actor, bool $tablePage, array $permCodes, array $attendanceContext = [],
+    ): array
     {
+        if (isset(self::ATTENDANCE_DEFINITIONS[$code])) {
+            return $this->reads->attendanceWorkbench($code, $args, $actor, $attendanceContext);
+        }
         return match ($code) {
             self::CRM_LEAD_OPTIONS => app(AiCrmLeadToolService::class)->options($args, $actor, $permCodes),
             self::CRM_LEAD_WRITE => app(AiCrmLeadToolService::class)->writeTool($args, $actor, $permCodes),

@@ -36,6 +36,7 @@ use App\Services\Erp\FinanceAccountTransferApplicationService;
 use App\Services\Erp\FinanceAccountLedgerService;
 use App\Services\Erp\PaymentMethodApplicationService;
 use App\Services\Erp\SalesFundingPolicyApplicationService;
+use App\Services\Erp\SystemSettingService;
 use App\Services\Erp\FinanceExchangeRateService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -224,7 +225,7 @@ class FinanceController extends Controller
         $user = $this->authorizePermission($request, 'finance.account.manage');
         $data = $request->validate([
             'reservation_token' => 'required|string', 'creation_session_id' => 'required|string|max:100',
-            'account_name' => 'required|string|max:160', 'account_type' => ['required', Rule::in(['bank', 'cash', 'platform', 'other'])],
+            'account_name' => 'required|string|max:160', 'account_type' => ['required', 'string', Rule::in(array_column(app(SystemSettingService::class)->financeAccountTypes(true), 'code'))],
             'bank_name' => 'nullable|string|max:160', 'bank_account_no' => 'nullable|string|max:120',
             'currency' => 'required|string|max:10', 'status' => 'nullable|in:enabled,disabled', 'sort' => 'nullable|integer|min:0|max:9999', 'remark' => 'nullable|string|max:1000',
         ]);
@@ -235,7 +236,12 @@ class FinanceController extends Controller
     {
         $user = $this->authorizePermission($request, 'finance.account.manage');
         $data = $request->validate([
-            'account_name' => 'sometimes|required|string|max:160', 'account_type' => 'sometimes|required|in:bank,cash,platform,other',
+            'account_name' => 'sometimes|required|string|max:160', 'account_type' => [
+                'sometimes', 'required', 'string', Rule::in([
+                    ...array_column(app(SystemSettingService::class)->financeAccountTypes(true), 'code'),
+                    FinanceAccount::findOrFail($id)->account_type,
+                ]),
+            ],
             'bank_name' => 'nullable|string|max:160', 'bank_account_no' => 'nullable|string|max:120', 'currency' => 'sometimes|required|string|max:10',
             'currency_code' => 'sometimes|required|string|max:10',
             'sort' => 'nullable|integer|min:0|max:9999', 'remark' => 'nullable|string|max:1000',
@@ -304,7 +310,13 @@ class FinanceController extends Controller
         $carryingBaseTotal = $completeRows->reduce(fn (string $sum, array $row) => Money::add($sum, $row['carrying_base_amount']), '0.0000');
         $page = $query->paginate($this->perPage($request));
         $page->setCollection($page->getCollection()->map($evaluate));
-        return response()->json([...$page->toArray(), 'summary' => ['valuation_date' => $date, 'complete_accounts' => $complete, 'missing_rate_accounts' => $incomplete, 'valuation_complete' => $incomplete === 0, 'current_base_valuation_total' => $currentBaseTotal, 'carrying_base_amount_total' => $carryingBaseTotal, 'unrealized_fx_gain_loss_total' => Money::sub($currentBaseTotal, $carryingBaseTotal)]]);
+        return response()->json([...$page->toArray(), 'summary' => [
+            'valuation_date' => $date, 'base_currency' => $baseCurrency,
+            'foreign_count' => $summaryRows->filter(fn (array $row) => $row['account']->currency !== $baseCurrency)->count(),
+            'complete_accounts' => $complete, 'missing_rate_accounts' => $incomplete, 'valuation_complete' => $incomplete === 0,
+            'current_base_valuation_total' => $currentBaseTotal, 'carrying_base_amount_total' => $carryingBaseTotal,
+            'unrealized_fx_gain_loss_total' => Money::sub($currentBaseTotal, $carryingBaseTotal),
+        ]]);
     }
 
     public function transfers(Request $request)
@@ -415,7 +427,20 @@ class FinanceController extends Controller
             $query->where('status', FinanceConstants::STATUS_CONFIRMED)
                 ->where('amount', $data['allocation_status'] === 'pending' ? '>' : '=', $allocated);
         }
-        return response()->json($query->paginate($this->perPage($request))->through(fn ($doc) => $this->cashPayload($doc)));
+        $page = $query->paginate($this->perPage($request));
+        // 收款列表仅展示当前页有效核销的销售单号，不将已撤销核销或草稿意向算作已关联。
+        $salesOrders = $direction === FinanceConstants::DIRECTION_RECEIPT
+            ? FinanceAllocation::query()->whereIn('cash_document_id', $page->getCollection()->modelKeys())
+                ->where('status', FinanceConstants::ALLOCATION_ACTIVE)
+                ->where('source_business_type', FinanceConstants::SOURCE_SALES_ORDER)
+                ->orderBy('id')->get(['cash_document_id', 'source_document_no'])->groupBy('cash_document_id')
+            : null;
+
+        return response()->json($page->through(fn ($doc) => [
+            ...$this->cashPayload($doc),
+            ...($salesOrders === null ? [] : ['sales_order_numbers' => $salesOrders->get($doc->id, collect())
+                ->pluck('source_document_no')->filter()->unique()->values()]),
+        ]));
     }
 
     public function showCashDocument(Request $request, int $id)
@@ -437,7 +462,7 @@ class FinanceController extends Controller
             'currency' => 'required|string|max:10', 'amount' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'],
             'payment_method_id' => 'required_without:payment_method|integer|exists:erp_payment_methods,id',
             'payment_method' => 'nullable|required_without:payment_method_id|string|max:60', 'external_reference_no' => 'nullable|string|max:160',
-            'platform_fee_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'platform_fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'platform_fee_type' => 'nullable|in:platform,bank,other',
+            'platform_fee_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'platform_fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'platform_fee_type' => ['nullable', 'string', Rule::in(array_column(app(SystemSettingService::class)->financeFeeTypes(true), 'code'))],
             'remark' => 'nullable|string|max:1000', 'idempotency_key' => 'nullable|string|max:100',
             ...FinanceAllocationApplicationService::itemRules('draft_allocation_items', 'sometimes|array|max:100'),
             ...FinanceCashPurchaseAllocationApplicationService::rules(),
@@ -453,7 +478,7 @@ class FinanceController extends Controller
         $user = $this->authorizePermission($request, $permission);
         $data = $request->validate([
             'expected_lock_version' => 'sometimes|integer|min:0',
-            'business_date' => 'sometimes|date', 'finance_account_id' => 'sometimes|integer|exists:erp_finance_accounts,id', 'amount' => ['sometimes', 'regex:/^\d+(\.\d{1,4})?$/'], 'payment_method_id' => 'sometimes|integer|exists:erp_payment_methods,id', 'payment_method' => 'sometimes|nullable|string|max:60', 'external_reference_no' => 'nullable|string|max:160', 'platform_fee_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'platform_fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'platform_fee_type' => 'nullable|in:platform,bank,other', 'remark' => 'nullable|string|max:1000',
+            'business_date' => 'sometimes|date', 'finance_account_id' => 'sometimes|integer|exists:erp_finance_accounts,id', 'amount' => ['sometimes', 'regex:/^\d+(\.\d{1,4})?$/'], 'payment_method_id' => 'sometimes|integer|exists:erp_payment_methods,id', 'payment_method' => 'sometimes|nullable|string|max:60', 'external_reference_no' => 'nullable|string|max:160', 'platform_fee_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'], 'platform_fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'platform_fee_type' => ['nullable', 'string', Rule::in(array_column(app(SystemSettingService::class)->financeFeeTypes(true), 'code'))], 'remark' => 'nullable|string|max:1000',
             ...FinanceAllocationApplicationService::itemRules('draft_allocation_items', 'sometimes|array|max:100'),
             ...FinanceCashPurchaseAllocationApplicationService::rules(),
             'purchase_order_allocation_reason' => 'nullable|string|max:1000',
@@ -554,6 +579,7 @@ class FinanceController extends Controller
         $this->authorizePermission($request, 'finance.payable.view');
         $data = $request->validate([
             'supplier_id' => 'nullable|integer|min:1', 'source_id' => 'nullable|integer|min:1',
+            'currency' => 'nullable|string|max:10',
             'supplier_keyword' => 'nullable|string|max:160', 'purchase_order_no' => 'nullable|string|max:100',
             'source_document_no' => 'nullable|string|max:100', 'business_date_start' => 'nullable|date',
             'business_date_end' => 'nullable|date|after_or_equal:business_date_start',
@@ -588,6 +614,7 @@ class FinanceController extends Controller
         $this->authorizePermission($request, 'finance.supplier-ledger.view');
         $data = $request->validate([
             'supplier_id' => 'nullable|integer|min:1', 'supplier_keyword' => 'nullable|string|max:160',
+            'currency' => 'nullable|string|max:10',
             'business_date_start' => 'nullable|date', 'business_date_end' => 'nullable|date|after_or_equal:business_date_start',
             'payment_status' => 'nullable|in:unpaid,partial,paid,frozen',
             'invoice_status' => 'nullable|in:unreceived,partial,received', 'has_balance' => 'nullable|in:yes,no',
@@ -600,11 +627,12 @@ class FinanceController extends Controller
         $this->authorizePermission($request, 'finance.invoice.view');
         $data = $request->validate([
             'invoice_direction' => 'nullable|in:purchase,sales',
+            'currency' => 'nullable|string|max:10',
             'supplier_keyword' => 'nullable|string|max:160',
             'invoice_no' => 'nullable|string|max:120',
             'invoice_code' => 'nullable|string|max:80',
             'status' => 'nullable|in:draft,confirmed,voided,pending_red,red',
-            'match_status' => 'nullable|in:unmatched,partial,matched',
+            'match_status' => 'nullable|in:pending,unmatched,partial,matched',
             'invoice_date_start' => 'nullable|date',
             'invoice_date_end' => 'nullable|date|after_or_equal:invoice_date_start',
             'received_date_start' => 'nullable|date',
@@ -655,7 +683,7 @@ class FinanceController extends Controller
         $this->authorizePermission($request, 'finance.invoice.match');
         $invoice = FinanceInvoice::findOrFail($id);
         abort_if($invoice->red_invoice_of_id !== null, 422, '该单据为红冲发票，请通过红冲流程处理。');
-        abort_unless($invoice->invoice_direction === FinanceConstants::INVOICE_PURCHASE && $invoice->party_type === FinanceConstants::PARTY_SUPPLIER, 422, '仅采购进项发票可以匹配采购结算来源。');
+        abort_unless($invoice->status === FinanceConstants::STATUS_DRAFT, 422, '仅发票草稿可匹配业务来源。');
         $data = $request->validate([
             'settlement_source_no' => 'nullable|string|max:100', 'purchase_order_no' => 'nullable|string|max:100',
             'business_date_start' => 'nullable|date', 'business_date_end' => 'nullable|date|after_or_equal:business_date_start',
@@ -672,7 +700,7 @@ class FinanceController extends Controller
     public function updateInvoice(Request $request, int $id, FinanceInvoiceApplicationService $service)
     {
         $user = $this->authorizePermission($request, 'finance.invoice.edit_draft');
-        return response()->json(['data' => $service->updateDraft($id, $this->invoiceData($request, false), $user->legacy_id)]);
+        return response()->json(['data' => $service->updateDraft($id, $this->invoiceData($request, false, $id), $user->legacy_id)]);
     }
 
     public function storeRedInvoice(Request $request, int $id, FinanceInvoiceApplicationService $service)
@@ -691,6 +719,8 @@ class FinanceController extends Controller
             'creation_session_id' => 'required_without:draft_id|nullable|uuid',
             'invoice_no' => 'nullable|string|max:120', 'invoice_code' => 'nullable|string|max:80',
             'invoice_type' => 'required|string|max:40', 'red_date' => 'required|date',
+            'currency' => 'sometimes|required|string|max:10',
+            'invoice_direction' => 'sometimes|required|in:purchase,sales',
             'red_scope' => 'required|in:full,partial', 'red_reason' => 'required|string|max:255',
             'amount_excl_tax' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'],
             'tax_amount' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'],
@@ -721,7 +751,7 @@ class FinanceController extends Controller
         $user = $this->authorizePermission($request, 'finance.invoice.match');
         $data = $request->validate([
             'items' => 'present|array|max:100',
-            'items.*.source_business_type' => 'required|in:purchase_settlement_source',
+            'items.*.source_business_type' => 'required|in:purchase_settlement_source,sales_order',
             'items.*.source_document_id' => 'required|integer|min:1',
             'items.*.allocated_amount' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'],
         ]);
@@ -822,7 +852,7 @@ class FinanceController extends Controller
             'target_amount' => $creating ? ['required', 'regex:/^\d+(\.\d{1,4})?$/'] : ['sometimes', 'required', 'regex:/^\d+(\.\d{1,4})?$/'],
             'mode' => 'nullable|in:transfer,exchange', 'fee_amount' => ['nullable', 'regex:/^\d+(\.\d{1,4})?$/'],
             'fee_currency' => 'nullable|string|max:10', 'fee_bearer' => 'nullable|in:source,target,third_account',
-            'fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'fee_type' => 'nullable|in:platform,bank,other',
+            'fee_account_id' => 'nullable|integer|exists:erp_finance_accounts,id', 'fee_type' => ['nullable', 'string', Rule::in(array_column(app(SystemSettingService::class)->financeFeeTypes(true), 'code'))],
             'business_date' => $creating ? ['required', 'date'] : ['sometimes', 'required', 'date'], 'remark' => 'nullable|string|max:1000',
         ]);
     }
@@ -866,7 +896,24 @@ class FinanceController extends Controller
         return [...$payload, 'matched_amount' => $active, 'unmatched_amount' => $unmatched];
     }
 
-    private function invoiceData(Request $request, bool $creating): array
+    private function configuredTaxRate(?int $invoiceId): \Closure
+    {
+        $rates = app(SystemSettingService::class)->taxRates();
+        if ($invoiceId !== null) {
+            // 历史草稿允许保留原税率。早期仅保存合计的票据，仍允许表单按票面金额还原税率。
+            $invoice = FinanceInvoice::query()->findOrFail($invoiceId);
+            $history = array_column($invoice->tax_detail ?? [], 'tax_rate');
+            if (!$history && (float) $invoice->amount_excl_tax > 0) {
+                $history[] = round((float) $invoice->tax_amount * 100 / (float) $invoice->amount_excl_tax, 4);
+            }
+            $rates = array_merge($rates, $history);
+        }
+        return static function ($attribute, $rate, $fail) use ($rates) {
+            if (is_numeric($rate) && !in_array((float) $rate, $rates)) $fail('请从财务规则配置的可选税率中选择。');
+        };
+    }
+
+    private function invoiceData(Request $request, bool $creating, ?int $invoiceId = null): array
     {
         return $request->validate([
             'reservation_token' => ($creating ? 'required' : 'nullable').'|string|max:100',
@@ -878,7 +925,7 @@ class FinanceController extends Controller
             'invoice_type' => ($creating ? 'required' : 'sometimes|required').'|string|max:40',
             'invoice_date' => ($creating ? 'required' : 'sometimes|required').'|date',
             'received_date' => ($creating ? 'required' : 'sometimes|required').'|date',
-            'currency' => 'nullable|string|in:CNY',
+            'currency' => 'nullable|string|max:10',
             'amount_excl_tax' => $creating
                 ? ['required', 'regex:/^\d+(\.\d{1,4})?$/']
                 : ['sometimes', 'required', 'regex:/^\d+(\.\d{1,4})?$/'],
@@ -889,7 +936,7 @@ class FinanceController extends Controller
                 ? ['required', 'regex:/^\d+(\.\d{1,4})?$/']
                 : ['sometimes', 'required', 'regex:/^\d+(\.\d{1,4})?$/'],
             'tax_detail' => 'required|array|min:1|max:50',
-            'tax_detail.*.tax_rate' => 'required|numeric|min:0|max:100',
+            'tax_detail.*.tax_rate' => ['required', 'numeric', 'min:0', 'max:100', $this->configuredTaxRate($invoiceId)],
             'tax_detail.*.amount_basis' => 'sometimes|in:net,gross',
             'tax_detail.*.amount_incl_tax' => ['sometimes', 'required', 'regex:/^\d+(\.\d{1,4})?$/'],
             'tax_detail.*.amount_excl_tax' => ['required', 'regex:/^\d+(\.\d{1,4})?$/'],
@@ -943,9 +990,10 @@ class FinanceController extends Controller
             'policy_code' => $creating ? 'required|string|max:60|alpha_dash:ascii|unique:erp_sales_funding_policies,policy_code' : 'prohibited',
             'policy_name' => ($creating ? 'required' : 'sometimes|required').'|string|max:120',
             'policy_type' => ($creating ? 'required' : 'sometimes|required').'|in:full_prepay,deposit_production,installment_contract,custom_threshold',
-            'production_threshold_type' => ($creating ? 'required' : 'sometimes|required').'|in:amount,ratio',
-            'production_threshold_value' => ($creating ? 'required' : 'sometimes|required').'|numeric|min:0',
-            'shipment_requires_full_payment' => ($creating ? 'required' : 'sometimes|required').'|accepted',
+            'production_threshold_type' => ($creating ? 'required_unless:policy_type,full_prepay' : 'sometimes|required').'|in:amount,ratio',
+            'production_threshold_value' => ($creating ? 'required_unless:policy_type,full_prepay' : 'sometimes|required').'|numeric|min:0',
+            'shipment_requires_full_payment' => 'sometimes|required|boolean',
+            'is_default' => 'sometimes|required|boolean',
             'status' => 'nullable|in:enabled,disabled',
             'remark' => 'nullable|string|max:1000',
             'expected_version' => $creating ? 'prohibited' : 'required|integer|min:1',

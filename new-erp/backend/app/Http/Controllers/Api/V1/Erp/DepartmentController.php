@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Erp;
 use App\Http\Controllers\Controller;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\BusinessStaffService;
+use App\Services\Erp\Crm\CrmNineStepCatalog;
 use App\Services\Erp\RbacBootstrapService;
 use App\Services\Erp\SystemAdministrationApplicationService;
 use Illuminate\Http\Request;
@@ -37,10 +38,27 @@ class DepartmentController extends Controller
         // Department hierarchy is an explicit tree selector used by the
         // department workbench. Regular list consumers receive pagination.
         if ($request->boolean('tree')) {
-            return response()->json($query->get());
+            return response()->json($query->get()->map($this->withTradeType(...)));
         }
 
-        return $this->paginated($query->paginate($this->perPage($request)));
+        return $this->paginated($query->paginate($this->perPage($request))->through($this->withTradeType(...)));
+    }
+
+    public function show(Request $request, int $legacyId, RbacBootstrapService $rbac)
+    {
+        $this->authorizePermission($request, 'system.department.view');
+        $rbac->bootstrap();
+        $department = DB::table('erp_departments')->where('legacy_id', $legacyId)->whereNull('deleted_at')->first();
+        abort_unless($department, 404, '部门不存在或已删除。');
+
+        return response()->json($this->withTradeType($department));
+    }
+
+    private function withTradeType(object $department): object
+    {
+        $department->effective_trade_type = CrmNineStepCatalog::tradeType($department->legacy_id);
+
+        return $department;
     }
 
     public function members(Request $request, int $legacyId, RbacBootstrapService $rbac)

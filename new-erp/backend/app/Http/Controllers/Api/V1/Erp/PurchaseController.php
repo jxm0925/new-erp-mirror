@@ -6,8 +6,11 @@ use App\Domain\Finance\Money;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Concerns\AuthorizesErpPermissions;
 use App\Models\Erp\{ApprovalTask, Item, PurchaseAttachment, PurchaseDefectHandling, PurchaseExchangeOrder, PurchaseLog, PurchaseOrder, PurchaseOrderItem, PurchasePlan, PurchasePlanItem, PurchasePlanSupplierSplit, PurchasePriceHistory, PurchaseReceipt, PurchaseReceiptItem, PurchaseRequest, PurchaseRequestItem, Supplier, SupplierItemStat};
+use App\Services\Erp\ApprovalTaskSummary;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\DocumentNumberService;
+use App\Services\Erp\FinanceExchangeRateService;
+use App\Services\Erp\PurchaseCurrencyService;
 use App\Services\Erp\PurchaseReceiptApplicationService;
 use App\Services\Erp\PurchaseReceiptConfirmationApplicationService;
 use App\Services\Erp\PurchaseWorkflowApplicationService;
@@ -20,6 +23,7 @@ use App\Services\Erp\PurchaseRequestLifecycleApplicationService;
 use App\Services\Erp\PurchaseOrderDraftApplicationService;
 use App\Services\Erp\PurchaseOrderFinanceSummaryService;
 use App\Services\Erp\PurchasePriceCheckService;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -389,6 +393,7 @@ class PurchaseController extends Controller
                     'source_no' => $plan->plan_no,
                     'supplier_id' => $group['supplier_id'],
                     'order_date' => now()->toDateString(),
+                    'currency' => app(FinanceExchangeRateService::class)->baseCurrency()->currency_code,
                     'purchase_status' => 'draft',
                     'audit_status' => 'pending',
                     'receipt_status' => 'not_received',
@@ -465,6 +470,17 @@ class PurchaseController extends Controller
         });
     }
 
+    public function currencies(Request $request, PurchaseCurrencyService $currencies)
+    {
+        $this->erpAuthorize($request, [
+            'purchase.order.view', 'purchase.order.create', 'purchase.order.edit',
+            'purchase.receipt.view', 'purchase.receipt.create', 'purchase.receipt.edit',
+            'finance.invoice.view', 'finance.invoice.create', 'finance.invoice.edit_draft',
+        ]);
+        $input = $request->validate(['date' => 'nullable|date_format:Y-m-d']);
+        return response()->json(['data' => $currencies->options($input['date'] ?? now()->toDateString())]);
+    }
+
     public function orders(Request $request, PurchaseReceiptApplicationService $receipts)
     {
         $this->erpAuthorize($request, 'purchase.order.view');
@@ -517,7 +533,7 @@ class PurchaseController extends Controller
         $order = PurchaseOrder::with([
             'supplier',
             'plan',
-            'items.item.unit',
+            'items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.baseUnit.standardUnit',
             'items.request',
             'items.requestItem.request',
             'items.plan',
@@ -645,7 +661,8 @@ class PurchaseController extends Controller
             return response()->json($page);
         }
         $receipt = PurchaseReceipt::with([
-            'supplier', 'order', 'items.item.unit', 'items.orderItem', 'items.receipt:id,settlement_mode,stock_post_status,confirm_status', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'items.defectHandlings',
+            'supplier', 'order', 'items.item.unit.standardUnit', 'items.purchaseUnit.standardUnit', 'items.baseUnit.standardUnit',
+            'items.orderItem', 'items.receipt:id,settlement_mode,stock_post_status,confirm_status', 'items.warehouse', 'items.location', 'items.allocations.warehouse', 'items.allocations.location', 'items.allocations.physicalEntries', 'items.defectHandlings',
             'attachments' => fn ($query) => $query->where('status', 'active')->latest('id'),
             'logs' => fn ($query) => $query->withoutCostDetails(),
         ])->findOrFail($id);
@@ -767,6 +784,13 @@ class PurchaseController extends Controller
     public function defectRows(Request $request)
     {
         $this->authorizePermission($request, 'purchase.quality.view');
+        $request->validate([
+            'handling_id' => 'nullable|integer|min:1',
+            'handling_no' => 'nullable|string|max:80',
+            'responsible_party' => 'nullable|string|max:80',
+            'handling_status' => 'nullable|in:pending,processing,completed,cancelled,pending_approval',
+            'handling_method' => 'nullable|in:return_supplier,exchange,concession,repair,scrap,pending',
+        ]);
         $query = PurchaseReceiptItem::with(['receipt.supplier', 'receipt.order', 'item.unit', 'defectHandlings.logs', 'defectHandlings.replacementReceipt', 'defectHandlings.exchangeOrder'])
             ->whereHas('receipt', fn ($q) => $q->where('confirm_status', 'confirmed'))
             ->where(function ($q) {
@@ -774,7 +798,7 @@ class PurchaseController extends Controller
                     ->orWhereRaw('actual_base_qty > qualified_base_qty + unqualified_base_qty')
                     ->orWhereHas('defectHandlings');
             })
-            ->latest('updated_at');
+            ->latest('updated_at')->latest('id');
 
         $scope = app(PurchaseManagementScopeService::class)->requestScope($request);
         if ($scope !== null) $query->whereHas('receipt', fn ($q) => $q->where('management_scope', $scope));
@@ -792,11 +816,30 @@ class PurchaseController extends Controller
             $keyword = $request->input('keyword');
             $query->whereHas('item', fn ($q) => $q->where('item_code', 'like', "%{$keyword}%")->orWhere('item_name', 'like', "%{$keyword}%"));
         }
-        if ($request->filled('handling_status')) {
-            $query->whereHas('defectHandlings', fn ($q) => $q->where('handling_status', $request->input('handling_status')));
-        }
-        if ($request->filled('handling_method')) {
-            $query->whereHas('defectHandlings', fn ($q) => $q->where('handling_method', $request->input('handling_method')));
+        // 同一到货行可能有多次处置。单号、状态、处理方式要命中同一张处置单，避免无关历史覆盖待审批单。
+        $settings = app(SystemSettingService::class);
+        $matching = null;
+        if ($request->anyFilled(['handling_id', 'handling_no', 'handling_status', 'handling_method', 'responsible_party'])) {
+            $parties = [];
+            if ($request->filled('responsible_party')) {
+                $party = $request->input('responsible_party');
+                $parties = array_unique([
+                    $settings->qualityResponsiblePartyCode($party) ?? $party,
+                    $settings->qualityResponsiblePartyLabel($party) ?? $party,
+                ]);
+            }
+            $matching = function ($q) use ($request, $parties) {
+                if ($parties) $q->whereIn('responsible_party', $parties);
+                if ($request->filled('handling_id')) $q->whereKey($request->integer('handling_id'));
+                if ($request->filled('handling_no')) {
+                    $number = trim($request->input('handling_no'));
+                    $q->where(fn ($doc) => $doc->where('handling_no', $number)->orWhere('business_doc_no', $number));
+                }
+                if ($request->filled('handling_method')) $q->where('handling_method', $request->input('handling_method'));
+                if ($request->input('handling_status') === 'pending_approval') $q->pendingApproval();
+                elseif ($request->filled('handling_status')) $q->where('handling_status', $request->input('handling_status'));
+            };
+            $query->whereHas('defectHandlings', $matching);
         }
         if ($request->filled('date_from')) {
             $query->whereHas('receipt', fn ($q) => $q->whereDate('receipt_date', '>=', $request->input('date_from')));
@@ -806,8 +849,26 @@ class PurchaseController extends Controller
         }
 
         $paginator = $query->paginate($this->perPage($request));
-        $paginator->setCollection($paginator->getCollection()->map(function (PurchaseReceiptItem $line) {
+        // 仅筛选当页显示的处置单。数量计算仍使用完整历史，不能把其他单据已占用的数量释放出来。
+        $matchedIds = $matching ? PurchaseDefectHandling::query()
+            ->whereIn('receipt_item_id', $paginator->getCollection()->modelKeys())
+            ->where($matching)->pluck('id')->flip() : null;
+        $handlingIds = $matchedIds?->keys() ?? $paginator->getCollection()->flatMap(fn ($line) => $line->defectHandlings->modelKeys());
+        $tasks = ApprovalTaskSummary::forBusinessIds('PURCHASE_DEFECT_HANDLING', $handlingIds);
+        $paginator->setCollection($paginator->getCollection()->map(function (PurchaseReceiptItem $line) use ($matchedIds, $tasks, $settings) {
             $receipt = $line->receipt;
+            $handlings = $line->defectHandlings
+                ->filter(fn ($row) => $matchedIds === null || $matchedIds->has($row->id))
+                ->sortByDesc('id')->values();
+            foreach ($handlings as $handling) {
+                $handling->fill($tasks[$handling->id]);
+                $party = $handling->responsible_party;
+                $handling->setAttribute('responsible_party_code', $settings->qualityResponsiblePartyCode($party));
+                $handling->setAttribute('responsible_party_label', $settings->qualityResponsiblePartyLabel($party) ?? $party);
+            }
+            $pending = $handlings->where('handling_status', 'processing')->whereIn('current_step', PurchaseDefectHandling::APPROVAL_STEPS);
+            // 列表优先展示待审批单。每笔历史仍保留自己的任务，避免同一到货明细下串单。
+            $display = $pending->first() ?? $handlings->first();
 
             return [
                 'id' => "{$receipt->id}-{$line->id}",
@@ -824,8 +885,13 @@ class PurchaseController extends Controller
                 'item_name' => $line->item?->item_name ?: '',
                 'unit_name' => $line->base_unit_name_snapshot ?: $line->item?->unit?->unit_name ?: '',
                 ...PurchaseDefectApplicationService::quantityFacts($line),
-                'handlings' => $line->defectHandlings->sortByDesc('created_at')->values(),
-                'latest_handling' => $line->defectHandlings->sortByDesc('created_at')->first(),
+                'approval_task_id' => $display?->approval_task_id,
+                'approval_task_status' => $display?->approval_task_status,
+                'approval_task' => $display?->approval_task,
+                'handlings' => $handlings,
+                'latest_handling' => $handlings->first(),
+                'pending_approval_count' => $pending->count(),
+                'pending_approval' => $pending->first(),
             ];
         }));
 
@@ -853,19 +919,21 @@ class PurchaseController extends Controller
             $data,
             $operator->legacy_id,
             $operator->nickname ?: $operator->username,
+            $operator,
         );
         return response()->json(['message' => '不合格品处理单已创建，请按状态继续执行后续动作', 'data' => $handling], 201);
     }
 
     public function actionDefectHandling(Request $request, int $id, PurchaseDefectApplicationService $service)
     {
-        $this->authorizePermission($request, 'purchase.quality.handle');
+        $approval = in_array($request->input('action'), ['approve_concession', 'approve_scrap'], true);
+        $operator = $this->erpAuthorize($request, $approval ? PurchaseDefectApplicationService::APPROVAL_PERMISSIONS : 'purchase.quality.handle');
+        if ($approval) $this->authorizePermission($request, 'purchase.quality.view');
         $data = $request->validate([
             'action' => 'required|in:approve_concession,start_repair,complete_repair,approve_scrap,confirm_scrap',
             'result_description' => 'nullable|string|max:1000',
         ]);
-        $operator = app(AuthContextService::class)->currentUser($request);
-        $handling = $service->action($id, $data['action'], $data, $operator?->nickname ?: $operator?->username, $operator?->legacy_id);
+        $handling = $service->action($id, $data['action'], $data, $operator->nickname ?: $operator->username, $operator->legacy_id);
         return response()->json(['message' => '不合格品后续动作已完成', 'data' => $handling]);
     }
 
@@ -876,12 +944,13 @@ class PurchaseController extends Controller
         $data = $request->validate([
             'supplier_id' => 'nullable|integer',
             'exclude_order_id' => 'nullable|integer',
+            'currency' => $this->currencyRules(),
             'lines' => 'required|array|max:200',
             'lines.*.item_id' => 'required|integer',
             'lines.*.base_unit_price' => 'required|numeric|min:0',
             'lines.*.line_key' => 'nullable',
         ]);
-        return response()->json(['data' => $service->check($data['supplier_id'] ?? null, $data['lines'], $data['exclude_order_id'] ?? null)]);
+        return response()->json(['data' => $service->check($data['supplier_id'] ?? null, $data['lines'], $data['exclude_order_id'] ?? null, $data['currency'] ?? null)]);
     }
 
     /** 采购价格预警：订单详情、审核任务里查看本订单与历史价的对比。 */
@@ -894,9 +963,32 @@ class PurchaseController extends Controller
     public function priceHistories(Request $request)
     {
         $this->erpAuthorize($request, ['purchase.order.view', 'purchase.plan.view', 'master.supplier.view']);
-        $query = PurchasePriceHistory::with(['supplier', 'item.unit'])->latest('effective_date')->latest();
+        $query = PurchasePriceHistory::query();
         $scope = app(PurchaseManagementScopeService::class)->requestScope($request);
         if ($scope !== null) $query->whereHas('item', fn ($q) => $q->where('management_scope', $scope));
+        if ($request->has('latest_item_ids')) {
+            $data = $request->validate([
+                'supplier_id' => 'required|integer|min:1',
+                'management_scope' => 'required|in:factory,office',
+                'latest_item_ids' => 'required|array|max:100', 'latest_item_ids.*' => 'required|integer|min:1',
+                'currency' => $this->currencyRules(),
+            ]);
+            // 基本单位价仍是原币，只能按本单币种取同一供应商的最近成交价。
+            $fields = ['item_id', 'unit_id', 'price', 'conversion_factor_snapshot', 'base_unit_id', 'base_unit_price'];
+            $ranked = $query->where('supplier_id', $data['supplier_id'])->whereIn('item_id', $data['latest_item_ids'])
+                ->where('currency', $data['currency'] ?? app(FinanceExchangeRateService::class)->baseCurrency()->currency_code)->where('tax_mode', 'tax_included')
+                ->where(fn ($q) => $q->where('base_unit_price', '>', 0)->orWhere('price', '>', 0))
+                ->select($fields)
+                ->selectRaw('ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY effective_date DESC, created_at DESC, id DESC) AS price_rank');
+            // 沿用模型的基本单位高精度价格回显；同包装报价不经基本单价除乘两次舍入。
+            $prices = PurchasePriceHistory::query()->fromSub($ranked, 'ranked')->where('price_rank', 1)->get($fields);
+            return response()->json(['data' => $prices]);
+        }
+        $query->with(['supplier', 'item.unit'])->latest('effective_date')->latest();
+        if ($request->filled('currency')) {
+            $data = $request->validate(['currency' => 'string|max:10']);
+            $query->where('currency', $data['currency']);
+        }
         if ($request->filled('supplier_id')) $query->where('supplier_id', $request->input('supplier_id'));
         if ($request->filled('item_id')) $query->where('item_id', $request->input('item_id'));
         return response()->json($query->paginate($this->perPage($request)));
@@ -981,29 +1073,43 @@ class PurchaseController extends Controller
             'purchase_unit_price' => 'nullable|numeric|min:0|decimal:0,8',
             'amount' => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
             'document_type' => 'required|in:request,plan',
-            'document_id' => 'nullable|integer', 'line_id' => 'nullable|integer',
-            'split_id' => 'nullable|integer',
+            'document_id' => 'nullable|integer|min:1', 'line_id' => 'nullable|integer|min:1',
+            'split_id' => 'nullable|integer|min:1',
             'is_split' => 'nullable|boolean',
-            'request_item_id' => 'nullable|integer',
+            'request_item_id' => 'nullable|integer|min:1',
         ];
     }
 
     private function previewConversionLine(array $line, \App\Services\Erp\PurchasePlanningConversionService $service): array
     {
         $prior = null;
-        if (!empty($line['line_id']) && !empty($line['document_id'])) {
+        // 草稿更新会重建明细和拆分。旧 ID 必须提示重新载入，不能按物料猜测归属或静默改用最新换算。
+        if (!empty($line['line_id'])) {
+            abort_if(empty($line['document_id']), 422, '采购明细缺少所属单据，请重新载入');
             $prior = $line['document_type'] === 'request'
-                ? PurchaseRequestItem::where('request_id', $line['document_id'])->findOrFail($line['line_id'])
-                : PurchasePlanItem::where('plan_id', $line['document_id'])->findOrFail($line['line_id']);
+                ? PurchaseRequestItem::where('request_id', $line['document_id'])->find($line['line_id'])
+                : PurchasePlanItem::where('plan_id', $line['document_id'])->find($line['line_id']);
+            abort_if(!$prior || (int) $prior->item_id !== (int) $line['item_id'], 422, '采购明细已变化或不属于当前单据，请重新载入');
         }
-        if ($prior instanceof PurchasePlanItem && !empty($line['split_id'])) {
-            $prior = $prior->splits()->findOrFail($line['split_id']);
+        if (!empty($line['request_item_id'])) {
+            if ($prior instanceof PurchasePlanItem) {
+                abort_if((int) $prior->request_item_id !== (int) $line['request_item_id'], 422, '采购需求来源已变化，请重新载入');
+            } elseif (!$prior && $line['document_type'] === 'plan') {
+                $prior = PurchaseRequestItem::where('item_id', $line['item_id'])->find($line['request_item_id']);
+                abort_unless($prior, 422, '采购需求来源已变化，请重新载入');
+            }
         }
-        if (!$prior && !empty($line['request_item_id'])) $prior = PurchaseRequestItem::findOrFail($line['request_item_id']);
+        if (!empty($line['split_id'])) {
+            abort_unless($prior instanceof PurchasePlanItem, 422, '供应商拆分缺少所属计划明细，请重新载入');
+            $prior = $prior->splits()->find($line['split_id']);
+            abort_unless($prior, 422, '供应商拆分已变化或不属于当前计划明细，请重新载入');
+        }
         $sourceRequired = null;
         if ($prior instanceof PurchasePlanItem && $prior->request_item_id && empty($line['split_id']) && empty($line['is_split'])) {
+            $source = $prior->requestItem()->first();
+            abort_unless($source, 422, '采购需求来源已变化，请重新载入');
             $sourceRequired = app(\App\Services\Erp\PurchasePlanSourceAllocationService::class)
-                ->availableBase($prior->requestItem()->firstOrFail(), $prior);
+                ->availableBase($source, $prior);
         }
         return isset($line['purchase_quantity'])
             ? $service->fromPurchaseQuantity($line, $prior?->purchase_conversion_snapshot, $sourceRequired)
@@ -1061,6 +1167,11 @@ class PurchaseController extends Controller
         ]);
     }
 
+    private function currencyRules(): array
+    {
+        return ['nullable', 'string', 'max:10', Rule::exists('erp_finance_currencies', 'currency_code')->where('status', 'enabled')];
+    }
+
     private function validateOrder(Request $request, bool $editing = false): array
     {
         return $request->validate([
@@ -1073,9 +1184,7 @@ class PurchaseController extends Controller
             'supplier_id' => 'required|exists:erp_suppliers,id',
             'order_date' => 'nullable|date',
             'expected_arrival_date' => 'nullable|date',
-            // V1采购—财务联动仅允许公司本位币；外币采购必须等 Finance Core 后续阶段接入。
-            // 该规则必须在写入采购订单前由后端强制执行，不能依赖前端隐藏币种选择。
-            'currency' => ['nullable', Rule::in(['CNY'])],
+            'currency' => $this->currencyRules(),
             'tax_mode' => 'nullable|string|max:30',
             'settlement_method' => 'nullable|string|max:80',
             'delivery_method' => 'nullable|string|max:80',
@@ -1117,6 +1226,7 @@ class PurchaseController extends Controller
             'order_id' => 'nullable|exists:erp_purchase_orders,id',
             'supplier_id' => 'required|exists:erp_suppliers,id',
             'receipt_date' => 'nullable|date',
+            'currency' => $this->currencyRules(),
             'remark' => 'nullable|string',
             'items' => 'required|array|min:1',
             'items.*.id' => 'nullable|integer|exists:erp_purchase_receipt_items,id',
@@ -1152,8 +1262,8 @@ class PurchaseController extends Controller
             'items.*.allocations.*.physical_entries.*.dimensions' => 'required_with:items.*.allocations.*.physical_entries|array',
             'items.*.allocations.*.physical_entries.*.dimensions.length_mm' => ['required_with:items.*.allocations.*.physical_entries', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
             'items.*.allocations.*.physical_entries.*.dimensions.width_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
-            'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
-            'items.*.allocations.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/'],
+            'items.*.allocations.*.physical_entries.*.dimensions.thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,3})?$/'],
+            'items.*.allocations.*.physical_entries.*.dimensions.nominal_thickness_mm' => ['nullable', 'regex:/^\d{1,10}(?:\.\d{1,3})?$/'],
             'items.*.remark' => 'nullable|string',
         ]);
     }

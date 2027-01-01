@@ -16,6 +16,7 @@ class OriginalReturnProofGuard
 {
     private const RULES = [
         'sales_return_inbound' => 'sales_shipment_outbound',
+        SalesInventoryPosting::PACKING_ACTUAL_MATERIAL_REVERSAL => 'shipment_packing_material_outbound',
         ProductionInventoryPosting::ACTUAL_MATERIAL_REVERSAL => 'production_material_issue_outbound',
         ProductionInventoryPosting::CUTTING_RUN_INPUT_REVERSAL => ProductionInventoryPosting::CUTTING_RUN_ISSUE,
     ];
@@ -47,6 +48,12 @@ class OriginalReturnProofGuard
                     || $source->transaction->source_type !== $transaction->source_type
                     || (int) $source->transaction->source_id !== (int) $transaction->source_id)) {
                 throw ValidationException::withMessages(['stock' => '撤销原料实耗必须使用本笔登记的原出库流水。']);
+            }
+            if ($transaction->transaction_type === SalesInventoryPosting::PACKING_ACTUAL_MATERIAL_REVERSAL
+                && ($transaction->source_type !== 'shipment_packing_material'
+                    || $source->transaction->source_type !== 'shipment_packing_material'
+                    || (int) $source->transaction->source_id !== (int) $transaction->source_id)) {
+                throw ValidationException::withMessages(['stock' => '撤销包装材料实耗必须使用本笔登记的原出库流水。']);
             }
             $item = $this->scope->assertOriginalReturn($source, array_replace($line, ['change_qty' => $quantity]));
             $restored = bcadd($restored, $quantity, 8);

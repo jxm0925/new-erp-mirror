@@ -49,7 +49,9 @@ class MfgTechController extends Controller
                 'lines' => 'missing', 'confirmed' => 'missing', 'remark' => 'missing',
                 'operation_standards' => 'present|array|max:200', 'operation_standards.*.routing_operation_id' => 'required|integer|min:1',
                 'operation_standards.*.setup_minutes' => 'nullable|numeric|min:0|max:999999', 'operation_standards.*.unit_minutes' => 'nullable|numeric|min:0|max:999999',
-                'operation_standards.*.performance_mode' => 'sometimes|nullable|in:inherit,override,zero', 'operation_standards.*.performance_rate' => 'sometimes|nullable|numeric|min:0|max:1']);
+                'operation_standards.*.performance_mode' => 'sometimes|nullable|in:inherit,override,zero', 'operation_standards.*.performance_rate' => 'sometimes|nullable|numeric|min:0|max:1',
+                'operation_standards.*.pricing_mode' => 'nullable|in:sales_ratio,fixed_piece_rate',
+                'operation_standards.*.fixed_unit_price' => 'nullable|numeric|gt:0|max:99999999.9999']);
             $tech->saveStandards($id, $data['operation_standards'], $canEdit, $user, $data['tech_version']);
             return response()->json(['message' => '工时提成已保存。', 'data' => $tech->detail($id, $canView, $canEdit)]);
         }

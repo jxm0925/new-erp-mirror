@@ -27,7 +27,8 @@ class BomApplicationService
                 'created_by' => $actor->legacy_id, 'updated_by' => $actor->legacy_id,
             ]);
             $this->saveItems($bom, $payload['items']);
-            app(BomConditionRuleService::class)->save($bom, $payload);
+            app(BomConditionRuleService::class)->save($bom, $payload, $canEditRate,
+                $canEditRate && app(ProductionFinancialProjectionService::class)->canViewPiecePrices($actor));
             $this->standards()->save($bom, $payload['operation_standards'] ?? [], $canEditRate, $actor);
             if (isset($payload['position_performance'])) $this->positionPerformance()->save($bom->fresh('items'), $payload['position_performance'], $canEditRate, $actor);
             $this->assertNoCycle($bom->fresh('items.componentItem'));
@@ -59,7 +60,8 @@ class BomApplicationService
             // 旧明细可能已被下料产出引用，仅软删并以新行保存当前明细。
             BomItem::where('bom_id', $bom->id)->delete();
             $this->saveItems($bom, $payload['items']);
-            app(BomConditionRuleService::class)->save($bom, $payload);
+            app(BomConditionRuleService::class)->save($bom, $payload, $canEditRate,
+                $canEditRate && app(ProductionFinancialProjectionService::class)->canViewPiecePrices($actor));
             $this->standards()->save($bom, $payload['operation_standards'] ?? [], $canEditRate, $actor);
             if (isset($payload['position_performance'])) $this->positionPerformance()->save($bom->fresh('items'), $payload['position_performance'], $canEditRate, $actor, $previousPositions);
             $this->assertNoCycle($bom->fresh('items.componentItem'));
@@ -379,6 +381,18 @@ class BomApplicationService
                 && bccomp((string) ($item->standard_stock_length_mm ?? '0'), '0', 2) > 0
                 && bccomp($quantitySnapshot['stock_dimensions']['length_mm'], (string) $item->standard_stock_length_mm, 2) === 0) {
                 $quantitySnapshot['stock_source'] = ['type' => 'item_standard_length', 'item_id' => (int) $item->id];
+            }
+            if ($item->cuttingMode() === 'sheet' && ($quantitySnapshot['stock_source']['type'] ?? null) === 'bom_explicit') {
+                $standard = $item->cuttingSpec();
+                $stock = $quantitySnapshot['stock_dimensions'] ?? [];
+                // 仅当原板幅面与厚度完全一致时，才把表单自动带出的原板标记为档案来源。
+                if (isset($stock['length_mm'], $stock['width_mm'], $standard['standard_sheet_length_mm'], $standard['standard_sheet_width_mm'])
+                    && ! isset($stock['nominal_thickness_mm'])
+                    && bccomp($stock['length_mm'], (string) $standard['standard_sheet_length_mm'], 2) === 0
+                    && bccomp($stock['width_mm'], (string) $standard['standard_sheet_width_mm'], 2) === 0
+                    && bccomp((string) ($stock['thickness_mm'] ?? '0'), (string) ($standard['standard_thickness_mm'] ?? '0'), 3) === 0) {
+                    $quantitySnapshot['stock_source'] = ['type' => 'item_standard_sheet', 'item_id' => (int) $item->id];
+                }
             }
             if (! $cutting) {
                 $domain->assertUnitPrecision($line['qty'], $baseUnit, 'items.'.$index.'.qty');

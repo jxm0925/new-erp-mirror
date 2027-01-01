@@ -8,7 +8,7 @@ use App\Models\Erp\Item;
 final class ShipmentDirectSourcePolicy
 {
     public const ORIGINS = ['direct_purchase_shipment', 'direct_inventory_shipment'];
-    /** 调拨入库沿用来源库位的口径：全部来自采购 → 采购来源；含手工调整 → 库存来源；其他（如生产）不构成直接来源。 */
+    /** 调拨沿用来源库位的口径。全部来自采购时保留采购来源，含手工调整或期初入库时归为库存来源。 */
     public const TRANSFER_PURCHASE = 'inventory_transfer_purchase';
     public const TRANSFER_STOCK = 'inventory_transfer_stock';
     public const TRANSFER_NONE = 'inventory_transfer';
@@ -21,6 +21,7 @@ final class ShipmentDirectSourcePolicy
         $type = $fact['transaction_type'] ?? '';
         if ($source === 'purchase_receipt' && in_array($type, ['purchase_receipt_posting', 'purchase_receipt_quality_release'], true)) return 'purchase';
         if ($source === 'inventory_adjustment' && $type === 'manual_adjustment') return 'stock';
+        if ($source === 'opening_inventory' && $type === 'opening_inbound') return 'stock';
         if ($source === 'inventory_transfer' && in_array($type, ['inventory_transfer', 'inventory_transfer_inbound'], true)) {
             return match ($fact['cost_source_type'] ?? null) { self::TRANSFER_PURCHASE => 'purchase', self::TRANSFER_STOCK => 'stock', default => null };
         }
@@ -134,8 +135,9 @@ final class ShipmentDirectSourcePolicy
         foreach (['item_id', 'warehouse_id', 'location_id', 'batch_no', 'unit_id'] as $field) {
             if ((string) ($outbound[$field] ?? '') !== (string) ($line[$field] ?? '')) return false;
         }
-        $nodes = array_values(array_filter($route['operations'] ?? [], fn ($node) => ($node['execution_context'] ?? 'production') === 'shipment'));
-        if ($nodes === [] || $contents === []) return false;
+        if ($contents === []) return false;
+        $policy = app(ShipmentPackingPolicy::class);
+        if (empty($route['direct_accessory']) && $policy->shipmentNodes($route)->isEmpty()) return false;
         $quantity = '0'; $contentIds = [];
         foreach ($contents as $content) {
             if (! $this->positive($content['base_qty'] ?? null) || isset($contentIds[$content['id'] ?? 0])
@@ -144,22 +146,27 @@ final class ShipmentDirectSourcePolicy
             $contentIds[$content['id']] = true; $quantity = bcadd($quantity, (string) $content['base_qty'], 8);
             $contentRoute = $this->selectedPackingRoute($line, $route, $content);
             if ($contentRoute === null) return false;
-            $contentNodes = array_filter($contentRoute['operations'] ?? [], fn ($node) => ($node['execution_context'] ?? 'production') === 'shipment');
-            $chain = array_filter($contentNodes, fn ($node) => ($node['shipment_operation_type'] ?? 'packing') !== 'packing'
-                || (! empty($contentRoute['direct_accessory']) && empty($node['routing_operation_id']) && empty($node['packaging_scheme_id']))
-                || (int) ($node['packaging_scheme_id'] ?? 0) === (int) ($content['packaging_scheme_id'] ?? 0));
-            if ($chain === []) return false;
+            $nodes = $policy->shipmentNodes($contentRoute);
+            $chain = $nodes->filter(fn ($node) => ! empty($contentRoute['direct_accessory'])
+                || ShipmentPackingPolicy::matchesScheme($node, $content['packaging_scheme_id'] ?? null));
+            if ($chain->isEmpty() || ($nodes->contains(ShipmentPackingPolicy::isPackagingNode(...))
+                && ! $chain->contains(ShipmentPackingPolicy::isPackagingNode(...)))) return false;
             foreach ($chain as $node) {
-                // 系统节点没有路线节点 ID，合箱时还会借用主件作业，须在本包本明细内按类型唯一匹配。
+                // 新合箱按主件真实节点核对；独立兜底用顺序区分多道同能力作业。老合箱缺节点 ID，只能按能力唯一匹配。
                 $directNode = ! empty($contentRoute['direct_accessory']) && empty($node['routing_operation_id']);
-                $matches = array_filter($operations, function ($op) use ($line, $content, $node, $directNode): bool {
+                $matches = array_filter($operations, function ($op) use ($line, $content, $node, $directNode, $contentRoute): bool {
                     $ids = is_array($op['packing_content_ids'] ?? null) ? $op['packing_content_ids'] : json_decode($op['packing_content_ids'] ?? '[]', true);
-                    return (int) ($op['shipment_id'] ?? 0) === (int) $line['shipment_id']
-                        && (int) ($op['package_id'] ?? 0) === (int) $content['package_id']
-                        && ($directNode
-                            ? ($op['shipment_operation_type_snapshot'] ?? 'packing') === ($node['shipment_operation_type'] ?? 'packing')
-                            : (int) ($op['routing_operation_id'] ?? 0) === (int) $node['routing_operation_id'])
-                        && is_array($ids) && in_array((int) $content['id'], array_map('intval', $ids), true);
+                    if ((int) ($op['shipment_id'] ?? 0) !== (int) $line['shipment_id']
+                        || (int) ($op['package_id'] ?? 0) !== (int) $content['package_id']
+                        || ! is_array($ids) || ! in_array((int) $content['id'], array_map('intval', $ids), true)) return false;
+                    if (! $directNode) return (int) ($op['routing_operation_id'] ?? 0) === (int) $node['routing_operation_id'];
+                    $capabilities = ShipmentOperationCapabilities::normalize(isset($op['capabilities_snapshot'])
+                        ? $this->arrayValue($op['capabilities_snapshot']) : null,
+                        $op['shipment_operation_type_snapshot'] ?? null, $op['quality_mode_snapshot'] ?? null);
+                    $legacyShared = ! empty($contentRoute['mixed_accessory']) && ! isset($contentRoute['shared_operations']);
+                    return ($legacyShared || (int) $op['sequence'] === (int) $node['sequence'])
+                        && ShipmentOperationCapabilities::isDispatchStep($capabilities) === ShipmentOperationCapabilities::isDispatchStep($node)
+                        && ShipmentOperationCapabilities::requiresPackaging($capabilities) === ShipmentOperationCapabilities::requiresPackaging($node);
                 });
                 if (count($matches) !== 1) return false;
                 $op = reset($matches);
@@ -176,6 +183,11 @@ final class ShipmentDirectSourcePolicy
     {
         $saved = $this->arrayValue($content['routing_snapshot'] ?? null);
         $choice = $saved['packing_route_selection'] ?? null;
+        if (! empty($original['direct_accessory']) && ! empty($saved['direct_accessory']) && ! empty($saved['mixed_accessory'])) {
+            if (isset($saved['output_item_id']) && (int) $saved['output_item_id'] !== (int) $line['item_id']) return null;
+            $original['mixed_accessory'] = true;
+            if (isset($saved['shared_operations'])) $original['operations'] = $original['shared_operations'] = $saved['shared_operations'];
+        }
         if ($choice === null) return $original;
         if (! is_array($choice) || (int) ($choice['shipment_line_id'] ?? 0) !== (int) ($line['id'] ?? 0)
             || (int) ($choice['shipment_id'] ?? 0) !== (int) ($line['shipment_id'] ?? 0)

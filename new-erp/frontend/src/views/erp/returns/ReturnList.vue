@@ -136,15 +136,15 @@
             <el-date-picker v-model="dateRange" size="small" type="daterange" value-format="yyyy-MM-dd" range-separator="~" start-placeholder="开始日期" end-placeholder="结束日期" />
           </div>
           <div class="filter-actions">
-            <el-button size="small" icon="el-icon-refresh-left" @click="reset">重置</el-button>
             <el-button size="small" type="success" icon="el-icon-search" @click="reload">查询</el-button>
+            <el-button size="small" icon="el-icon-refresh-left" @click="reset">重置</el-button>
           </div>
         </template>
       </div>
 
       <!-- 主表格面板 -->
       <div class="table-panel">
-        <el-table v-loading="loading" :data="rows" border stripe size="mini" empty-text="当前筛选条件下暂无退货记录">
+        <el-table v-loading="loading" :data="rows" :class="{ 'erp-scroll-columns': kind === 'sales' }" border stripe size="mini" empty-text="当前筛选条件下暂无退货记录">
           <el-table-column prop="return_no" label="退货单号 / 更新时间" min-width="158">
             <template slot-scope="{row}">
               <span class="code-link mono" @click="$router.push(`${basePath}/${row.id}/detail`)">{{ row.return_no }}</span>
@@ -181,8 +181,11 @@
                 <small class="mono-text">{{ row.order && row.order.origin_order_no || '-' }}</small>
               </template>
             </el-table-column>
-            <el-table-column label="客户" min-width="135">
+            <el-table-column label="客户" min-width="115">
               <template slot-scope="{row}">{{ row.customer_name_snapshot || row.order && row.order.customer_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column v-if="kind === 'sales'" label="销售人员" width="92">
+              <template slot-scope="{row}">{{ row.sales_user_name || (row.order && row.order.sales_user_name) || '-' }}</template>
             </el-table-column>
           </template>
 
@@ -192,7 +195,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column v-if="kind === 'sales'" label="已收数量" min-width="108" align="right">
+          <el-table-column v-if="kind === 'sales'" label="已收数量" min-width="90" align="right">
             <template slot="header">已收数量<br>可重新入库</template>
             <template slot-scope="{row}">
               {{ receivedQty(row) }}
@@ -200,8 +203,8 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="return_reason" label="退货原因" min-width="132" />
-          <el-table-column :label="kind === 'purchase' ? '状态 / 过账' : '状态'" width="108" align="center">
+          <el-table-column prop="return_reason" label="退货原因" :min-width="kind === 'sales' ? 110 : 132" />
+          <el-table-column :label="kind === 'purchase' ? '状态 / 过账' : '状态'" :width="kind === 'sales' ? 96 : 108" align="center">
             <template slot-scope="{row}">
               <el-tag size="mini" :type="statusType(row.return_status)">{{ rowStatusText(row) }}</el-tag>
               <div v-if="kind === 'purchase'">
@@ -290,7 +293,7 @@ const baseQuery = () => ({ management_scope: '', keyword: '', return_no: '', rec
 
 export default {
   mixins: [createTabRefreshMixin(function () {
-    if (!this.loading) this.load().catch(error => this.$message.error(error.userMessage || '退货单加载失败'))
+    if (!this.loading) this.load()
   })],
   components: { PagedRecordSelect },
   props: { kind: { type: String, required: true } },
@@ -356,6 +359,9 @@ export default {
         if (revision !== this.listRevision) return
         this.rows = data.data || []
         this.total = Number(data.total || 0)
+      } catch (error) {
+        if (revision !== this.listRevision || this._isDestroyed || this._inactive || error.code === 'ERR_CANCELED') return
+        this.$message.error(error.userMessage || '退货单加载失败')
       } finally { if (revision === this.listRevision) this.loading = false }
     },
     reload() { this.query.page = 1; this.load() },

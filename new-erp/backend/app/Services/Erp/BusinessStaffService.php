@@ -6,6 +6,7 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 /**
  * 业务员档案：账号的业务身份（能被选成谁），与角色权限（能做什么）、数据范围（能看多少）分离。
@@ -16,14 +17,70 @@ final class BusinessStaffService
 {
     public const TABLE = 'erp_business_staff';
 
-    public const TYPES = [
-        'sales' => '销售员',
-        'production_manager' => '生产负责人',
-        'production_worker' => '生产工人',
-        'warehouse' => '仓管员',
-        'purchase' => '采购员',
-        'quality' => '质检员',
-    ];
+    /** SystemSettingService 在核对版本并独占岗位配置行后调用。 */
+    public static function validateTypes(array $types, ?array $previous = null): array
+    {
+        Validator::make(['types' => $types], [
+            'types' => 'required|list',
+            'types.*' => 'required|array:code,name,icon,description,sort_order,is_system,enabled',
+            'types.*.code' => ['required', 'string', 'distinct:strict', 'regex:/^[a-z][a-z0-9_]{1,39}\z/'],
+            'types.*.name' => 'required|string|max:40',
+            'types.*.icon' => ['nullable', 'string', 'max:64', 'regex:/^el-icon-[a-z0-9-]+\z/'],
+            'types.*.description' => 'nullable|string|max:200',
+            'types.*.sort_order' => 'required|integer|min:0|max:99999',
+            'types.*.is_system' => 'sometimes|boolean',
+            'types.*.enabled' => 'required|boolean',
+        ], [
+            'types.*.code.regex' => '岗位编码须以小写字母开头，由 2–40 位小写字母、数字或下划线组成。',
+            'types.*.code.distinct' => '岗位编码不能重复。',
+            'types.*.icon.regex' => '请使用有效的 el-icon 图标名。',
+        ], [
+            'types' => '岗位类型', 'types.*.code' => '岗位编码', 'types.*.name' => '岗位名称',
+            'types.*.icon' => '图标', 'types.*.description' => '岗位说明', 'types.*.sort_order' => '排序',
+            'types.*.is_system' => '系统标记', 'types.*.enabled' => '启用状态',
+        ])->validate();
+
+        // 内置身份由程序定义，不能通过篡改 is_system 解除保护或把自定义岗位升级为系统岗位。
+        $core = array_column(config('business_staff.types'), 'code');
+        $codes = array_column($types, 'code');
+        if ($missing = array_diff($core, $codes)) {
+            throw ValidationException::withMessages(['business_staff_types' => '系统岗位不可删除或更改编码（'.implode('、', $missing).'）。']);
+        }
+        $result = [];
+        foreach ($types as $type) {
+            $system = in_array($type['code'], $core, true);
+            if ((bool) ($type['is_system'] ?? $system) !== $system || ($system && ! $type['enabled'])) {
+                throw ValidationException::withMessages(['business_staff_types' => '系统标记不可更改，系统岗位不可停用。']);
+            }
+            $result[] = [
+                'code' => $type['code'], 'name' => trim($type['name']), 'icon' => $type['icon'] ?? 'el-icon-user',
+                'sort_order' => (int) $type['sort_order'], 'description' => trim($type['description'] ?? ''),
+                'is_system' => $system, 'enabled' => (bool) $type['enabled'],
+            ];
+        }
+
+        // 与档案登记按相同顺序加锁。锁读可看见等待配置锁期间提交的档案，停用或过期档案也需保留其类型。
+        $removed = array_diff(array_column($previous ?? self::types(), 'code'), $codes);
+        if ($removed && DB::table(self::TABLE)->whereIn('staff_type', $removed)->sharedLock()->first(['id'])) {
+            throw ValidationException::withMessages(['business_staff_types' => '该岗位已有业务员档案，请改为停用，不可删除或更换编码。']);
+        }
+
+        return $result;
+    }
+
+    /** 保留停用岗位的名称，供历史档案展示。 */
+    private static function types(): array
+    {
+        return array_column(app(SystemSettingService::class)->get('org', 'business_staff_types'), null, 'code');
+    }
+
+    private static function enabledTypes(): array
+    {
+        $types = array_filter(self::types(), fn ($type) => $type['enabled']);
+        usort($types, fn ($a, $b) => $a['sort_order'] <=> $b['sort_order']);
+
+        return $types;
+    }
 
     /**
      * 首次启用某类档案时按旧口径一次性登记，保证升级后各选择器候选不丢：
@@ -46,6 +103,11 @@ final class BusinessStaffService
         if (! $this->ready()) {
             // 迁移未执行时退回旧投影，避免业务员候选整体变空。
             if ($type === 'sales') $users->where(str_replace('legacy_id', 'is_sales', $userColumn), true);
+            return;
+        }
+        // 核心岗位始终启用，订单及工单的高频选人查询无需重复读取展示配置。
+        if (! in_array($type, array_column(config('business_staff.types'), 'code'), true) && ! (self::types()[$type]['enabled'] ?? false)) {
+            $users->whereRaw('1 = 0');
             return;
         }
         $today = now()->toDateString();
@@ -72,7 +134,7 @@ final class BusinessStaffService
 
     public static function label(string $type): string
     {
-        return self::TYPES[$type] ?? $type;
+        return self::types()[$type]['name'] ?? $type;
     }
 
     public function paginate(array $filters)
@@ -95,7 +157,8 @@ final class BusinessStaffService
                 'd.name as department_name',
             ]);
         $paginator = $query->paginate(max(1, min(100, (int) ($filters['per_page'] ?? 10))));
-        $paginator->through(fn (object $row): object => $this->present($row));
+        $types = self::types();
+        $paginator->through(fn (object $row): object => $this->present($row, $types));
 
         return $paginator;
     }
@@ -106,11 +169,11 @@ final class BusinessStaffService
         $this->ensureBackfilled();
         $counts = DB::table(self::TABLE)->select('staff_type', 'status', DB::raw('COUNT(*) as total'))
             ->groupBy('staff_type', 'status')->get();
-        return collect(self::TYPES)->map(fn ($label, $type) => [
-            'staff_type' => $type, 'label' => $label,
-            'enabled' => (int) $counts->where('staff_type', $type)->where('status', 'enabled')->sum('total'),
-            'disabled' => (int) $counts->where('staff_type', $type)->where('status', 'disabled')->sum('total'),
-        ])->values()->all();
+        return array_map(fn ($type) => [
+            'staff_type' => $type['code'], 'label' => $type['name'], 'icon' => $type['icon'], 'description' => $type['description'],
+            'enabled' => (int) $counts->where('staff_type', $type['code'])->where('status', 'enabled')->sum('total'),
+            'disabled' => (int) $counts->where('staff_type', $type['code'])->where('status', 'disabled')->sum('total'),
+        ], self::enabledTypes());
     }
 
     /** 表单选项：可登记的有效账号（按关键字）与有效部门。 */
@@ -119,16 +182,21 @@ final class BusinessStaffService
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $users = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')
             ->whereIn(DB::raw('LOWER(TRIM(status))'), ['normal', 'active'])
+            ->when(! empty($filters['department_id']), fn ($q) => $q->whereExists(fn ($members) => $members
+                ->selectRaw('1')->from('erp_department_users as du')
+                ->whereColumn('du.user_legacy_id', 'erp_legacy_admin_users.legacy_id')
+                ->where('du.department_legacy_id', (int) $filters['department_id'])))
             ->when($keyword !== '', fn ($q) => $q->where(fn ($sub) => $sub->where('nickname', 'like', "%{$keyword}%")
                 ->orWhere('username', 'like', "%{$keyword}%")->orWhere('mobile', 'like', "%{$keyword}%")))
-            ->orderByDesc('sort')->orderBy('legacy_id')->limit(50)
-            ->get(['legacy_id as id', 'username', 'nickname', 'department_names']);
+            ->orderByDesc('sort')->orderBy('legacy_id')
+            ->paginate(max(1, min(100, (int) ($filters['per_page'] ?? 10))), ['legacy_id as id', 'username', 'nickname', 'department_names']);
         $departments = DB::table('erp_departments')->whereNull('deleted_at')->where('status', 'normal')
             ->orderBy('parent_legacy_id')->orderBy('sort')->orderBy('legacy_id')->get(['legacy_id as id', 'name']);
 
         return [
-            'types' => collect(self::TYPES)->map(fn ($label, $value) => ['value' => $value, 'label' => $label])->values()->all(),
-            'users' => $users,
+            'types' => array_map(fn ($type) => ['value' => $type['code'], 'label' => $type['name']], self::enabledTypes()),
+            'users' => $users->items(),
+            'meta' => ['total' => $users->total(), 'per_page' => $users->perPage(), 'current_page' => $users->currentPage()],
             'departments' => $departments,
         ];
     }
@@ -137,7 +205,7 @@ final class BusinessStaffService
     {
         $data = Validator::make($payload, [
             'user_legacy_id' => ($id ? 'prohibited' : 'required').'|integer|min:1',
-            'staff_type' => ($id ? 'prohibited' : 'required').'|string|in:'.implode(',', array_keys(self::TYPES)),
+            'staff_type' => ($id ? 'prohibited' : 'required').'|string|max:40',
             'department_legacy_id' => 'nullable|integer|min:1',
             'status' => 'required|in:enabled,disabled',
             'effective_from' => 'nullable|date_format:Y-m-d',
@@ -154,17 +222,22 @@ final class BusinessStaffService
         ])->validate();
 
         return DB::transaction(function () use ($id, $data, $actor): object {
+            $settings = app(SystemSettingService::class)->group('org', true);
+            $types = array_column($settings['values']['business_staff_types'], null, 'code');
             $existing = null;
             if ($id) {
                 $existing = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
                 abort_unless($existing, 404, '业务员档案不存在。');
                 abort_unless((int) $existing->business_version === (int) $data['expected_version'], 409, '档案已被其他操作修改，请刷新后重试。');
+                abort_if($data['status'] === 'enabled' && $existing->status !== 'enabled' && ! ($types[$existing->staff_type]['enabled'] ?? false),
+                    422, '岗位已停用，不能启用该档案。');
             } else {
+                abort_unless($types[$data['staff_type']]['enabled'] ?? false, 422, '岗位不存在或已停用，请重新选择。');
                 $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $data['user_legacy_id'])->whereNull('deleted_at')->first();
                 abort_unless($user, 422, '员工账号不存在或已删除。');
                 abort_unless(in_array(strtolower(trim((string) $user->status)), ['normal', 'active'], true), 422, '停用账号不能登记为业务员。');
                 abort_if(DB::table(self::TABLE)->where('user_legacy_id', $data['user_legacy_id'])->where('staff_type', $data['staff_type'])->exists(),
-                    422, '该员工已登记为'.self::TYPES[$data['staff_type']].'，请直接编辑原档案。');
+                    422, '该员工已登记为'.$types[$data['staff_type']]['name'].'，请直接编辑原档案。');
             }
             if (! empty($data['department_legacy_id'])) {
                 abort_unless(DB::table('erp_departments')->where('legacy_id', $data['department_legacy_id'])->whereNull('deleted_at')->exists(),
@@ -190,7 +263,7 @@ final class BusinessStaffService
                 $userId = (int) $data['user_legacy_id'];
             }
             $this->refreshProjection($userId);
-            $after = $this->find($id);
+            $after = $this->find($id, $types);
             $this->audit($id, $existing ? 'update' : 'create', $existing ? (array) $existing : null, (array) $after, $actor);
 
             return $after;
@@ -298,7 +371,7 @@ final class BusinessStaffService
         if ($permissions = self::BACKFILL_PERMISSIONS[$type] ?? null) {
             $ids = $ids->merge(DB::table('erp_rbac_user_roles as ur')->join('erp_rbac_roles as r', 'r.id', '=', 'ur.role_id')
                 ->join('erp_rbac_role_permissions as rp', 'rp.role_id', '=', 'r.id')->join('erp_rbac_permissions as p', 'p.id', '=', 'rp.permission_id')
-                ->where('r.enabled', true)->where('p.enabled', true)->where('r.code', '<>', 'admin')->whereIn('p.code', $permissions)
+                ->where('r.enabled', true)->where('p.enabled', true)->where('r.code', '<>', AuthContextService::SUPER_ADMIN_ROLE)->whereIn('p.code', $permissions)
                 ->pluck('ur.user_legacy_id'));
         }
         $references = [
@@ -315,7 +388,7 @@ final class BusinessStaffService
             ->orderBy('legacy_id')->pluck('legacy_id')->map(fn ($id) => (int) $id)->all() : [];
     }
 
-    private function find(int $id): object
+    private function find(int $id, array $types): object
     {
         $row = DB::table(self::TABLE.' as bs')
             ->leftJoin('erp_legacy_admin_users as u', 'u.legacy_id', '=', 'bs.user_legacy_id')
@@ -323,18 +396,20 @@ final class BusinessStaffService
             ->where('bs.id', $id)
             ->first(['bs.*', 'u.username', 'u.nickname', 'u.mobile', 'u.status as account_status', 'u.deleted_at as account_deleted_at', 'd.name as department_name']);
 
-        return $this->present($row);
+        return $this->present($row, $types);
     }
 
-    private function present(object $row): object
+    private function present(object $row, array $types): object
     {
         $today = now()->toDateString();
         $accountActive = $row->account_deleted_at === null && in_array(strtolower(trim((string) $row->account_status)), ['normal', 'active'], true);
-        $row->staff_type_label = self::TYPES[$row->staff_type] ?? $row->staff_type;
-        $row->is_effective = $accountActive && $row->status === 'enabled'
+        $row->staff_type_label = $types[$row->staff_type]['name'] ?? $row->staff_type;
+        $row->staff_type_enabled = (bool) ($types[$row->staff_type]['enabled'] ?? false);
+        $row->is_effective = $row->staff_type_enabled && $accountActive && $row->status === 'enabled'
             && ($row->effective_from === null || $row->effective_from <= $today)
             && ($row->effective_to === null || $row->effective_to >= $today);
         $row->inactive_reason = match (true) {
+            ! $row->staff_type_enabled => '岗位已停用',
             ! $accountActive => '账号已停用或删除',
             $row->status !== 'enabled' => '档案已停用',
             $row->effective_from !== null && $row->effective_from > $today => '未到生效日期',

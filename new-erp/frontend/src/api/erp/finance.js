@@ -1,5 +1,9 @@
 import api from './master'
 
+export const getFinanceRules = () => api.get('/v1/erp/finance/rules')
+export const getFinanceRuleSettings = () => api.get('/v1/erp/system/settings/finance_rules')
+export const saveFinanceRuleSettings = data => api.put('/v1/erp/system/settings/finance_rules', data)
+
 export const getFinanceDashboard = params => api.get('/v1/erp/finance/dashboard', { params })
 
 export const listFinanceAccounts = params => api.get('/v1/erp/finance/accounts', { params })

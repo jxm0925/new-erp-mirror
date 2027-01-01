@@ -2,6 +2,7 @@
 
 namespace App\Services\Erp;
 
+use App\Models\Erp\ApprovalBusinessObject;
 use App\Models\Erp\ApprovalNodeAssignee;
 use App\Models\Erp\ApprovalTask;
 use App\Models\Erp\ApprovalTaskNode;
@@ -12,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 class ApprovalAssigneeResolver
 {
-    public function resolve(array $rule, ApprovalTask $task, array $context): Collection
+    public function resolve(array $rule, ApprovalTask $task, array $context, ?ApprovalBusinessObject $object = null): Collection
     {
         $type = (string) ($rule['type'] ?? ''); $value = $rule['value'] ?? null;
         $ids = match ($type) {
@@ -21,17 +22,19 @@ class ApprovalAssigneeResolver
             'department' => $this->usersByDepartment((int) $value),
             'department_principal', 'department_manager' => $this->ruleDepartmentManagers($value, (int) $task->department_id),
             'initiator_department_manager', 'initiator_manager' => $this->departmentManagers((int) $task->department_id),
-            'business_record_owner', 'field_user' => array_map('intval', (array) data_get($context, (string) ($rule['field'] ?? $value))),
-            'business_record_department_manager', 'field_department_manager' => $this->departmentManagers((int) data_get($context, (string) ($rule['field'] ?? $value))),
-            'field_user_manager' => $this->managersForUsers(array_map('intval', (array) data_get($context, (string) ($rule['field'] ?? $value)))),
+            'business_record_owner', 'field_user', 'field_user_manager',
+            'business_record_department_manager', 'field_department_manager' => $this->recordAssignees($rule, $task, $context, $object),
             'position' => $this->usersByPosition((string) $value),
             default => [],
         };
         $ids = array_values(array_unique(array_filter($ids)));
         if (!$ids) throw ValidationException::withMessages(['approver_rule' => '当前节点审批人规则没有解析出任何启用账号。']);
-        $departmentRule = in_array($type, ['department_principal', 'department_manager'], true);
+        $acceptActive = in_array($type, [
+            'department_principal', 'department_manager', 'business_record_owner', 'field_user', 'field_user_manager',
+            'business_record_department_manager',
+        ], true);
         $resolved = DB::table('erp_legacy_admin_users')->whereIn('legacy_id', $ids)
-            ->whereNull('deleted_at')->whereIn('status', $departmentRule ? ['normal', 'active'] : ['normal'])
+            ->whereNull('deleted_at')->whereIn('status', $acceptActive ? ['normal', 'active'] : ['normal'])
             ->get(['legacy_id', 'nickname', 'username'])->map(fn ($user) => [
                 'user_id' => (int) $user->legacy_id, 'user_name' => $user->nickname ?: $user->username,
                 'source_type' => $type, 'source_value' => is_scalar($value) ? (string) $value : json_encode($value, JSON_UNESCAPED_UNICODE),
@@ -40,6 +43,60 @@ class ApprovalAssigneeResolver
             throw ValidationException::withMessages(['approver_rule' => '当前节点处理人均不存在或已停用，流程不能启动。']);
         }
         return $resolved;
+    }
+
+    /** 发布校验与任务派单共用同一套默认来源。显式字段仍须在流程校验中通过引用权限检查。 */
+    public function configuredRuleField(string $type, ApprovalBusinessObject $object): ?string
+    {
+        return match ($type) {
+            'business_record_owner', 'field_user' => $object->owner_column ?: null,
+            'business_record_department_manager' => $object->department_column ?: ($object->owner_column ?: null),
+            default => null,
+        };
+    }
+
+    private function recordAssignees(array $rule, ApprovalTask $task, array $context, ?ApprovalBusinessObject $object): array
+    {
+        $type = $rule['type'];
+        $code = $task->business_object_code ?: $task->business_type;
+        if (!$object && $code) {
+            $object = ApprovalBusinessObject::query()->where('object_code', $code)->where('enabled', true)->first();
+        }
+        $field = trim((string) ($rule['field'] ?? ''));
+        if ($field === '' && is_string($rule['value'] ?? null)) $field = trim($rule['value']);
+        $useOwnerDepartment = false;
+        if ($field === '' && $object) {
+            $field = $this->configuredRuleField($type, $object);
+            $useOwnerDepartment = $type === 'business_record_department_manager' && !$object->department_column;
+        }
+        if (!$field) return [];
+        $value = data_get($context, $field);
+        if ($type === 'field_department_manager' || ($type === 'business_record_department_manager' && !$useOwnerDepartment)) {
+            return is_scalar($value) && ctype_digit((string) $value) ? $this->departmentManagers((int) $value) : [];
+        }
+
+        // 归属人可能是纯数字用户名，类型只作用于该列，不能将其他显式人员字段的数字 ID 当成账号名。
+        $byName = $field === $object?->owner_column && $object->owner_column_type === 'username';
+        $ids = $this->recordUserIds($value, $byName);
+        return $useOwnerDepartment || $type === 'field_user_manager' ? $this->managersForUsers($ids) : $ids;
+    }
+
+    private function recordUserIds(mixed $value, bool $byName): array
+    {
+        $ids = $names = [];
+        foreach ((array) $value as $item) {
+            if (!is_string($item) && !is_int($item)) continue;
+            $item = trim((string) $item);
+            if ($item === '') continue;
+            if (!$byName && ctype_digit($item)) $ids[] = (int) $item;
+            else $names[] = $item;
+        }
+        if (!$names) return $ids;
+
+        // 只按唯一登录名批量映射，绝不按昵称猜测，也不能将类似 123abc 的账号转成 123。
+        $matched = DB::table('erp_legacy_admin_users')->whereNull('deleted_at')->whereIn('status', ['normal', 'active'])
+            ->whereIn('username', $names)->pluck('legacy_id')->all();
+        return array_merge($ids, $matched);
     }
 
     public function validateDepartmentRule(array $rule): void
@@ -87,9 +144,17 @@ class ApprovalAssigneeResolver
         return $this->departmentManagers($department);
     }
 
-    public function snapshot(ApprovalTask $task, ApprovalTaskNode $node, array $rule, array $context): Collection
-    {
-        $rows = $this->resolve($rule, $task, $context);
+    public function snapshot(
+        ApprovalTask $task, ApprovalTaskNode $node, array $rule, array $context,
+        ?ApprovalBusinessObject $object = null, ?object $sourceRow = null,
+    ): Collection {
+        // 归属列不一定对外展示。仅在派单时从本次读取的原单补入，避免扩大条件上下文和业务快照的可见范围。
+        if ($object && $sourceRow) {
+            foreach ([$object->owner_column, $object->department_column] as $column) {
+                if ($column && property_exists($sourceRow, $column)) $context[$column] = $sourceRow->{$column};
+            }
+        }
+        $rows = $this->resolve($rule, $task, $context, $object);
         foreach ($rows as $row) ApprovalNodeAssignee::query()->updateOrCreate([
             'approval_task_node_id' => $node->id, 'user_id' => $row['user_id'],
         ], [

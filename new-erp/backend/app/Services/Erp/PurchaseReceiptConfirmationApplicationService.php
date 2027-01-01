@@ -18,6 +18,7 @@ class PurchaseReceiptConfirmationApplicationService
     public function __construct(
         private readonly UnitConversionDomainService $units,
         private readonly PurchaseFinancialFactService $finance,
+        private readonly PurchaseCurrencyService $currencies,
         private readonly PurchaseReceiptAllocationService $allocations,
         private readonly InventorySerialApplicationService $serials,
         private readonly PurchaseReceiptSettlementService $settlements,
@@ -56,6 +57,12 @@ class PurchaseReceiptConfirmationApplicationService
                 throw ValidationException::withMessages(['items' => '无采购订单的到货必须填写正数成交金额。']);
             }
             if (!$isReplacement && $receipt->order) $this->assertOrderCanReceive($receipt->order);
+            // 历史替换草稿可能误带原单外币，冻结明细与过账前统一回到原本位币。
+            $receipt->update($isReplacement
+                ? PurchaseCurrencyService::replacementFields($receipt->base_currency)
+                : $this->currencies->receiptFields(
+                    $sourceOrder, $receipt->currency_snapshot, $receipt->receipt_date?->toDateString() ?: now()->toDateString()
+                ));
 
             $hasStockItems = false;
             $physicalTotal = 0.0;
@@ -90,8 +97,7 @@ class PurchaseReceiptConfirmationApplicationService
                 'physical_received_base_qty' => round($physicalTotal, 8),
                 'contract_fulfilled_base_qty' => round($contractTotal, 8),
                 'replacement_received_base_qty' => round($replacementTotal, 8),
-                'currency_snapshot' => $receipt->order?->currency ?: 'CNY',
-                'tax_mode_snapshot' => $receipt->order?->tax_mode ?: 'tax_included',
+                'tax_mode_snapshot' => $receipt->order?->tax_mode ?: $receipt->tax_mode_snapshot ?: 'tax_included',
                 'finance_fact_status' => 'frozen',
             ]);
 
@@ -188,7 +194,10 @@ class PurchaseReceiptConfirmationApplicationService
             'replacement_received_base_qty' => $isReplacement ? $physicalBase : 0,
             'inventory_posting_status' => $stockManaged && $qualifiedBase > 0 ? 'pending' : 'not_required',
         ]);
-        if ($stockManaged && $physicalBase > 0) $this->finance->assertUnitPrice(bcdiv($line->effectiveAmount(), number_format($physicalBase, 8, '.', ''), 8));
+        if ($stockManaged && $physicalBase > 0) {
+            $cost = $isReplacement ? $line->effectiveAmount() : $this->currencies->toBase($receipt, $line->effectiveAmount());
+            $this->finance->assertUnitPrice(bcdiv($cost, number_format($physicalBase, 8, '.', ''), 8));
+        }
 
         if (!$stockManaged) {
             $line->allocations()->delete();
@@ -218,6 +227,9 @@ class PurchaseReceiptConfirmationApplicationService
 
         if ($isReplacement) return;
 
+        $price = $this->units->calculateBaseUnitPrice($line->unit_price, $line->conversion_factor_snapshot);
+        $lastPrice = $this->currencies->toBase($receipt, $price);
+        $this->finance->assertUnitPrice($lastPrice);
         PurchasePriceHistory::create([
             'supplier_id' => $receipt->supplier_id,
             'item_id' => $line->item_id,
@@ -227,8 +239,8 @@ class PurchaseReceiptConfirmationApplicationService
             'order_id' => $receipt->order_id,
             'receipt_id' => $receipt->id,
             'price' => $line->unit_price,
-            'base_unit_price' => $this->units->calculateBaseUnitPrice($line->unit_price, $line->conversion_factor_snapshot),
-            'currency' => $receipt->order?->currency ?: 'CNY',
+            'base_unit_price' => $price,
+            'currency' => $receipt->currency_snapshot,
             'tax_mode' => $receipt->order?->tax_mode ?: 'tax_included',
             'tax_rate' => $orderItem?->tax_rate ?: $line->tax_rate,
             'receipt_cost' => $line->receipt_cost,
@@ -236,7 +248,7 @@ class PurchaseReceiptConfirmationApplicationService
             'data_source' => 'manual',
         ]);
         Item::whereKey($line->item_id)->update([
-            'last_purchase_price' => $this->units->calculateBaseUnitPrice($line->unit_price, $line->conversion_factor_snapshot),
+            'last_purchase_price' => $lastPrice,
         ]);
         $this->capabilities->saveItemRelation((int) $receipt->supplier_id, [
             'item_id' => $line->item_id,

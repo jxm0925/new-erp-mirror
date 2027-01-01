@@ -10,8 +10,10 @@ use App\Models\Erp\ItemCategory;
 use App\Models\Erp\Location;
 use App\Models\Erp\Unit;
 use App\Services\Erp\AuthContextService;
+use App\Services\Erp\ItemDimensionRules;
 use App\Services\Erp\ItemIntegratedFormApplicationService;
 use App\Services\Erp\ItemManagementScopeService;
+use App\Services\Erp\MasterDataApplicationService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -49,6 +51,7 @@ class ItemIntegratedFormController extends Controller
         $scopes = app(ItemManagementScopeService::class);
         $scopes->assertContext($item, $scopes->requestScope($request));
         $scopes->exposeCategoryScope($item);
+        $item->setAttribute('base_unit_locked', app(MasterDataApplicationService::class)->itemBaseUnitLocked((int) $item->id));
 
         return response()->json([
             'item' => $item,
@@ -109,6 +112,7 @@ class ItemIntegratedFormController extends Controller
             'item.cutting_mode' => 'required|in:none,sheet,length',
             'item.material_management_mode' => 'required|in:quantity,physical',
             'item.standard_stock_length_mm' => 'nullable|numeric|min:0.01|max:9999999999.99',
+            ...ItemDimensionRules::inputFields('item.'),
             'item.is_length_cut_material' => 'required|boolean',
             'item.unit_id' => 'required|integer|exists:erp_units,id',
             'item.is_purchase_item' => 'boolean', 'item.is_stock_item' => 'boolean', 'item.is_production_item' => 'boolean',
@@ -135,7 +139,7 @@ class ItemIntegratedFormController extends Controller
             'policy.future_bearer_type' => 'required|in:company,department,employee,work_order,sales_order',
             'policy.change_reason' => 'nullable|string|max:200', 'policy.remark' => 'nullable|string|max:200',
         ];
-        $validated = $request->validate($itemRules + $policyRules);
+        $validated = $request->validate($itemRules + $policyRules, [], ItemDimensionRules::labels('item.'));
         $item = $validated['item'];
         $policy = $validated['policy'];
 

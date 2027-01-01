@@ -104,7 +104,15 @@
           <div class="readonly-status-box"><el-tag size="small" :type="postingStatusTag" effect="light">{{ postingStatusText }}</el-tag></div>
         </div>
 
-        <label class="field-block remark-span-4" :class="{ required: remarkRequired }">
+        <div class="field-block required">
+          <span>{{ isReplacement ? '库存成本币种' : '结算币种' }}</span>
+          <template v-if="isReplacement || fromOrder">
+            <div class="readonly-status-box">{{ form.currency }}</div>
+            <small v-if="!isReplacement && form.exchange_rate_id">订单汇率 1 {{ form.currency }} = {{ form.business_exchange_rate }} {{ form.base_currency }}</small>
+          </template>
+          <purchase-currency-field v-else v-model="form.currency" :date="form.receipt_date" />
+        </div>
+        <label class="field-block receipt-remark" :class="{ required: remarkRequired }">
           <span>{{ remarkRequired ? '手工到货原因备注（草稿可暂不填）' : '备注说明' }}</span>
           <el-input
             v-model="form.remark"
@@ -155,6 +163,7 @@
                       <paged-record-select v-else v-model="row.purchase_unit_id" size="small" :disabled="isReplacement" placeholder="请选择采购单位" @change="applyConversion(row)" :key="'purchase-unit-' + row.item_id" :params="{ item_id: row.item_id }" :request="params => purchaseConversions(row, params)" value-key="purchase_unit_id" :selected-rows.sync="row._conversionOptions" :local-rows="localConversionOptions(row)" :label="purchaseOptionLabel" :columns="[{ prop: 'purchase_unit.unit_name', label: '采购单位' }, { prop: 'factor', label: '换算比例' }, { prop: 'base_unit.unit_name', label: '基本单位' }]" title="选择采购单位" />
                     </label>
                     <label class="compact-field required"><span>换算因子</span><el-input :value="conversionFactor(row)" size="small" disabled /></label>
+                    <p v-if="cuttingConversion(row)" class="pipe-length-tip">{{ cuttingConversion(row) }}</p>
                     <label class="compact-field"><span>标准基本数量</span><el-input :value="standardBaseQty(row)" size="small" disabled /></label>
                     <label class="compact-field"><span>实际基本数量</span><el-input v-model.number="row.actual_base_qty" type="number" size="small" min="0" :disabled="!actualConversionAllowed(row)" /></label>
                     <label class="compact-field"><span>差异数量</span><el-input :value="differenceQty(row)" size="small" disabled /></label>
@@ -167,11 +176,12 @@
                     <h3>{{ isStockManaged(row) ? '质量与入库' : '验收与履约' }}</h3>
                     <label class="compact-field required"><span>合格数量</span><el-input v-model.number="row.qualified_qty" type="number" size="small" min="0" @change="syncQualityQty(row, 'qualified_qty')" /></label>
                     <label class="compact-field required"><span>不合格数量</span><el-input v-model.number="row.unqualified_qty" type="number" size="small" min="0" @change="syncQualityQty(row, 'unqualified_qty')" /></label>
+                    <div v-if="previewQuality && Number(row.unqualified_qty) > 0" class="compact-field"><span>预估质量冻结</span><strong class="hold-amount">{{ form.currency }} {{ money(qualityHold(row)) }}</strong></div>
                     <template v-if="isStockManaged(row)">
                       <label class="compact-field required"><span>批次号</span><el-input :value="row.batch_no || '保存时系统自动生成'" size="small" disabled class="erp-system-number" /></label>
                       <template v-if="isPipeLine(row)">
-                        <label class="compact-field required"><span>每根长度</span><el-input v-model="row.stock_length_mm" size="small" inputmode="decimal" :placeholder="pipeStandardLength(row) ? '不填按标准 ' + pipeStandardLength(row) + ' mm' : '请填写实际每根长度'"><template slot="append">mm</template></el-input></label>
-                        <p class="pipe-length-tip">这一行的管都按这个长度入库，共 <strong>{{ pipeTotalMeters(row) }}</strong>；长度不一样的请分成几行录。</p>
+                        <label class="compact-field required"><span>每{{ physicalCountUnit(row) }}长度</span><el-input v-model="row.stock_length_mm" size="small" inputmode="decimal" :placeholder="pipeStandardLength(row) ? '不填按标准 ' + pipeStandardLength(row) + ' mm' : '请填写实际单件长度'"><template slot="append">mm</template></el-input></label>
+                        <p class="pipe-length-tip">合格 {{ number(qualifiedBaseQty(row)) }} {{ physicalCountUnit(row) }}，共 <strong>{{ pipeTotalMeters(row) }}</strong>。长度不同请分行录入。</p>
                       </template>
                       <label class="compact-field" :class="{ required: qualifiedBaseQty(row) > 0 }"><span>默认仓库</span><paged-record-select v-model="row.warehouse_id" size="small" :placeholder="qualifiedBaseQty(row) > 0 ? '请选择仓库' : '无需入库'" :disabled="qualifiedBaseQty(row) <= 0" @change="onDefaultWarehouseChange(row)" entity="warehouses" :params="{ management_scope: form.management_scope, statuses: ['enabled', 'active'] }" :selected-rows.sync="warehouses" title="选择仓库" /></label>
                       <label class="compact-field" :class="{ required: qualifiedBaseQty(row) > 0 }"><span>默认库位</span><paged-record-select v-model="row.location_id" size="small" :placeholder="qualifiedBaseQty(row) > 0 ? '请选择库位' : '无需入库'" :disabled="qualifiedBaseQty(row) <= 0 || !row.warehouse_id" @change="onDefaultLocationChange(row)" entity="locations" :params="{ management_scope: form.management_scope, warehouse_id: row.warehouse_id, statuses: ['enabled', 'active'] }" :selected-rows.sync="locations" title="选择库位" /></label>
@@ -186,7 +196,9 @@
                     <template v-if="isPhysicalManaged(row)">
                       <div v-for="(group,groupIndex) in physicalGroups(row)" :key="`${row.item_id}-${groupIndex}`" class="physical-group">
                         <h3>{{ warehouseName(group.warehouse_id) }} / {{ locationName(group.location_id) }}</h3>
-                        <receipt-physical-entries :entries="group.physical_entries || []" :quantity="Number(group.base_qty)" :mode="itemById(row.item_id).cutting_mode" :measure-unit="physicalMeasureUnit(row)" @change="setPhysicalEntries(row,groupIndex,$event)" />
+                        <receipt-physical-entries :entries="group.physical_entries || []" :quantity="Number(group.base_qty)" :mode="itemById(row.item_id).cutting_mode"
+                          :material="itemById(row.item_id)" :unit="physicalBaseUnit(row)" :count-unit="physicalCountUnit(row)"
+                          @change="setPhysicalEntries(row,groupIndex,$event)" />
                       </div>
                     </template>
                     <template v-else>
@@ -210,23 +222,27 @@
             </template>
           </el-table-column>
           <el-table-column label="行号" type="index" width="48" align="center" />
-          <el-table-column label="物料" min-width="260">
+          <el-table-column label="物料 / 到货数量" min-width="132">
             <template slot-scope="{row}">
               <div class="item-cell">
                 <span v-if="row.item_id" class="code-badge">{{ itemById(row.item_id).item_code || '-' }}</span>
                 <strong>{{ itemById(row.item_id).item_name || '请选择物料' }}</strong>
+                <span>到货 {{ number(row.qty) }} {{ purchaseUnitName(row) }}</span>
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="到货数量 / 采购单位" min-width="135"><template slot-scope="{row}">{{ number(row.qty) }} / {{ purchaseUnitName(row) }}</template></el-table-column>
-          <el-table-column label="合格 / 不合格" width="112"><template slot-scope="{row}">{{ number(row.qualified_qty) }} / {{ number(row.unqualified_qty) }}</template></el-table-column>
-          <el-table-column label="批次" min-width="112"><template slot-scope="{row}">{{ isStockManaged(row) ? (row.batch_no || '系统生成') : '非库存' }}</template></el-table-column>
-          <el-table-column label="仓库 / 库位" min-width="166"><template slot-scope="{row}">{{ isStockManaged(row) ? allocationSummary(row) : '无需入库' }}</template></el-table-column>
-          <el-table-column label="实物 / 编号" width="118">
-            <template slot-scope="{row}"><span v-if="isPhysicalManaged(row)">{{ physicalEntryCount(row) }}{{ physicalPurchaseCount(row) === null ? '' : ' / ' + number(physicalPurchaseCount(row)) }} {{ itemById(row.item_id).cutting_mode === 'length' ? '根' : '张' }}</span><span v-else-if="isPipeLine(row)" class="pipe-length-cell">每根 {{ pipeLength(row) ? pipeLength(row) + ' mm' : '未填' }}</span><div v-else-if="isStockManaged(row)" class="serial-progress"><span>{{ serialNumberList(row).length }} / {{ serialRequiredCount(row) }}</span><i><b :style="{width:serialProgress(row)+'%'}" /></i></div><span v-else>无需编号</span></template>
+          <el-table-column label="验收 / 仓库库位" min-width="132">
+            <template slot-scope="{row}">
+              <div>合格 {{ number(row.qualified_qty) }} / 不合格 {{ number(row.unqualified_qty) }}</div>
+              <div>批次 {{ isStockManaged(row) ? (row.batch_no || '系统生成') : '非库存' }}</div>
+              <div>{{ isStockManaged(row) ? allocationSummary(row) : '无需入库' }}</div>
+            </template>
           </el-table-column>
-          <el-table-column v-if="!isReplacement || $can('inventory.amount.view')" :label="isReplacement ? '库存成本金额' : taxMode === 'tax_included' ? '金额（含税）' : '金额（未税）'" width="116" align="right"><template slot-scope="{row}">¥{{ money(lineAmount(row)) }}</template></el-table-column>
-          <el-table-column label="操作" width="150">
+          <el-table-column label="实物 / 编号" min-width="90">
+            <template slot-scope="{row}"><span v-if="isPhysicalManaged(row)">{{ physicalEntryCount(row) }}{{ physicalPurchaseCount(row) === null ? '' : ' / ' + number(physicalPurchaseCount(row)) }} {{ physicalCountUnit(row) }}</span><span v-else-if="isPipeLine(row)" class="pipe-length-cell">每{{ physicalCountUnit(row) }} {{ pipeLength(row) ? pipeLength(row) + ' mm' : '未填' }}</span><div v-else-if="isStockManaged(row)" class="serial-progress"><span>{{ serialNumberList(row).length }} / {{ serialRequiredCount(row) }}</span><i><b :style="{width:serialProgress(row)+'%'}" /></i></div><span v-else>无需编号</span></template>
+          </el-table-column>
+          <el-table-column v-if="!isReplacement || $can('inventory.amount.view')" :label="isReplacement ? '库存成本金额' : taxMode === 'tax_included' ? '金额（含税）' : '金额（未税）'" min-width="94" align="right"><template slot-scope="{row}">{{ form.currency }} {{ money(lineAmount(row)) }}</template></el-table-column>
+          <el-table-column label="操作" width="128">
             <template slot-scope="{row,$index}"><el-button class="expand-line-button" type="text" size="mini" @click.stop="selectLine(row)">{{ row === activeLine ? '收起' : '展开' }}</el-button><el-button type="text" size="mini" :disabled="isReplacement" @click.stop="openItemPicker(row)">{{ isReplacement ? '来源锁定' : (row.item_id ? '更换' : '选择') }}</el-button><el-button v-if="!isReplacement" class="danger-link" type="text" size="mini" @click.stop="removeLine($index)">删除</el-button></template>
           </el-table-column>
         </el-table>
@@ -238,12 +254,16 @@
       <aside class="form-card document-summary">
         <div class="summary-block">
           <div class="card-head-title"><span class="bar-accent"></span><h3>{{ isReplacement ? ($can('inventory.amount.view') ? '换货结算与库存成本' : '换货结算') : '单据金额汇总' }}</h3></div>
-          <dl v-if="isReplacement"><dt>数量汇总</dt><dd class="green-text">{{ quantitySummary }}</dd><template v-if="$can('inventory.amount.view')"><dt>入库成本金额</dt><dd>¥{{ money(untaxedAmount) }}</dd></template><dt>本次新增应付</dt><dd class="no-payable">¥0.00</dd><dt>原采购合同金额</dt><dd>不变</dd></dl>
-          <dl v-else><dt>数量汇总</dt><dd class="green-text">{{ quantitySummary }}</dd><dt>未税金额</dt><dd>¥{{ money(untaxedAmount) }}</dd><dt>税额</dt><dd>¥{{ money(taxAmount) }}</dd><dt>含税金额</dt><dd class="grand-total">¥{{ money(totalAmount) }}</dd></dl>
+        <dl v-if="isReplacement"><dt>数量汇总</dt><dd class="green-text">{{ quantitySummary }}</dd><template v-if="$can('inventory.amount.view')"><dt>入库成本金额</dt><dd>{{ form.currency }} {{ money(untaxedAmount) }}</dd></template><dt>本次新增应付</dt><dd class="no-payable">{{ form.currency }} 0.00</dd><dt>原采购合同金额</dt><dd>不变</dd></dl>
+          <dl v-else><dt>数量汇总</dt><dd class="green-text">{{ quantitySummary }}</dd><dt>未税金额</dt><dd>{{ form.currency }} {{ money(untaxedAmount) }}</dd><dt>税额</dt><dd>{{ form.currency }} {{ money(taxAmount) }}</dd><dt>含税金额</dt><dd class="grand-total">{{ form.currency }} {{ money(totalAmount) }}</dd></dl>
         </div>
-        <div v-if="isEdit" class="summary-block">
-          <div class="card-head-title"><span class="bar-accent"></span><h3>验收结算口径</h3></div>
-          <dl><dt>合格暂估应付</dt><dd>¥{{ money(form.qualified_payable_amount) }}</dd><dt>质量冻结</dt><dd>¥{{ money(form.quality_hold_amount) }}</dd><dt>拒付 / 索赔</dt><dd>¥{{ money(form.rejected_claim_amount) }}</dd></dl>
+        <div v-if="isEdit || previewQuality" class="summary-block">
+          <div class="card-head-title"><span class="bar-accent"></span><h3>{{ previewQuality ? '验收结算预估' : '验收结算口径' }}</h3></div>
+          <dl>
+            <dt>合格暂估应付</dt><dd>{{ form.currency }} {{ money(qualitySummary.payable) }}</dd>
+            <dt>质量冻结</dt><dd>{{ form.currency }} {{ money(qualitySummary.hold) }}</dd>
+            <template v-if="isEdit"><dt>拒付 / 索赔</dt><dd>{{ form.currency }} {{ money(form.rejected_claim_amount) }}</dd></template>
+          </dl>
         </div>
         <div v-if="activeLine" class="summary-block">
           <div class="card-head-title"><span class="bar-accent"></span><h3>校验状态</h3></div>
@@ -288,7 +308,7 @@
     <footer class="bottom-actions">
       <div class="bottom-actions-left">
         <span class="doc-no-pill">{{ form.receipt_no || '系统预占生成' }}</span>
-        <span class="bottom-summary-meta">共 {{ form.items.length }} 行物料<template v-if="!isReplacement && totalAmount != null"> · 含税总额 <strong class="green-text">¥{{ money(totalAmount) }}</strong></template></span>
+        <span class="bottom-summary-meta">共 {{ form.items.length }} 行物料<template v-if="!isReplacement && totalAmount != null"> · 含税总额 <strong class="green-text">{{ form.currency }} {{ money(totalAmount) }}</strong></template></span>
       </div>
       <div class="bottom-actions-right">
         <el-button size="small" @click="goBack">返回列表</el-button>
@@ -302,6 +322,7 @@
 <script>
 import { formatMoney as displayMoney } from '../../../utils/money.js'
 import cachedPageRoute from '@/utils/cachedPageRoute'
+import PurchaseCurrencyField from '@/components/purchase/PurchaseCurrencyField.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { listEntity, listItemPurchaseConversionOptions } from '@/api/erp/master'
 import { generateReceiptSerials, getPurchase, savePurchaseReceipt } from '@/api/erp/purchase'
@@ -311,14 +332,15 @@ import PurchaseAttachmentPanel from '@/components/purchase/PurchaseAttachmentPan
 import PurchaseSalesCustomContext from '@/components/purchase/PurchaseSalesCustomContext.vue'
 import { purchaseScopes, purchaseScopeLabel, purchaseScopeIssue, purchaseSourceLocked, purchaseScopeMatches, validPurchaseScope } from '@/utils/purchaseManagementScope.mjs'
 import ReceiptPhysicalEntries from '@/components/purchase/ReceiptPhysicalEntries.vue'
+import { cuttingMetricFactor, cuttingUnitRole, physicalInventoryQuantity, sheetDimensions } from '@/utils/cutting-quantity.mjs'
 import { roundInvoiceAmount, sumInvoiceAmounts } from '@/utils/financeInvoiceAmount'
-import { purchaseLineAmount, purchaseUnitPrice, purchaseShare, purchaseTaxParts, purchaseDecimal, purchasePriceText } from '@/utils/purchaseLineAmount'
+import { amountFromCents, purchaseCents, purchaseLineAmount, purchaseUnitPrice, purchaseShare, purchaseTaxParts, purchaseDecimal, purchasePriceText } from '@/utils/purchaseLineAmount'
 
 export default {
   mixins: [cachedPageRoute],
-  components: { PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseSalesCustomContext, ReceiptPhysicalEntries },
+  components: { PurchaseCurrencyField, PagedRecordSelect, PurchaseItemPicker, PurchaseAttachmentPanel, PurchaseSalesCustomContext, ReceiptPhysicalEntries },
   data: () => ({
-    form: { management_scope: 'factory', receipt_no: '', supplier_id: null, receipt_date: '', confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [] },
+    form: { management_scope: 'factory', receipt_no: '', currency: 'CNY', supplier_id: null, receipt_date: '', confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [] },
     items: [], suppliers: [], warehouses: [], locations: [], activeIndex: 0, reservation: null, saving: false, pickerTarget: null, attachmentDraftToken: '',
     documentRevision: 0, warehouseRevision: 0, scopeChanging: false, attachmentUploading: false,
     uploadGuardBound: false,
@@ -398,6 +420,13 @@ export default {
     untaxedAmount() { if (this.form.items.some(line => this.lineAmount(line) == null)) return null; return sumInvoiceAmounts(this.form.items.map(line => this.receiptAmounts(line).excl)) },
     taxAmount() { if (this.untaxedAmount === null) return null; return sumInvoiceAmounts(this.form.items.map(line => this.receiptAmounts(line).tax)) },
     totalAmount() { if (this.untaxedAmount === null) return null; return sumInvoiceAmounts(this.form.items.map(line => this.receiptAmounts(line).incl)) },
+    previewQuality() { return !this.isReplacement && (!this.isEdit || this.form.confirm_status === 'draft') },
+    qualitySummary() {
+      if (!this.previewQuality) return { payable: this.form.qualified_payable_amount, hold: this.form.quality_hold_amount }
+      if (this.totalAmount == null) return { payable: null, hold: null }
+      const hold = sumInvoiceAmounts(this.form.items.map(line => this.qualityHold(line)))
+      return { payable: amountFromCents(purchaseCents(this.totalAmount) - purchaseCents(hold)), hold }
+    },
     activeLineValid() {
       const line = this.activeLine
       if (!line || !line.item_id || !line.purchase_unit_id || !Number(line.qty) || !this.lineAllocationValid(line) || !this.physicalEntriesValid(line)) return false
@@ -500,7 +529,7 @@ export default {
       if (this.isEdit) { await this.loadExisting(); if (revision === this.documentRevision) await this.loadScopedWarehouses(); return }
       this.attachmentDraftToken = this.newDraftToken()
       const today = new Date().toISOString().slice(0, 10)
-      this.form = { management_scope: validPurchaseScope(this.pageRoute.query.management_scope) ? this.pageRoute.query.management_scope : 'factory', receipt_no: '', supplier_id: null, receipt_date: today, confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [], attachments: [] }
+      this.form = { management_scope: validPurchaseScope(this.pageRoute.query.management_scope) ? this.pageRoute.query.management_scope : 'factory', receipt_no: '', currency: 'CNY', supplier_id: null, receipt_date: today, confirm_status: 'draft', stock_post_status: 'pending', remark: '', items: [], attachments: [] }
       this.form.items.push(this.blankLine())
       try {
         const reservation = await reserveForCreatePage('purchase_receipt', this.pageRoute.path)
@@ -519,7 +548,11 @@ export default {
         if (data.supplier) this.suppliers = [data.supplier]
         this.attachmentDraftToken = ''
         ;(data.items || []).forEach(line => this.rememberItem(line.item))
-        this.form = { ...data, items: (data.items || []).map(line => ({
+        // 历史换货单的币种快照可能沿用了外币订单，单价、金额均已是本位币成本。
+        const currency = data.settlement_mode === 'replacement_no_charge'
+          ? data.base_currency || 'CNY'
+          : data.currency_snapshot || data.order?.currency || 'CNY'
+        this.form = { ...data, currency, items: (data.items || []).map(line => ({
           ...this.normalizeLine(line),
           _salesCustomContext: this.orderLineContext(data.sales_custom_context, line.item_id, line.order_item_id)
         })) }
@@ -621,6 +654,7 @@ export default {
           _salesCustomContext: salesCustomContext,
           order_item_id: source.id, item_id: source.item_id,
           purchase_unit_id: source.purchase_unit_id, purchase_unit_name_snapshot: source.purchase_unit_name_snapshot,
+          purchase_unit: source.purchase_unit, base_unit: source.base_unit,
           base_unit_id: source.base_unit_id, base_unit_name_snapshot: source.base_unit_name_snapshot,
           conversion_factor_snapshot: source.conversion_factor_snapshot, allow_actual_conversion: source.allow_actual_conversion_snapshot,
           qty, qualified_qty: qty, actual_base_qty: Number((qty * Number(source.conversion_factor_snapshot)).toFixed(8)),
@@ -817,51 +851,71 @@ export default {
     },
     qualifiedBaseQty(line) { const received = Number(line.qty || 0); const actual = Number(line.actual_base_qty == null ? this.standardBaseQtyNumber(line) : line.actual_base_qty); return received > 0 ? actual * Number(line.qualified_qty || 0) / received : 0 },
     allocations(line) { return Array.isArray(line._allocations) ? line._allocations : [] },
-    // 管材按根入库：每行记每根的实际长度，库存和开料按它算米数。
+    cuttingConversion(line) {
+      const item = this.itemById(line.item_id)
+      if (!['length', 'sheet'].includes(item.cutting_mode)) return ''
+      const base = this.physicalBaseUnit(line)
+      const name = line.base_unit_name_snapshot || base.unit_name || base.unit_code
+      const parts = []
+      if (name && this.purchaseUnitName(line) !== '-' && Number(line.purchase_unit_id) !== Number(base.id)) {
+        parts.push('1 ' + this.purchaseUnitName(line) + ' = ' + this.conversionFactor(line) + ' ' + name)
+      }
+      const factor = cuttingMetricFactor(base)
+      if (factor && name) parts.push('1 ' + name + ' = ' + factor + (item.cutting_mode === 'length' ? ' m' : ' m²'))
+      if (item.cutting_mode === 'sheet') {
+        const size = sheetDimensions(item)
+        if (size.length_mm && size.width_mm) parts.push('标准板 ' + [size.length_mm, size.width_mm, size.thickness_mm].filter(Boolean).join(' × ') + ' mm')
+      }
+      return parts.join(' · ')
+    },
+    // 按定长件入库时一行对应一种实际长度，按长度计量的库存直接用单位因子折算。
     isPipeLine(line) {
       const item = this.itemById(line && line.item_id)
       if (!this.isStockManaged(line) || item.material_management_mode === 'physical' || !(item.cutting_mode === 'length' || (!item.cutting_mode && item.is_length_cut_material))) return false
-      const unit = item.unit || {}
-      return String(unit.unit_code || '').toUpperCase() !== 'M' && String(unit.symbol || unit.unit_symbol || '').toLowerCase() !== 'm'
+      return cuttingUnitRole(this.physicalBaseUnit(line)) === 'length_piece'
     },
     pipeStandardLength(line) { const value = Number(this.itemById(line && line.item_id).standard_stock_length_mm || 0); return value > 0 ? Number(value.toFixed(2)) : 0 },
     pipeLength(line) { const value = Number(line && line.stock_length_mm); return value > 0 ? Number(value.toFixed(2)) : this.pipeStandardLength(line) },
-    pipeTotalMeters(line) { return `${Number((this.pipeLength(line) * this.qualifiedBaseQty(line) / 1000).toFixed(3))} 米` },
+    pipeTotalMeters(line) { return `${Number((this.pipeLength(line) * this.qualifiedBaseQty(line) / 1000).toFixed(5))} m` },
     isPhysicalManaged(line) { const item = this.itemById(line.item_id); return this.isStockManaged(line) && item.material_management_mode === 'physical' && ['sheet', 'length'].includes(item.cutting_mode) },
-    physicalMeasureUnit(line) {
+    physicalBaseUnit(line) {
       const item = this.itemById(line.item_id)
-      const selected = this.selectedConversion(line)?.base_unit || item.unit || {}
-      const unit = selected.standard_unit || selected.standardUnit || selected
-      const code = String(unit.unit_code || '').toUpperCase()
-      const symbol = String(unit.symbol || unit.unit_symbol || '').toLowerCase()
-      return ['M2', 'SQM'].includes(code) || ['m2', 'm²', '㎡'].includes(symbol) ? 'm²' : code === 'M' || symbol === 'm' ? 'm' : ''
+      const unit = this.selectedConversion(line)?.base_unit || line.base_unit || item.unit || item
+      return unit.standard_unit || unit.standardUnit || unit
+    },
+    physicalPurchaseUnit(line) {
+      const unit = this.selectedConversion(line)?.purchase_unit || line.purchase_unit
+      return unit || (Number(line.purchase_unit_id) === Number(this.physicalBaseUnit(line).id) ? this.physicalBaseUnit(line) : null)
+    },
+    physicalCountUnit(line) {
+      const base = this.physicalBaseUnit(line)
+      if (['length_piece', 'area_piece'].includes(cuttingUnitRole(base))) return line.base_unit_name_snapshot || base.unit_name || base.unit_code
+      return this.physicalPurchaseCount(line) !== null ? this.purchaseUnitName(line) : '件'
     },
     physicalPurchaseCount(line) {
-      const selected = this.selectedConversion(line)?.purchase_unit || {}
-      const unit = selected.standard_unit || selected.standardUnit || selected
-      const code = String(unit.unit_code || '').toUpperCase()
-      const name = unit.unit_name || line.purchase_unit_name_snapshot || line.purchase_unit_name_preview
-      return ['SHEET', 'ROOT'].includes(code) || ['张', '根'].includes(name) ? Number(line.qualified_qty || 0) : null
-    },
-    physicalInventoryQty(line, entries) {
-      if (!this.physicalMeasureUnit(line)) return entries.length
-      const length = this.itemById(line.item_id).cutting_mode === 'length'
-      return entries.reduce((sum, entry) => sum + Number(entry.dimensions?.length_mm || 0) * (length ? 1 / 1000 : Number(entry.dimensions?.width_mm || 0) / 1000000), 0)
+      const role = cuttingUnitRole(this.physicalPurchaseUnit(line))
+      return ['length_piece', 'area_piece'].includes(role) ? Number(line.qualified_qty || 0) : null
     },
     physicalEntryCount(line) { return this.physicalGroups(line).reduce((sum, group) => sum + (group.physical_entries || []).length, 0) },
-    physicalGroups(line) { return this.allocations(line).length ? this.allocations(line) : [{ warehouse_id: line.warehouse_id, location_id: line.location_id, base_qty: this.qualifiedBaseQty(line), physical_entries: line._physicalEntries || [] }] },
+    physicalGroups(line) { return this.allocations(line).length ? this.allocations(line) : [{ warehouse_id: line.warehouse_id, location_id: line.location_id, base_qty: Number(this.qualifiedBaseQty(line).toFixed(8)), physical_entries: line._physicalEntries || [] }] },
     setPhysicalEntries(line, index, entries) { if (this.allocations(line).length) this.$set(line._allocations[index], 'physical_entries', entries); else this.$set(line, '_physicalEntries', entries) },
     physicalEntriesValid(line) {
       if (!this.isPhysicalManaged(line)) return true
       const valid = value => /^\d+(\.\d{1,2})?$/.test(String(value)) && Number(value) > 0
-      // 采购按张／根核对件数，库存另按实测面积／长度核对，不能把平方米或米当成件数。
+      const validThickness = value => /^\d+(\.\d{1,3})?$/.test(String(value)) && Number(value) > 0
+      // 采购按件时核对合格件数。重量采购只核对换算后的各库位基本数量。
       const count = this.physicalPurchaseCount(line)
-      if (count !== null && (!Number.isInteger(count) || this.physicalEntryCount(line) !== count)) return false
-      const length = this.itemById(line.item_id).cutting_mode === 'length'
-      return this.physicalGroups(line).every(group => Math.abs(this.physicalInventoryQty(line, group.physical_entries || []) - Number(group.base_qty)) < 0.000001 && (group.physical_entries || []).every(entry => {
-        const dims = entry.dimensions || {}
-        return (length ? ['length_mm'] : ['length_mm', 'width_mm', 'thickness_mm']).every(key => valid(dims[key])) && (length || !dims.nominal_thickness_mm || valid(dims.nominal_thickness_mm))
-      }))
+      if (count !== null && (!Number.isInteger(Number(line.qty)) || !Number.isInteger(count) || this.physicalEntryCount(line) !== count)) return false
+      const mode = this.itemById(line.item_id).cutting_mode
+      const unit = this.physicalBaseUnit(line)
+      if (count !== null && cuttingUnitRole(this.physicalPurchaseUnit(line)) !== (mode === 'length' ? 'length_piece' : 'area_piece')) return false
+      return this.physicalGroups(line).every(group => {
+        const entries = group.physical_entries || []
+        const qty = physicalInventoryQuantity(entries, mode, unit)
+        if (qty == null || Math.abs(qty - Number(group.base_qty)) >= 0.00000001) return false
+        return entries.every(({ dimensions: d }) => valid(d?.length_mm) && (mode === 'length' ||
+          (valid(d.width_mm) && validThickness(d.thickness_mm) && (!d.nominal_thickness_mm || validThickness(d.nominal_thickness_mm)))))
+      })
     },
     allocationSummary(line) {
       const rows = this.allocations(line)
@@ -964,6 +1018,16 @@ export default {
 </style></head><body>${labels}</body></html>`)
       popup.document.close(); popup.focus(); window.setTimeout(() => popup.print(), 250)
     },
+    qualityHold(line) {
+      const qty = Number(line.qty)
+      const bad = Math.min(qty, Number(line.unqualified_qty))
+      if (!(qty > 0 && bad > 0)) return '0.00'
+      const gross = this.receiptAmounts(line).incl
+      if (gross == null) return null
+      // 与 PurchaseReceiptSettlementService 一致，按含税行金额先分摊合格款，尾分归冻结款。
+      const payable = purchaseShare(gross, (qty - bad).toFixed(8), qty)
+      return amountFromCents(purchaseCents(gross) - purchaseCents(payable))
+    },
     receiptAmounts(line) {
       if (line.unit_price == null && line.receipt_cost == null) return { amount: null, excl: null, tax: null, incl: null }
       const qty = Number(line.qty || 0)
@@ -1005,6 +1069,7 @@ export default {
         order_id: this.form.order_id,
         supplier_id: this.form.supplier_id,
         receipt_date: this.form.receipt_date,
+        currency: this.fromOrder || this.isReplacement ? undefined : this.form.currency,
         remark: this.form.remark,
         attachment_draft_token: this.isEdit ? undefined : this.attachmentDraftToken,
         reservation_token: this.reservation?.reservation_token,
@@ -1049,7 +1114,7 @@ export default {
       if (this.form.items.some(line => Math.abs(Number(line.qualified_qty || 0) + Number(line.unqualified_qty || 0) - Number(line.qty || 0)) > 0.000001)) return '合格数量与不合格数量之和必须等于到货数量'
       if (this.form.items.some(line => this.hasDifference(line) && !String(line.difference_reason || '').trim())) return '存在基本数量差异时必须填写差异原因'
       if (strict && this.form.items.some(line => this.serialTrackingMode(line) === 'required' && this.serialNumberList(line).length !== this.serialRequiredCount(line))) return '必须逐件编号的物料，已录入编号数量必须与合格实际入库数量一致'
-      if (strict && this.form.items.some(line => !this.physicalEntriesValid(line))) return '请补齐逐张板材长宽厚或逐根管材长度，件数须与合格采购数量一致，面积或长度合计须与各库位基本数量一致'
+      if (strict && this.form.items.some(line => !this.physicalEntriesValid(line))) return '请补齐板材实测长宽厚或管材实测长度，核对合格件数及各库位换算后的库存基本数量'
       if (strict && this.form.items.some(line => !this.lineAllocationValid(line))) return '每一行合格基本数量必须完整分配到有效仓库和库位；设备编号不得漏分或重复分配'
       return ''
     },
@@ -1063,6 +1128,8 @@ export default {
       this.saving = true
       try {
         const response = await savePurchaseReceipt(this.payload())
+        // 先切回列表才收到保存结果时，列表的 activated 已经读过旧数据。
+        if (!this.isPageRouteActive) window.dispatchEvent(new CustomEvent('erp:purchase-saved', { detail: 'receipt' }))
         if (!this.isEdit && this.reservation) clearCreatePageReservation(this.reservation)
         if (revision !== this.documentRevision) return
         this.$message.success(draft ? '到货单草稿已保存' : '到货单已保存')
@@ -1072,7 +1139,7 @@ export default {
       } catch (error) { this.$message.error(error.userMessage || '保存失败') } finally { this.saving = false }
     },
     goBack() { this.$router.push('/purchase/receipts') },
-    number(value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 6 }) },
+    number(value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) },
     money(value) { return value == null || value === '' ? '—' : displayMoney(value) }
   }
 }
@@ -1182,8 +1249,8 @@ export default {
   min-width: 0;
 }
 
-.remark-span-4 {
-  grid-column: 1 / -1;
+.receipt-remark {
+  grid-column: span 3;
 }
 
 .field-block,
@@ -1288,6 +1355,10 @@ export default {
   overflow: hidden;
 }
 
+.line-table-shell ::v-deep .el-table__cell > .cell {
+  padding: 0 6px;
+  overflow-wrap: anywhere;
+}
 .line-table-shell ::v-deep .el-table th.el-table__cell {
   height: 38px;
   background: #f8fafc !important;
@@ -1449,6 +1520,11 @@ export default {
 .compact-field > *,
 .scan-label > * {
   min-width: 0;
+}
+
+.hold-amount {
+  overflow-wrap: anywhere;
+  color: #b45309;
 }
 
 .compact-field ::v-deep .el-input-group__append {
@@ -1811,8 +1887,8 @@ export default {
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .remark-span-4 {
-    grid-column: span 2;
+  .receipt-remark {
+    grid-column: span 1;
   }
   .purchase-flow-steps {
     width: 100%;
@@ -1864,7 +1940,7 @@ export default {
   .grid-4 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .remark-span-4 {
+  .receipt-remark {
     grid-column: span 1;
   }
   .section-heading {

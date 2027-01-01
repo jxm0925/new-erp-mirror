@@ -94,6 +94,7 @@ final class CrmCustomerCollaborationService
     {
         return $this->access->abilities($customer, $actor)['collaborate']
             || ((int) $customer->owner_legacy_id === (int) $actor->legacy_id && (int) $collab->created_by_legacy_id === (int) $actor->legacy_id
-                && ($collab->scope['type'] ?? null) === 'owner_opportunity_delegation');
+                && ($collab->scope['type'] ?? null) === 'owner_opportunity_delegation'
+                && $this->access->can($actor, 'crm.opportunity.edit'));
     }
 }

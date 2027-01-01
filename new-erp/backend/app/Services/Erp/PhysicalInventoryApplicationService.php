@@ -270,9 +270,14 @@ final class PhysicalInventoryApplicationService
         if (!Warehouse::query()->whereKey($warehouseId)->whereIn('status', ['active', 'enabled'])->exists()) {
             throw ValidationException::withMessages(['target_warehouse_id' => '调拨目标仓库不存在或已停用。']);
         }
-        if (!Location::query()->whereKey($locationId)->where('warehouse_id', $warehouseId)
-            ->whereIn('status', ['active', 'enabled'])->exists()) {
+        $purposes = app(SystemSettingService::class)->transferTargetLocationPurposes();
+        $location = Location::query()->whereKey($locationId)->where('warehouse_id', $warehouseId)
+            ->whereIn('status', ['active', 'enabled'])->lockForUpdate()->first();
+        if (!$location) {
             throw ValidationException::withMessages(['target_location_id' => '调拨目标库位不属于目标仓库或已停用。']);
+        }
+        if (!in_array($location->location_purpose, $purposes, true)) {
+            throw ValidationException::withMessages(['target_location_id' => '库位用途已停用或不允许作为调拨目标，待发区和返修区不可调入。']);
         }
     }
 

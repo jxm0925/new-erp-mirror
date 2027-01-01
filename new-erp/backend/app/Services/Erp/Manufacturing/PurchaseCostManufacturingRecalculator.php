@@ -363,11 +363,12 @@ final class PurchaseCostManufacturingRecalculator
                 if ($m) $input['cost_amount'] = $this->abs($cost($m));
                 $inputTotal = bcadd($inputTotal, (string) $input['cost_amount'], 4);
                 foreach ($remnants as &$remnant) if ($remnant['source_key'] === $input['source_key']) {
-                    $remnant['cost_amount'] = $this->share((string) $input['cost_amount'], (string) $input['input_measure'], (string) $remnant['measure_qty']);
+                    // 与余料入库使用同一精度，否则小面积余料在采购成本重估时可能被当作零或全退。
+                    $remnant['cost_amount'] = $this->share((string) $input['cost_amount'], (string) $input['input_measure'], (string) $remnant['measure_qty'], 12);
                     $remnant['source_cost_amount'] = $input['cost_amount'];
                     $remnantTotal = bcadd($remnantTotal, $remnant['cost_amount'], 4);
                     if (!empty($remnant['transaction_item_id'])) $derived[$remnant['transaction_item_id']] = $remnant['cost_amount'];
-                    elseif ($batch->status === 'settled' && bccomp((string) $remnant['measure_qty'], '0', 8) > 0) $this->fail('已结算余料缺少原入库流水，不能自动追溯成本。');
+                    elseif ($batch->status === 'settled' && bccomp((string) $remnant['measure_qty'], '0', 12) > 0) $this->fail('已结算余料缺少原入库流水，不能自动追溯成本。');
                 }
                 unset($remnant);
             }
@@ -897,11 +898,11 @@ final class PurchaseCostManufacturingRecalculator
     private function different($a, $b): bool { return bccomp((string) $a, (string) $b, 4) !== 0; }
     private function sum(array $values): string { return array_reduce($values, fn ($sum, $value) => bcadd($sum, (string) $value, 4), '0.0000'); }
     private function abs($value): string { return bccomp((string) $value, '0', 8) < 0 ? bcsub('0', (string) $value, 8) : (string) $value; }
-    private function share(string $amount, string $quantity, string $take): string
+    private function share(string $amount, string $quantity, string $take, int $scale = 8): string
     {
-        if (bccomp($take, '0', 8) === 0) return '0.0000';
-        if (bccomp($quantity, '0', 8) <= 0 || bccomp($take, $quantity, 8) > 0) $this->fail('制造成本分配数量超过原实际投入，请核对来源。');
-        return bcadd(CuttingDecimal::share($amount, $quantity, $take), '0', 4);
+        if (bccomp($take, '0', $scale) === 0) return '0.0000';
+        if (bccomp($quantity, '0', $scale) <= 0 || bccomp($take, $quantity, $scale) > 0) $this->fail('制造成本分配数量超过原实际投入，请核对来源。');
+        return bcadd(CuttingDecimal::share($amount, $quantity, $take, $scale), '0', 4);
     }
     private function split(string $amount, array $weights): array
     {

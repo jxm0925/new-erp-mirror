@@ -123,6 +123,7 @@ class ItemCategoryController extends Controller
                 : ['nullable', 'string', 'max:60', Rule::unique('erp_item_categories', 'category_code')],
             'category_name' => 'required|string|max:120',
             'management_scope' => 'sometimes|required|in:factory,office',
+            'is_default_packing_material_category' => 'sometimes|boolean',
             'parent_id' => 'nullable|integer|exists:erp_item_categories,id',
             'sort_order' => 'nullable|integer|min:0',
             'status' => 'required|in:enabled,disabled',

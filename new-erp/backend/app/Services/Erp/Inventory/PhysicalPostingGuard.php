@@ -5,6 +5,7 @@ namespace App\Services\Erp\Inventory;
 use App\Models\Erp\InventoryBalance;
 use App\Models\Erp\InventoryTransaction;
 use App\Models\Erp\Item;
+use App\Services\Erp\CuttingQuantityCalculator;
 use App\Services\Erp\MaterialPhysicalService;
 use App\Models\Erp\PurchaseLog;
 use App\Services\Erp\PurchaseReceiptCostAdjustmentService;
@@ -154,7 +155,7 @@ class PhysicalPostingGuard
                 && $operation === 'mfg_cutting_remnant' && $batch->inventory_issue_transaction_id && ! $batch->inventory_return_transaction_id
                 && $transaction->transaction_type === 'mfg_cutting_remnant_inbound' && $physical->status === 'CUTTING'
                 && $remnant && bccomp((string) $remnant['measure_qty'], '0', 8) > 0
-                && bccomp($quantity, in_array($input['inventory_unit_kind'] ?? $input['unit_kind'], ['m2', 'm'], true) ? (string) $remnant['measure_qty'] : '1', 8) === 0
+                && bccomp($quantity, CuttingQuantityCalculator::remnantInventoryQuantity($input, $remnant), 8) === 0
                 && (int) $remnant['warehouse_id'] === (int) $line['warehouse_id'] && (int) $remnant['location_id'] === (int) $line['location_id']
                 && bccomp((string) $remnant['cost_amount'], (string) $line['cost_amount'], 4) === 0) return;
         }
@@ -311,8 +312,7 @@ class PhysicalPostingGuard
                     ->where('operation_id', $anchor->operation_id)->where('inventory_balance_id', $balance->id)->where('item_id', $item->id)->lockForUpdate()->first()
                 : null;
             $ids = $material ? (json_decode($material->serial_snapshot ?: '{}', true)['physical_material_ids'] ?? []) : [];
-            $valid = $material && ! $material->inventory_transaction_id && count($ids) > 0 && count($ids) === count(array_unique($ids))
-                && bccomp((string) $material->base_qty, (string) count($ids), 8) === 0 && bccomp($quantity, bcsub('0', (string) count($ids), 8), 8) === 0;
+            $valid = $material && ! $material->inventory_transaction_id && count($ids) > 0 && count($ids) === count(array_unique($ids));
             $total = '0';
             $inventoryQuantity = '0';
             foreach ($ids as $id) {

@@ -20,7 +20,7 @@ final class ShipmentPackingStateService
         if ($this->policy->legacyPosted($line->shipment)) return;
         $serialIds = $line->serial_snapshot['inventory_serial_ids'] ?? [];
         if (count($serialIds) !== 1 || bccomp((string) $line->base_qty, '1', 8) !== 0) return;
-        $contents = ShipmentPackingContent::query()->where('shipment_line_id', $line->id)->get();
+        $contents = ShipmentPackingContent::query()->current()->where('shipment_line_id', $line->id)->get();
         foreach ($contents as $content) {
             foreach (ShipmentPackingOperation::query()->where('package_id', $content->package_id)->where('status', '!=', 'CANCELLED')->whereJsonContains('packing_content_ids', (int) $content->id)->get() as $op) {
                 ShipmentSerialResult::firstOrCreate(['operation_id' => $op->id, 'shipment_line_id' => $line->id, 'round' => (int) $line->quality_round],
@@ -37,10 +37,26 @@ final class ShipmentPackingStateService
             ->filter(fn ($line) => count($line->serial_snapshot['inventory_serial_ids'] ?? []) === 1 && bccomp((string) $line->base_qty, '1', 8) === 0);
     }
 
-    public function precedingCompleted(ShipmentPackingOperation $op, SalesShipmentLine $line): bool
+    public function precedingCompleted(ShipmentPackingOperation $op, SalesShipmentLine $line, ?ShipmentPackingReadContext $facts = null): bool
     {
-        foreach (ShipmentPackingOperation::query()->where('package_id', $op->package_id)->where('chain_key', $op->chain_key)->where('sequence', '<', $op->sequence)->get() as $previous) {
-            if (! ShipmentSerialResult::query()->where('operation_id', $previous->id)->where('shipment_line_id', $line->id)->where('round', $line->quality_round)->where('status', 'completed')->exists()) return false;
+        // 现场合箱会保留各台原来的 chain_key。返修后必须按实际内容关联重新检查前序。
+        $contents = $facts ? $facts->operationContents($op) : $op->contents()->current()->get();
+        $ids = $contents->where('shipment_line_id', $line->id)->pluck('id')->all();
+        $operations = $facts ? $facts->operations->where('package_id', $op->package_id)
+            : ShipmentPackingOperation::query()->where('package_id', $op->package_id)->get();
+        $dispatch = ShipmentOperationCapabilities::isDispatchStep($op);
+        foreach ($operations as $prior) {
+            if ($prior->status === 'CANCELLED' || ShipmentOperationCapabilities::isDispatchStep($prior)
+                || (! $dispatch && $prior->sequence >= $op->sequence)) continue;
+            // 整包作业不能抢在同链的主件专属工序之前。配件不属于该工序时不补造逐台结果。
+            $covers = array_intersect($ids, $prior->packing_content_ids ?? []);
+            if (($dispatch || (ShipmentPackingPolicy::isPackagingNode($op) && ($covers || $prior->chain_key === $op->chain_key)))
+                && $prior->status !== 'COMPLETED') return false;
+            if (! $covers) continue;
+            $completed = $facts ? $facts->result((int) $prior->id, (int) $line->id, (int) $line->quality_round)?->status === 'completed'
+                : ShipmentSerialResult::query()->where('operation_id', $prior->id)->where('shipment_line_id', $line->id)
+                    ->where('round', $line->quality_round)->where('status', 'completed')->exists();
+            if (! $completed) return false;
         }
         return true;
     }
@@ -61,23 +77,37 @@ final class ShipmentPackingStateService
             $ready = $active->contains(fn ($line) => $line->line_status === 'prepared' && $this->precedingCompleted($op, $line)
                 && ShipmentSerialResult::query()->where('operation_id', $op->id)->where('shipment_line_id', $line->id)->where('round', $line->quality_round)->where('status', 'waiting')->exists());
             $waitingQuality = $rows->contains(fn ($row) => $row?->status === 'wait_quality');
-            $status = $active->isNotEmpty() && $completed === $active->count() && $anonymousComplete ? 'COMPLETED'
-                : ($ready ? ($op->started_at ? 'IN_PROGRESS' : 'READY') : ($waitingQuality ? 'WAIT_QUALITY' : 'WAITING'));
-            if ($completed === $active->count() && ! $anonymousComplete) $status = $op->started_at ? 'IN_PROGRESS' : 'READY';
+            // 同包中有设备转返修时，其他设备可以保留成果，但整道作业不能据此提前完成。
+            $allDone = $active->isNotEmpty() && $active->count() === $lines->count() && $completed === $active->count();
+            $status = $allDone && $anonymousComplete ? 'COMPLETED'
+                : ($ready || ($allDone && ! $anonymousComplete) ? ($op->started_at ? 'IN_PROGRESS' : 'READY') : ($waitingQuality ? 'WAIT_QUALITY' : 'WAITING'));
+            // 部分设备完成后撤销余下商品，也可能使工序直接完工，不能绕过现场实耗必录。
+            if ($status === 'COMPLETED' && in_array($op->status, ['WAITING', 'READY', 'IN_PROGRESS'], true)) {
+                app(ShipmentPackingActualMaterialService::class)->assertForCompletion($op);
+            }
             // 已撤销商品过去完成的逐台成果仍属历史事实，不能抹掉累计完成数。
             $cancelledCompleted = SalesShipmentLine::query()->where('line_status', 'cancelled')->whereIn('id', $op->contents()->pluck('shipment_line_id'))->get()
                 ->filter(fn ($line) => ShipmentSerialResult::query()->where('operation_id', $op->id)->where('shipment_line_id', $line->id)
                     ->where('round', $line->quality_round)->where('status', 'completed')->exists())->count();
             $recordedCompleted = bcadd((string) ($completed + $cancelledCompleted), $this->completedAnonymousQuantity($op, false), 8);
-            $qualityResult = $status === 'COMPLETED' && ($op->quality_mode_snapshot !== 'none' || $op->shipment_operation_type_snapshot === 'water_test') ? 'passed' : null;
+            $qualityResult = $status === 'COMPLETED' && ($op->quality_mode_snapshot !== 'none' || ShipmentOperationCapabilities::supportsInspectComplete($op)) ? 'passed' : null;
             if ($op->status !== $status || $op->quality_result !== $qualityResult || bccomp((string) $op->completed_base_qty, (string) $recordedCompleted, 8) !== 0) {
                 $op->update(['status' => $status, 'completed_base_qty' => $recordedCompleted, 'completed_at' => $status === 'COMPLETED' ? ($op->completed_at ?: now()) : null,
                     'quality_result' => $qualityResult,
                     'business_version' => (int) $op->business_version + 1]);
             }
         }
-        $ready = ! ShipmentPackingOperation::query()->where('package_id', $packageId)->where('shipment_operation_type_snapshot', '!=', 'loading')->whereNotIn('status', ['COMPLETED', 'CANCELLED'])->exists();
-        SalesShipmentPackage::query()->whereKey($packageId)->whereNotIn('package_status', ['shipped', 'cancelled'])->update(['package_status' => $ready ? 'packed' : 'packing']);
+        $this->refreshPackageStatus($packageId);
+    }
+
+    public function refreshPackageStatus(int $packageId): void
+    {
+        $package = SalesShipmentPackage::query()->whereKey($packageId)->whereNotIn('package_status', ['shipped', 'cancelled'])->lockForUpdate()->first();
+        if (! $package) return;
+        // 首次交接可能只建了包装前的作业。仅检查已经生成的记录会把未建包装节点误作已完成。
+        $ready = app(ShipmentPackageReadinessChecker::class)->preDispatchOperationsComplete($package);
+        $status = $ready ? 'packed' : 'packing';
+        if ($package->package_status !== $status) $package->update(['package_status' => $status]);
     }
 
     public function completedAnonymousQuantity(ShipmentPackingOperation $op, bool $current = true, ?ShipmentPackingReadContext $facts = null): string

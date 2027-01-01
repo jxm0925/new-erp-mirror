@@ -87,7 +87,7 @@ class InventoryTransferController extends Controller
             ->when($data['location_id'] ?? null, fn ($q, $id) => $q->where('location_id', $id))
             ->whereIn('id', (clone $eligible)->select('erp_inventory_balances.id'));
         $categories = \App\Models\Erp\ItemCategory::whereIn('id', \App\Models\Erp\Item::whereIn('id', $categoryQuery->select('item_id'))->select('category_id'))
-            ->orderBy('id')->get(['id', 'category_name as name']);
+            ->orderBy('id')->get(['id', 'category_name as name', 'is_default_packing_material_category']);
         $query = InventoryBalance::query()->with(['item:id,item_code,item_name,spec,model,material_grade,category_id,item_type,material_management_mode,serial_tracking_mode,is_serial_managed', 'item.category:id,category_name',
             'location:id,location_code,location_name', 'unit:id,unit_name'])
             ->withCount(['serials as available_serials_count' => fn ($q) => $q->where('serial_status', 'available')])

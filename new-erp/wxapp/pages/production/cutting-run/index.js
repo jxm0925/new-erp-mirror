@@ -1,6 +1,7 @@
 // 自由开料的产出按 MCR 批号入库。历史 BOM 批次继续走原来的件数与余料结算。
 const production = require('../../../services/production');
 const view = require('../../../utils/warehouse-page');
+const display = require('../../../utils/production-display');
 const { createClientCommandId } = require('../../../utils/erp-request');
 
 const toast = title => wx.showToast({ title, icon: 'none', duration: 2400 });
@@ -10,10 +11,6 @@ const elapsedText = minutes => {
   const seconds = Math.max(0, Math.round(minutes * 60));
   const two = n => String(n).padStart(2, '0');
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(two).join(':');
-};
-const hm = minutes => {
-  const m = Math.max(0, Math.round(Number(minutes || 0)));
-  return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m} 分钟`;
 };
 const num = v => String(Math.round(Number(v || 0) * 10000) / 10000);
 // 库存与成本采用实际领用来源和净耗，BOM用量只提供加工参考。
@@ -40,7 +37,7 @@ function runView(run) {
     outputText: view.quantity(run.output_qty),
     inputs, activeCount: inputs.filter(row => row.status === 'active').length,
     material_items: run.material_items || run.sheet_items || [],
-    laborText: hm(run.labor_minutes), allocatedText: hm(run.allocated_minutes),
+    laborText: display.formatMinutes(run.labor_minutes), allocatedText: display.formatMinutes(run.allocated_minutes),
     startedText: view.dateTime(run.started_at).slice(5, 16), finishedText: view.dateTime(run.finished_at).slice(5, 16),
     lines: (run.lines || []).map(l => lineView(Object.assign({}, l, { sizeText: sizeText(l) }), l.actual_pieces)),
   });

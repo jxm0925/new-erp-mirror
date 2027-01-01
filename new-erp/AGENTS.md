@@ -8,6 +8,11 @@
 
 影响分析、开发进度、验收报告、设计图、浏览器截图、审查包和临时说明统一保存在 `D:\codex-introduce\new_erp`，禁止在本源码仓库内新增此类文件。进度变化只维护外部唯一进度文件。
 
+## 0. 最高优先级原则：主动指出逻辑冲突并提出更优方案（2026-12-31 用户确立，最高优先级）
+
+- 用户提出的想法和要求代表业务大方向，不一定覆盖全部细节或不存在逻辑冲突。
+- 无论处于方案沟通、设计原型、代码评审还是落地实施阶段，只要发现用户表述中存在业务逻辑冲突、数据口径打架、权限/账本漏洞、重复维护或有明显更优的产品/架构解决方案，必须第一时间用大白话+业务实例直接指出来并给出更优替代方案，由用户拍板后再实施，严禁盲目顺从或明知有问题仍硬写。本条优先级高于一切其他开发约束。
+
 ## 主代理（Antigravity）与 GPT（Codex CLI）强制分工铁律（最高优先级）
 
 - **当当前运行身份为 Antigravity（主代理）时**：**只负责**与用户沟通（大白话+业务实例）、业务与架构方案决策、设计原型确认、代码主审（`git diff` 与只读核验）、内置浏览器实页验收以及维护外部文档（`DEVELOPMENT_PROGRESS.md`、`ACTION_EVIDENCE_LEDGER.md`）。**严禁 Antigravity 直接动手编写或修改业务源码与数据库迁移**；凡涉及代码深度排查与全栈源码实施/修复，**必须通过终端调用本地最新版 GPT（Codex CLI，优先取 `C:\Users\PHPer\.codex\config.toml` 中 `CODEX_CLI_PATH` 对应的客户端 `codex.exe`，当前为 `C:\Users\PHPer\AppData\Local\OpenAI\Codex\bin\0c5c13f43ecf19fd\codex.exe` v0.177.1；模型固定 `-m gpt-6.3-astra -c 'model_reasoning_effort="ultra"'`，即 **Astra 6.3 Ultra**，完整参数：`exec --cd 'D:\new-erp\new-erp' -m gpt-6.3-astra -c 'model_reasoning_effort="ultra"' --sandbox danger-full-access -`，PowerShell 管道传参）执行**，执行完由 Antigravity 逐文件主审把关。本条永久覆盖下方旧“GPT-6.1 SOL Ultra 子代理”及旧 `D:\nodejs\codex.cmd`（v0.172.0）表述。

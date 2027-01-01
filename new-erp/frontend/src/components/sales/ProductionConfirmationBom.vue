@@ -6,6 +6,7 @@
           <h3 class="bom-title">{{ historical ? '已确认生产BOM' : '本单生产BOM' }}</h3>
           <template v-if="bom">
             <span>共 {{ itemCount }} 项物料</span>
+            <strong v-if="!historical && quantity > 0 && !itemCount" class="bom-note">无用料明细</strong>
             <strong v-if="(draft || historical) && (replaced || removed || added)" class="bom-changes">{{ adjustmentSummary }}</strong>
             <span v-else-if="canAdjust && bom.has_standard_bom !== false">· 可{{ operations.length ? '新增、' : '' }}替换或移除本单用料</span>
           </template>
@@ -110,12 +111,13 @@
                   :aria-label="item.standard.item_name + '用料工序'"
                   :value="item.operation_id"
                   clearable
-                  placeholder="按路线默认"
+                  :placeholder="item.standard.default_operation_name || '按路线默认'"
+                  :title="item.operation_name || item.standard.default_operation_name || '按路线默认'"
                   @change="$emit('update-addition-operation', { key: item.addition_key, operationId: $event })"
                 >
                   <el-option v-for="op in operations" :key="op.routing_operation_id" :label="op.operation_name" :value="op.operation_id" />
                 </el-select>
-                <template v-else>{{ item.operation_name || (item.added ? '按路线默认' : '—') }}</template>
+                <template v-else>{{ item.operation_name || (item.added ? item.standard.default_operation_name || '按路线默认' : '—') }}</template>
               </td>
               <td>
                 <div class="bom-choice">
@@ -229,7 +231,7 @@ export default {
     },
     itemCount () {
       // 普通折叠行直接取数量，历史批次还要计入单独存放的已移除位置。
-      return this.standardItemCount + this.added
+      return this.standardItemCount - this.removed + this.added
     },
     standardItemCount () {
       const items = this.bom?.items || []

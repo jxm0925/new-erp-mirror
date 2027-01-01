@@ -2,6 +2,7 @@ import api from './master'
 import { erpDateTime } from '@/utils/dateTime'
 
 export const getCrmLeadMetadata = () => api.get('/v1/erp/crm/leads/metadata')
+export const getCrmRules = () => api.get('/v1/erp/crm/rules')
 const progressCatalogRequests = new Map()
 export const getCrmProgressCatalog = () => {
   const identity = localStorage.getItem('erp_token') || ''
@@ -53,7 +54,8 @@ export const getCrmOpportunityMetadata = () => api.get('/v1/erp/crm/opportunitie
 export const listCrmOpportunities = params => api.get('/v1/erp/crm/opportunities', { params })
 export const listCrmOpportunityOwners = params => api.get('/v1/erp/crm/opportunities/owners', { params })
 export const getCrmOpportunity = id => api.get(`/v1/erp/crm/opportunities/${id}`)
-export const saveCrmOpportunity = data => data.id ? api.put(`/v1/erp/crm/opportunities/${data.id}`, data) : api.post('/v1/erp/crm/opportunities', data)
+export const suggestCrmOpportunityName = data => api.post('/v1/erp/crm/opportunities/suggest-name', data, { timeout: 30000 })
+export const saveCrmOpportunity = data => data.id ? api.put(`/v1/erp/crm/opportunities/${data.id}`, data, { timeout: 30000 }) : api.post('/v1/erp/crm/opportunities', data, { timeout: 30000 })
 export const actCrmOpportunity = (id, action, data) => api.post(`/v1/erp/crm/opportunities/${id}/${action}`, data)
 export const listCrmOpportunityFiles = (id, params) => api.get(`/v1/erp/crm/opportunities/${id}/files`, { params })
 export const saveCrmOpportunityFile = (id, data) => api.post(`/v1/erp/crm/opportunities/${id}/files`, data)

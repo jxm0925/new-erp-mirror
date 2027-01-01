@@ -5,6 +5,7 @@ namespace App\Services\Erp\Crm;
 use App\Models\Erp\CrmFollowup;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\CrmAnalysisProvider;
+use App\Services\Erp\SystemSettingService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -115,8 +116,12 @@ final class CrmDailyFacts
         $queries = [];
         if ($leads) {
             if ($active) $leads->where('status', 'active')->whereNotNull('customer_id');
+            // 历史日报可单独授权线索，已转线索的共享字段可能来自不可见商机。该阶段的历史仍从原跟进取证。
             $queries[] = $leads->selectRaw("'lead' as kind, id, lead_no as number, customer_id, customer_name, demand_summary as project,
-                nine_step_stage as stage, customer_pool as pool, {$amountColumn}, currency, next_contact_at, next_plan, last_contact_at,
+                nine_step_stage as stage, customer_pool as pool, {$amountColumn}, currency,
+                IF(status = 'converted', NULL, next_contact_at) as next_contact_at,
+                IF(status = 'converted', NULL, next_plan) as next_plan,
+                IF(status = 'converted', NULL, last_contact_at) as last_contact_at,
                 NULL as close_date, NULL as source_lead_id, owner_legacy_id as owner_id, department_legacy_id, version as subject_version, created_at, updated_at")->toBase();
         }
         if ($opps) {
@@ -129,9 +134,10 @@ final class CrmDailyFacts
         if ($customers) {
             if ($active) $customers->whereNotIn('status', ['disabled', 'blacklisted']);
             $queries[] = $customers->selectRaw("'customer' as kind, id, customer_code as number, id as customer_id, customer_name,
-                NULL as project, lifecycle_stage as stage, customer_pool as pool, NULL as expected_amount, 'CNY' as currency,
+                NULL as project, lifecycle_stage as stage, customer_pool as pool, NULL as expected_amount, ? as currency,
                 next_contact_at, next_plan, last_contact_at, NULL as close_date, NULL as source_lead_id,
-                owner_legacy_id as owner_id, owner_department_legacy_id as department_legacy_id, crm_version as subject_version, created_at, updated_at")->toBase();
+                owner_legacy_id as owner_id, owner_department_legacy_id as department_legacy_id, crm_version as subject_version, created_at, updated_at",
+                [CrmCurrencyService::baseCurrency()])->toBase();
         }
         abort_if(!$queries, 403, '没有线索或商机查看权限。');
         $query = array_shift($queries);
@@ -186,7 +192,7 @@ final class CrmDailyFacts
                     'project' => $snapshot['project'] ?? '', 'number' => $snapshot['number'] ?? '',
                     'stage' => $snapshot['stage_after'] ?? '', 'stage_label' => CrmNineStepCatalog::label($followup->subject_type, $snapshot['stage_after'] ?? '', $snapshot['department_legacy_id'] ?? null),
                     'department_legacy_id' => $snapshot['department_legacy_id'] ?? null,
-                    'expected_amount' => null, 'currency' => 'CNY', 'historical_only' => true];
+                    'expected_amount' => null, 'currency' => $snapshot['currency'] ?? CrmCurrencyService::baseCurrency(), 'historical_only' => true];
             }
         }
         return $rows;
@@ -317,7 +323,7 @@ final class CrmDailyFacts
                 'order_no' => (string) $o->sales_order_no,
                 'customer_name' => (string) ($o->customer_name ?: $o->customer_name_snapshot ?: ''),
                 'amount' => $showAmount ? round((float) $o->total_amount, 2) : null,
-                'currency' => (string) ($o->currency ?: 'CNY'),
+                'currency' => (string) ($o->currency ?: CrmCurrencyService::baseCurrency()),
                 'source' => (string) ($o->sales_channel_name_snapshot ?: $o->legacy_clue_source ?: $o->order_source ?: ''),
                 'product' => mb_substr(implode('；', array_slice($parts, 0, 5)), 0, 300),
             ];
@@ -355,7 +361,7 @@ final class CrmDailyFacts
                 'pool' => app(CrmCustomerPoolService::class)->normalize($snapshot['pool_after'] ?? $subject['pool'] ?? null) ?? '',
                 'customer_name' => $snapshot['customer_name'] ?? $subject['customer_name'] ?? '',
                 'project' => $snapshot['project'] ?? $subject['project'] ?? '',
-                'expected_amount' => $subject['expected_amount'] ?? null, 'currency' => $subject['currency'] ?? 'CNY',
+                'expected_amount' => $subject['expected_amount'] ?? null, 'currency' => $subject['currency'] ?? CrmCurrencyService::baseCurrency(),
                 'stage' => $stage, 'stage_label' => $stageLabel, 'nine_step' => $stageLabel,
                 'probability' => $snapshot['probability'] ?? '',
                 'today_action' => $actions->map(fn ($f) => $f->contacted_at->format('H:i').' '.$f->method.'：'.$f->content)->implode('；'),
@@ -386,9 +392,11 @@ final class CrmDailyFacts
 
     public function leadResponseStats(object $actor, string $day, int $ownerId): array
     {
+        $overdueHours = app(SystemSettingService::class)->crmLeadOverdueHours();
         $leads = $this->scope->leads($actor, ['sales_user_legacy_id' => $ownerId]);
-        if (!$leads) return ['total_recent' => 0, 'slow_count' => 0, 'slow_leads' => []];
-        $since = Carbon::parse($day)->subDays(2)->startOfDay();
+        if (!$leads) return ['overdue_hours' => $overdueHours, 'total_recent' => 0, 'slow_count' => 0, 'slow_leads' => []];
+        // 至少保留原来三天的近期样本，长时限也要能覆盖已到期的分配记录。
+        $since = Carbon::parse($day)->subDays(max(2, (int) ceil($overdueHours / 24)))->startOfDay();
         $until = Carbon::parse($day)->addDay()->startOfDay();
         $rows = (clone $leads)
             ->whereIn('status', ['active', 'converted', 'pending_acceptance'])
@@ -404,7 +412,7 @@ final class CrmDailyFacts
             $baseTime = $row->assigned_at ? Carbon::parse($row->assigned_at) : Carbon::parse($row->created_at);
             $compareTime = $row->first_contact_at ? Carbon::parse($row->first_contact_at) : $nowBound;
             $hours = $baseTime->diffInMinutes($compareTime, false) / 60;
-            if ($hours > 4) {
+            if ($hours > $overdueHours) {
                 $slow[] = [
                     'lead_no' => (string) $row->lead_no,
                     'customer_name' => (string) ($row->customer_name ?: ''),
@@ -414,6 +422,7 @@ final class CrmDailyFacts
             }
         }
         return [
+            'overdue_hours' => $overdueHours,
             'total_recent' => $rows->count(),
             'slow_count' => count($slow),
             'slow_leads' => array_slice($slow, 0, 15),

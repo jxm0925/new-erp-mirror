@@ -6,8 +6,8 @@
         <h1>
           {{ row.case_no }}
           <el-tag v-if="row.status" size="mini" :type="statusTag(row.status)">{{ statusLabel(row.status) }}</el-tag>
-          <el-tag v-for="t in actionTypes" :key="t" size="mini" class="as-tag">{{ actionLabel(t) }}</el-tag>
-          <el-tag v-if="row.warranty_status" size="mini" type="info">{{ warrantyLabel(row.warranty_status) }}</el-tag>
+          <el-tag v-for="t in actionTypes" :key="t" size="mini" class="as-tag">{{ aftersalesActionLabel(t) }}</el-tag>
+          <el-tag v-if="row.warranty_status" size="mini" type="info">{{ aftersalesLabel(row, 'warranty_status') }}</el-tag>
         </h1>
       </div>
       <div class="head-actions">
@@ -28,14 +28,13 @@
             <div><span>原订单</span><b class="mono">{{ row.order && row.order.sales_order_no }}</b></div>
             <div><span>客户</span><b>{{ customerText }}</b></div>
             <div><span>负责人</span><b>{{ row.owner_name || '—' }}</b></div>
-            <div><span>问题类型</span><b>{{ issueLabel(row.issue_type) }}</b></div>
-            <div><span>责任方</span><b>{{ responsibilityLabel(row.responsibility) }}</b></div>
+            <div><span>问题类型</span><b>{{ aftersalesLabel(row, 'issue_type') }}</b></div>
+            <div><span>责任方</span><b>{{ aftersalesLabel(row, 'responsibility') }}</b></div>
             <div><span>反馈时间</span><b class="mono">{{ fmt(row.reported_at) }}</b></div>
             <div class="full"><span>问题描述</span><b>{{ row.description }}</b></div>
-            <div v-if="caseAttachments.length" class="full"><span>图片 / 视频</span><div class="media-row">
+            <div v-if="caseAttachments.length" class="full"><span>问题附件</span><div class="media-row">
               <div v-for="a in caseAttachments" :key="a.id" class="media-item">
                 <aftersales-attachment-media :attachment="a" />
-                <div class="media-name" :title="a.original_name">{{ a.original_name }}</div>
               </div>
             </div></div>
           </div>
@@ -44,8 +43,8 @@
         <div class="card"><h3>涉及商品</h3>
           <el-table :data="row.items || []" border size="mini">
             <el-table-column label="行号" width="55"><template slot-scope="{ $index }">{{ $index + 1 }}</template></el-table-column>
-            <el-table-column label="商品 / SKU" min-width="180"><template slot-scope="{ row: r }">{{ r.product_name || r.item_name }}<span v-if="r.sku_name" class="muted"> / {{ r.sku_name }}</span></template></el-table-column>
-            <el-table-column prop="serial_no" label="序列号" width="160"><template slot-scope="{ row: r }"><span class="mono">{{ r.serial_no || '—' }}</span></template></el-table-column>
+            <el-table-column label="商品 / SKU" min-width="150"><template slot-scope="{ row: r }">{{ r.product_name || r.item_name }}<span v-if="r.sku_name" class="muted"> / {{ r.sku_name }}</span></template></el-table-column>
+            <el-table-column prop="serial_no" label="序列号" min-width="140"><template slot-scope="{ row: r }"><span class="mono">{{ r.serial_no || '—' }}</span></template></el-table-column>
             <el-table-column label="数量" width="70" align="right"><template slot-scope="{ row: r }">{{ +r.qty }}</template></el-table-column>
             <el-table-column prop="remark" label="备注" min-width="100" />
           </el-table>
@@ -55,8 +54,10 @@
           <div v-if="!(row.actions || []).length" class="muted" style="padding:8px 0">暂无处理记录</div>
           <div v-for="a in activeActions" :key="a.id" class="act">
             <div class="act-h">
-              <el-tag size="mini" class="as-tag">{{ actionLabel(a.action_type) }}</el-tag>
-              <b>{{ actionTitle(a) }}</b>
+              <el-tag size="mini" class="as-tag">{{ aftersalesActionLabel(a.action_type) }}</el-tag>
+              <b v-if="actionTitle(a)">{{ actionTitle(a) }}</b>
+              <span v-if="a.return_method" class="muted sm">退回方式：{{ aftersalesLabel(a, 'return_method') }}</span>
+              <span v-if="a.freight_payer" class="muted sm">运费承担：{{ aftersalesLabel(a, 'freight_payer') }}</span>
               <span v-if="a.planned_disposition" class="muted sm">退回件计划处置：{{ dispositionLabel(a.planned_disposition) }}</span>
               <div class="r">
                 <el-button v-if="a.status === 'processing' && canAct" type="text" size="mini" @click="cancelAction(a)">取消处理</el-button>
@@ -67,25 +68,25 @@
               <span v-if="a.cancel_reason" class="muted sm">{{ a.cancel_reason }}</span>
             </div>
             <el-table v-if="a.sales_return" :data="[a.sales_return]" border size="mini" class="ret-table">
-              <el-table-column prop="return_no" label="单据" width="160"><template slot-scope="{ row: r }"><span class="mono">{{ r.return_no }}</span></template></el-table-column>
-              <el-table-column label="类型" width="140"><template>销售退货单（{{ a.action_type === 'exchange' ? '换货' : '退货退款' }}）</template></el-table-column>
-              <el-table-column label="内容" min-width="180"><template>{{ a.action_type === 'exchange' ? '退回旧件' : '退货退款' }}{{ a.planned_disposition ? ` · 计划处置：${dispositionLabel(a.planned_disposition)}` : '' }}</template></el-table-column>
-              <el-table-column label="状态" width="130"><template slot-scope="{ row: r }"><el-tag size="mini" :type="returnTag(r.return_status)">{{ returnLabel(r.return_status) }}</el-tag></template></el-table-column>
-              <el-table-column v-if="$can('sales_return.view')" label="操作" width="90"><template slot-scope="{ row: r }"><el-button type="text" size="mini" @click="openRelatedRoute(`/sales/returns/${r.id}/detail`)">查看</el-button></template></el-table-column>
+              <el-table-column prop="return_no" label="单据" min-width="138"><template slot-scope="{ row: r }"><span class="mono">{{ r.return_no }}</span></template></el-table-column>
+              <el-table-column label="类型" min-width="84"><template>销售退货单（{{ a.action_type === 'exchange' ? '换货' : '退货退款' }}）</template></el-table-column>
+              <el-table-column label="内容" min-width="120"><template>{{ a.action_type === 'exchange' ? '退回旧件' : '退货退款' }}{{ a.planned_disposition ? ` · 计划处置：${dispositionLabel(a.planned_disposition)}` : '' }}</template></el-table-column>
+              <el-table-column label="状态" width="86"><template slot-scope="{ row: r }"><el-tag size="mini" :type="returnTag(r.return_status)">{{ returnLabel(r.return_status) }}</el-tag></template></el-table-column>
+              <el-table-column v-if="$can('sales_return.view')" :key="'return-actions'" label="操作" width="90"><template slot-scope="{ row: r }"><el-button type="text" size="mini" @click="openRelatedRoute(`/sales/returns/${r.id}/detail`)">查看</el-button></template></el-table-column>
             </el-table>
             <el-table v-for="r in (a.reships || [])" :key="`rs-${r.id}`" :data="[r]" border size="mini" class="ret-table">
-              <el-table-column prop="reship_no" label="单据" width="160"><template slot-scope="{ row: s }"><span class="mono">{{ s.reship_no }}</span></template></el-table-column>
-              <el-table-column label="类型" width="140"><template>售后补发单</template></el-table-column>
-              <el-table-column label="内容" min-width="180"><template slot-scope="{ row: s }">{{ reshipContent(s) }}</template></el-table-column>
-              <el-table-column label="状态" width="130"><template slot-scope="{ row: s }"><el-tag size="mini" :type="reshipTag(s.status)">{{ reshipLabel(s.status) }}</el-tag></template></el-table-column>
-              <el-table-column label="操作" width="150"><template slot-scope="{ row: s }">
+              <el-table-column prop="reship_no" label="单据" min-width="138"><template slot-scope="{ row: s }"><span class="mono">{{ s.reship_no }}</span></template></el-table-column>
+              <el-table-column label="类型" min-width="84"><template>售后补发单</template></el-table-column>
+              <el-table-column label="内容" min-width="120"><template slot-scope="{ row: s }">{{ reshipContent(s) }}</template></el-table-column>
+              <el-table-column label="状态" width="86"><template slot-scope="{ row: s }"><el-tag size="mini" :type="reshipTag(s.status)">{{ reshipLabel(s.status) }}</el-tag></template></el-table-column>
+              <el-table-column label="操作" width="100"><template slot-scope="{ row: s }">
                 <el-tooltip v-if="canAct && s.status === 'pending' && reshipBlockReason(a)" :content="reshipBlockReason(a)" placement="top"><span><el-button type="text" size="mini" disabled>出库</el-button></span></el-tooltip>
                 <el-button v-else-if="canAct && s.status === 'pending'" type="text" size="mini" @click="openShip(s)">出库</el-button>
                 <el-button type="text" size="mini" @click="shipDetail = s">查看</el-button>
               </template></el-table-column>
             </el-table>
             <div v-if="a.action_type === 'compensation'" class="rec-content">
-              <template v-if="canViewAmount">¥ {{ $money(a.compensation_amount) }}（{{ compensationMethodLabel(a.compensation_method) }}） · </template>
+              <template v-if="canViewAmount">¥ {{ $money(a.compensation_amount) }}（{{ aftersalesLabel(a, 'compensation_method') }}） · </template>
               {{ fmt(a.compensated_at) }}{{ a.compensation_payee ? ` · 收款人 ${a.compensation_payee}` : '' }}
               <div v-if="a.record_content" class="muted sm" style="margin-top:2px">{{ a.record_content }}</div>
             </div>
@@ -100,19 +101,18 @@
         </div>
         <div class="card"><h3>索赔<span class="r"><el-button v-if="canSubmitClaim" type="text" size="mini" @click="openClaim(null)">＋ 登记索赔</el-button></span></h3>
           <p v-if="row.can_claim && !canViewAmount" class="permission-note">登记索赔和赔付需要销售金额查看或财务查看权限。已有索赔仍可维护未终结的凭证。</p>
-          <el-table :data="row.claims || []" border size="mini">
-            <el-table-column label="对象" min-width="140"><template slot-scope="{ row: c }">
+          <el-table class="claims-table" :data="row.claims || []" border size="mini">
+            <el-table-column label="对象" min-width="128"><template slot-scope="{ row: c }">
               {{ c.target_name }}<div class="muted sm">{{ targetTypeLabel(c.target_type) }}{{ c.related_doc_no ? ' · ' + c.related_doc_no : '' }}</div>
               <div v-if="c.attachments && c.attachments.length" class="media-row">
                 <div v-for="file in claimProofs(c)" :key="file.id" class="media-item">
                   <aftersales-attachment-media :attachment="file" />
-                  <div class="media-name" :title="file.original_name">{{ file.original_name }}</div>
                 </div>
               </div>
             </template></el-table-column>
-            <el-table-column v-if="canViewAmount" label="金额" width="100" align="right"><template slot-scope="{ row: c }">{{ fmtAmt(c.claim_amount) }}</template></el-table-column>
-            <el-table-column label="状态" width="90"><template slot-scope="{ row: c }"><el-tag size="mini" :type="c.status === 'paid' ? 'success' : c.status === 'rejected' || c.status === 'abandoned' ? 'info' : 'warning'">{{ claimLabel(c.status) }}</el-tag></template></el-table-column>
-            <el-table-column v-if="row.can_claim" label="操作" width="70"><template slot-scope="{ row: c }"><el-button v-if="canMaintainClaim(c)" type="text" size="mini" @click="openClaim(c)">{{ canViewAmount ? '跟进' : '凭证' }}</el-button></template></el-table-column>
+            <el-table-column v-if="canViewAmount" :key="'claim-amount'" label="金额" min-width="78" align="right"><template slot-scope="{ row: c }">{{ fmtAmt(c.claim_amount) }}</template></el-table-column>
+            <el-table-column label="状态" width="76"><template slot-scope="{ row: c }"><el-tag size="mini" :type="c.status === 'paid' ? 'success' : c.status === 'rejected' || c.status === 'abandoned' ? 'info' : 'warning'">{{ claimLabel(c.status) }}</el-tag></template></el-table-column>
+            <el-table-column v-if="row.can_claim" :key="'claim-actions'" label="操作" width="56"><template slot-scope="{ row: c }"><el-button v-if="canMaintainClaim(c)" type="text" size="mini" @click="openClaim(c)">{{ canViewAmount ? '跟进' : '凭证' }}</el-button></template></el-table-column>
           </el-table>
           <div v-if="!(row.claims || []).length" class="muted" style="padding:6px 0">暂无索赔</div>
         </div>
@@ -139,8 +139,18 @@
         <small v-if="!canViewAmount" class="permission-note">赔付需要销售金额查看或财务查看权限。只填写处理说明可选「仅记录」。</small>
       </div>
       <div class="as-grid" v-if="actionForm.action_type === 'refund' || actionForm.action_type === 'exchange'">
-        <div class="fi"><label>退回方式</label><el-select v-model="actionForm.return_method" size="small" clearable><el-option label="客户寄回" value="customer_ship" /><el-option label="上门取回" value="pickup" /><el-option label="随补发带回" value="with_reship" /></el-select></div>
-        <div class="fi"><label>运费承担</label><el-select v-model="actionForm.freight_payer" size="small" clearable><el-option label="公司承担" value="company" /><el-option label="客户承担" value="customer" /><el-option label="承运商承担" value="carrier" /></el-select></div>
+        <div class="fi">
+          <label>退回方式</label>
+          <el-select v-model="actionForm.return_method" size="small" clearable>
+            <el-option v-for="t in aftersalesOptions('return_method')" :key="t.code" :label="t.label" :value="t.code" />
+          </el-select>
+        </div>
+        <div class="fi">
+          <label>运费承担</label>
+          <el-select v-model="actionForm.freight_payer" size="small" clearable>
+            <el-option v-for="t in aftersalesOptions('freight_payer')" :key="t.code" :label="t.label" :value="t.code" />
+          </el-select>
+        </div>
         <div v-if="canViewAmount" class="fi"><label>运费金额</label><erp-money-input v-model="actionForm.freight_amount" size="small" /></div>
         <div class="fi"><label>退回件计划处置<b>*</b></label><el-select v-model="actionForm.planned_disposition" size="small"><el-option label="转残次品" value="defective" /><el-option label="转入库（可售）" value="restock" /><el-option label="报废" value="scrap" /></el-select><small>收货后由仓库最终确认</small></div>
         <template v-if="actionForm.action_type === 'exchange'">
@@ -151,7 +161,7 @@
       </div>
       <div v-if="actionForm.action_type === 'reship'" class="as-sec" style="margin-top:10px"><div class="as-sec-h">补发物料<span class="r"><el-button type="text" size="mini" @click="reshipItems.push({ item_id: null, qty: 1, case_item_id: null })">＋ 添加物料</el-button></span></div>
         <el-table :data="reshipItems" border size="mini">
-          <el-table-column label="物料" min-width="200"><template slot-scope="{ row: r }"><paged-record-select v-model="r.item_id" entity="items" category-type="item" :params="{ status: 'enabled' }" title="选择物料" placeholder="选择物料" /></template></el-table-column>
+          <el-table-column label="物料" min-width="200"><template slot-scope="{ row: r }"><paged-record-select v-model="r.item_id" entity="items" category-type="item" :params="{ status: 'enabled' }" :selected-rows="r.selectedRows" title="选择物料" placeholder="选择物料" /></template></el-table-column>
           <el-table-column label="数量" width="110" align="right"><template slot-scope="{ row: r }"><el-input-number v-model="r.qty" size="mini" :min="0.00000001" :controls="false" style="width:80px" /></template></el-table-column>
           <el-table-column label="关联售后商品" min-width="170"><template slot-scope="{ row: r }"><el-select v-model="r.case_item_id" size="mini" clearable placeholder="可不关联"><el-option v-for="ci in (row.items || [])" :key="ci.id" :label="`${ci.item_name}${ci.serial_no ? ' · ' + ci.serial_no : ''}`" :value="ci.id" /></el-select></template></el-table-column>
           <el-table-column label="" width="60"><template slot-scope="{ $index }"><el-button type="text" size="mini" style="color:#ef4444" @click="reshipItems.splice($index, 1)">删除</el-button></template></el-table-column>
@@ -160,11 +170,16 @@
       <template v-if="canViewAmount && actionForm.action_type === 'compensation'">
         <div class="as-grid">
           <div class="fi"><label>赔付金额<b>*</b></label><erp-money-input v-model="actionForm.compensation_amount" size="small" /></div>
-          <div class="fi"><label>付款方式<b>*</b></label><el-select v-model="actionForm.compensation_method" size="small"><el-option label="现金" value="cash" /><el-option label="微信" value="wechat" /><el-option label="支付宝" value="alipay" /><el-option label="银行转账" value="bank_transfer" /><el-option label="其他" value="other" /></el-select></div>
+          <div class="fi">
+            <label>付款方式<b>*</b></label>
+            <el-select v-model="actionForm.compensation_method" size="small" filterable placeholder="请选择付款方式" no-data-text="暂无启用的付款方式">
+              <el-option v-for="t in aftersalesRules.compensation_methods" :key="t.code" :label="t.label" :value="t.code" />
+            </el-select>
+          </div>
           <div class="fi"><label>付款时间<b>*</b></label><el-date-picker v-model="actionForm.compensated_at" size="small" type="datetime" value-format="yyyy-MM-dd HH:mm:ss" style="width:100%" /></div>
           <div class="fi"><label>收款人</label><el-input v-model="actionForm.compensation_payee" size="small" placeholder="选填" /></div>
           <div class="fi full"><label>说明<b>*</b></label><el-input v-model="actionForm.record_content" type="textarea" :rows="3" /></div>
-          <div class="fi full"><small class="muted">只做记录，不冲减应收、不进财务和统计。</small></div>
+          <div class="fi full"><small class="permission-note">补偿登记仅用于售后记录，不自动产生资金流水</small></div>
         </div>
       </template>
       <div v-if="actionForm.action_type === 'record'" class="fi full"><label>处理说明<b>*</b></label><el-input v-model="actionForm.record_content" type="textarea" :rows="3" /></div>
@@ -186,7 +201,7 @@
     <el-dialog :visible.sync="shipDialog" :title="`补发出库 · ${ship.reship_no || ''}`" width="min(960px, calc(100vw - 32px))" top="5vh" :close-on-click-modal="false" append-to-body>
       <div v-if="shipErrors.length" class="as-errors"><div v-for="(e, i) in shipErrors" :key="i" class="as-errors-line">{{ e }}</div></div>
       <div class="as-grid">
-        <div class="fi"><label>来源售后单</label><div class="inp">{{ row.case_no }} · {{ actionLabel(shipAction?.action_type) }}</div></div>
+        <div class="fi"><label>来源售后单</label><div class="inp">{{ row.case_no }} · {{ aftersalesActionLabel(shipAction?.action_type) }}</div></div>
         <div class="fi"><label>原订单</label><div class="inp mono">{{ row.order?.sales_order_no }}</div></div>
         <div class="fi"><label>出库类型</label><div class="inp">售后补发出库</div><small>不产生销售收入，成本计入售后费用</small></div>
         <div class="fi"><label>快递公司<b>*</b></label><paged-record-select v-model="shipForm.carrier_id" entity="carriers" :params="{ status: 'enabled' }" title="选择承运商" placeholder="默认客户指定物流，可改" :selected-rows.sync="carrierRows" /></div>
@@ -202,7 +217,7 @@
           <el-table-column label="仓库 / 库位 / 批次" min-width="200"><template slot-scope="{ row: r }">
             <paged-record-select v-model="r.inventory_balance_id" :request="r.balanceRequest" :params="{ item_id: r.item_id }" :selected-rows.sync="r.balances" :label="balanceLabel" :columns="balanceColumns" title="选择库存" placeholder="仓库 / 库位 / 批次" size="mini" @change="(value, rows) => pickBalance(r, rows)" />
           </template></el-table-column>
-          <el-table-column v-if="shipRows.some(r => r.serial_mode !== 'none')" label="序列号" min-width="170"><template slot-scope="{ row: r }">
+          <el-table-column v-if="shipRows.some(r => r.serial_mode !== 'none')" :key="'reship-serial-no'" label="序列号" min-width="170"><template slot-scope="{ row: r }">
             <paged-record-select v-if="r.serial_mode !== 'none'" v-model="r.serial_ids" :request="r.serialRequest" :params="{ item_id: r.item_id, balance_id: r.inventory_balance_id }" :selected-rows.sync="r.serialRows" :label="serialLabel" :columns="serialColumns" title="选择序列号" :placeholder="`选 ${+r.qty} 台`" multiple size="mini" :disabled="!r.inventory_balance_id || r.short" />
             <span v-else class="muted">—</span>
           </template></el-table-column>
@@ -212,8 +227,14 @@
       </div>
       <div class="as-grid" style="margin-top:10px">
         <div class="fi"><label>包装件数</label><el-input-number v-model="shipForm.package_count" size="small" :min="0" :controls="false" style="width:100%" /></div>
-        <div class="fi"><label>包装方式</label><el-select v-model="shipForm.package_method" size="small" clearable><el-option label="木箱" value="wooden_box" /><el-option label="纸箱" value="carton" /><el-option label="裸装" value="bare" /><el-option label="其他" value="other" /></el-select><small>本期只记录件数和方式</small></div>
-        <div class="fi full"><label>备注</label><el-input v-model="shipForm.remark" size="small" /></div>
+        <div class="fi">
+          <label>包装方式</label>
+          <el-select v-model="shipForm.package_method" size="small" clearable>
+            <el-option v-for="t in aftersalesOptions('package_method', ship.package_method)" :key="t.code" :label="t.label" :value="t.code" :disabled="!t.enabled" />
+          </el-select>
+          <small>本期只记录件数和方式</small>
+        </div>
+        <div class="fi"><label>备注</label><el-input v-model="shipForm.remark" size="small" /></div>
       </div>
       <div slot="footer"><el-button size="small" @click="shipDialog = false">取消</el-button><el-button size="small" type="success" :loading="saving" :disabled="shipRows.some(r => r.short || !r.inventory_balance_id) || !shipForm.carrier_id || !shipForm.tracking_no" @click="saveShip">确认出库</el-button></div>
     </el-dialog>
@@ -227,6 +248,8 @@
           <div><span>运单号</span><b class="mono">{{ shipDetail.tracking_no || '—' }}</b></div>
           <div><span>收货</span><b>{{ [shipDetail.receiver_name, shipDetail.receiver_phone, shipDetail.receiver_address].filter(Boolean).join(' · ') || '—' }}</b></div>
           <div><span>出库时间</span><b>{{ fmt(shipDetail.shipped_at) }}</b></div>
+          <div><span>包装方式</span><b>{{ aftersalesLabel(shipDetail, 'package_method') }}</b></div>
+          <div><span>包装件数</span><b>{{ shipDetail.package_count == null ? '—' : shipDetail.package_count }}</b></div>
         </div>
         <el-table :data="shipDetail.items || []" border size="mini">
           <el-table-column label="物料" min-width="170"><template slot-scope="{ row: r }">{{ r.item_name }}<span v-if="r.sku_name" class="muted"> / {{ r.sku_name }}</span></template></el-table-column>
@@ -252,13 +275,13 @@
         <div v-if="canViewAmount" class="fi"><label>提出日期<b>*</b></label><el-date-picker v-model="claimForm.claimed_on" size="small" type="date" value-format="yyyy-MM-dd" style="width:100%" :disabled="!!claimForm.id" /></div>
         <div v-if="canViewAmount" class="fi full"><label>索赔理由<b>*</b></label><el-input v-model="claimForm.reason" type="textarea" :rows="2" /></div>
         <div class="fi full"><label>凭证</label>
-          <el-upload v-if="canChangeProofs" action="" :show-file-list="false" :http-request="uploadClaimFile" accept="image/*,video/*" multiple>
-            <el-button size="mini" icon="el-icon-upload" :loading="claimUploading > 0">上传</el-button>
+          <el-upload v-if="canChangeProofs" action="" :disabled="!attachmentAccept" :show-file-list="false" :http-request="uploadClaimFile" :before-upload="checkAftersalesFile" :accept="attachmentAccept" multiple>
+            <el-button size="mini" icon="el-icon-upload" :disabled="!attachmentAccept" :loading="claimUploading > 0">上传</el-button>
+            <small slot="tip" class="attachment-hint" :title="attachmentAccept">{{ attachmentHint }}</small>
           </el-upload>
-          <div class="media-row" style="margin-top:6px">
+          <div v-if="claimAttachments.length" class="media-row" style="margin-top:6px">
             <div v-for="a in claimAttachments" :key="a.id" class="media-item">
               <aftersales-attachment-media :attachment="a" />
-              <div class="media-name" :title="a.original_name">{{ a.original_name }}</div>
               <i v-if="canChangeProofs" class="el-icon-close media-del" @click="removeClaimAttachment(a)" />
             </div>
           </div>
@@ -277,7 +300,12 @@
       <div class="as-grid" style="margin-top:10px">
         <div class="fi"><label>处理结果<b>*</b></label><el-input v-model="closeForm.result" size="small" placeholder="如：已换新机 / 已退款" /></div>
         <div class="fi"><label>客户确认</label><el-select v-model="closeForm.customer_confirmed" size="small"><el-option label="客户已确认" :value="1" /><el-option label="未确认" :value="0" /></el-select></div>
-        <div class="fi"><label>责任方<b>*</b></label><el-select v-model="closeForm.responsibility" size="small"><el-option label="工厂质量" value="factory_quality" /><el-option label="物流公司" value="carrier" /><el-option label="客户原因" value="customer" /><el-option label="错发漏发" value="wrong_shipment" /><el-option label="无责任" value="none" /></el-select></div>
+        <div class="fi">
+          <label>责任方<b>*</b></label>
+          <el-select v-model="closeForm.responsibility" size="small">
+            <el-option v-for="t in aftersalesOptions('responsibility', row.responsibility)" :key="t.code" :label="t.label" :value="t.code" :disabled="!t.enabled" />
+          </el-select>
+        </div>
         <div class="fi full"><label>关闭说明<b>*</b></label><el-input v-model="closeForm.close_remark" type="textarea" :rows="3" /></div>
         <div class="fi full"><small class="muted">索赔可以在售后单关闭后继续跟进，不影响关闭。</small></div>
       </div>
@@ -299,14 +327,18 @@ import AftersalesAttachmentMedia from './AftersalesAttachmentMedia.vue'
 import PagedRecordSelect from '@/components/common/PagedRecordSelect.vue'
 import { getAftersalesCase, acceptAftersalesCase, cancelAftersalesCase, closeAftersalesCase, addAftersalesAction, cancelAftersalesAction, createAftersalesClaim, updateAftersalesClaim, uploadAftersalesAttachment, deleteAftersalesAttachment, getReshipStockOptions, shipReship, problemAttachments, listClaimSuppliers } from '@/api/erp/aftersales'
 import { erpDateTime } from '@/utils/dateTime'
+import aftersalesRulesMixin, { aftersalesUploads } from '@/components/sales/aftersalesRulesMixin'
+import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import cachedPageRoute from '@/utils/cachedPageRoute'
 
-const BLANK_ACTION = () => ({ action_type: 'refund', return_method: 'customer_ship', freight_payer: 'company', freight_amount: null, planned_disposition: 'defective', reship_timing: 'return_first', ship_first_reason: '', compensation_amount: null, compensation_method: 'wechat', compensated_at: '', compensation_payee: '', record_content: '', remark: '' })
-const ISSUE_TYPES = { quality: '质量故障', transport_damage: '运输破损', wrong_shipment: '错发漏发', installation: '安装问题', consultation: '使用咨询', other: '其他' }
+const BLANK_ACTION = () => ({ action_type: 'refund', return_method: 'customer_ship', freight_payer: 'company', freight_amount: null, planned_disposition: 'defective', reship_timing: 'return_first', ship_first_reason: '', compensation_amount: null, compensation_method: '', compensated_at: '', compensation_payee: '', record_content: '', remark: '' })
 
 export default {
   name: 'AftersalesDetail',
-  mixins: [cachedPageRoute],
+  mixins: [cachedPageRoute, aftersalesRulesMixin, aftersalesUploads, createTabRefreshMixin(function () {
+    // 配置页可能已改名或停用选项。切回时只更新字典，保留当前操作的输入。
+    if (!this.loading) this.refreshAftersalesRules()
+  })],
   props: { embeddedCaseId: { type: [Number, String], default: null } },
   components: { AftersalesCaseForm, AftersalesAttachmentMedia, PagedRecordSelect },
   data() {
@@ -342,7 +374,8 @@ export default {
     customerText() { const s = this.row.customer_snapshot || {}; return [s.name || this.row.order?.customer_name, s.phone].filter(Boolean).join(' · ') },
     freightText() {
       const a = (this.row.actions || []).find(a => a.freight_amount != null)
-      return a ? `¥ ${displayMoney(a.freight_amount)}${{ company: ' · 公司承担', customer: ' · 客户承担', carrier: ' · 承运商承担' }[a.freight_payer] || ''}` : '—'
+      if (!a) return '—'
+      return [`¥ ${displayMoney(a.freight_amount)}`, a.freight_payer && this.aftersalesLabel(a, 'freight_payer')].filter(Boolean).join(' · ')
     },
     shipAction() { return (this.row.actions || []).find(a => a.id === this.ship.action_id) }
   },
@@ -361,7 +394,10 @@ export default {
       const sequence = ++this.loadSequence
       this.loading = true
       try {
-        const { data } = await getAftersalesCase(this.embeddedCaseId || this.pageRoute.params.id)
+        const [{ data }] = await Promise.all([
+          getAftersalesCase(this.embeddedCaseId || this.pageRoute.params.id),
+          this.refreshAftersalesRules()
+        ])
         if (this._isDestroyed || sequence !== this.loadSequence) return
         this.row = data.data || {}
         this.consumeAction()
@@ -371,16 +407,21 @@ export default {
       const { path, query, hash } = this.pageRoute
       if (this.embeddedCaseId || !this.isPageRouteActive || !query.action || path !== `/sales/aftersales/${this.row.id}/detail`) return
       const { action, ...remaining } = query
-      if (this.canAct && ['refund', 'exchange', 'reship', 'record', 'compensation'].includes(action)) this.openAction(action)
+      if (this.canAct && Object.prototype.hasOwnProperty.call(this.aftersalesActionLabels, action)) this.openAction(action, !this.aftersalesRules.return_methods)
       this.$router.replace({ path, query: remaining, hash }).catch(() => {})
     },
-    openAction(type = 'refund') {
+    async openAction(type = 'refund', refresh = true) {
       if (!this.canAct) return
       if (type === 'compensation' && !this.canViewAmount) return this.$message.warning('登记赔付需要销售金额查看或财务查看权限')
+      if (refresh && !await this.refreshAftersalesRules()) return
       this.actionErrors = []
       this.actionForm = { ...BLANK_ACTION(), action_type: type }
       this.buildActionItems()
-      this.reshipItems = []
+      // 每次打开处理弹窗按售后行独立预填，同一物料不同序列号仍保留各自行关联。切换处理方式时保留手工修改。
+      this.reshipItems = (this.row.items || []).map(item => ({
+        item_id: item.item_id, qty: Number(item.qty), case_item_id: item.id,
+        selectedRows: [{ id: item.item_id, item_name: item.item_name || item.product_name }]
+      }))
       this.actionDialog = true
     },
     buildActionItems() {
@@ -426,6 +467,7 @@ export default {
         if (!payload.record_content) { this.actionErrors = [type === 'compensation' ? '赔付记录必须填写说明' : '仅记录必须填写处理说明']; return }
         if (type === 'compensation') {
           if (!form.compensation_amount || +form.compensation_amount <= 0) { this.actionErrors = ['赔付金额必须大于 0']; return }
+          if (!form.compensation_method) { this.actionErrors = ['请选择付款方式']; return }
           if (!form.compensated_at) { this.actionErrors = ['付款时间必填']; return }
           payload.compensation_amount = form.compensation_amount
           payload.compensation_method = form.compensation_method
@@ -439,12 +481,12 @@ export default {
         this.$message.success('处理已保存'); this.actionDialog = false; this.load()
       } catch (e) { this.actionErrors = this.errorsOf(e) } finally { this.saving = false }
     },
-    compensationMethodLabel: v => ({ cash: '现金', wechat: '微信', alipay: '支付宝', bank_transfer: '银行转账', other: '其他' })[v] || v || '—',
     reshipLabel: v => ({ pending: '待出库', shipped: '已出库', cancelled: '已取消' })[v] || v || '—',
     reshipTag: v => ({ pending: 'warning', shipped: 'success', cancelled: 'info' })[v] || 'info',
     reshipContent(r) {
       const items = (r.items || []).map(i => `${i.item_name}${i.serial_no ? ' ' + i.serial_no : ''}×${+i.qty}`).join('、')
-      return items + (r.carrier_name || r.tracking_no ? ` · ${[r.carrier_name, r.tracking_no].filter(Boolean).join(' ')}` : '')
+      const shipping = [r.carrier_name, r.tracking_no].filter(Boolean).join(' ')
+      return [items, shipping, r.package_method && this.aftersalesLabel(r, 'package_method')].filter(Boolean).join(' · ')
     },
     reshipBlockReason(a) {
       if (!a || a.action_type !== 'exchange' || a.reship_timing === 'ship_first') return ''
@@ -452,11 +494,15 @@ export default {
       if (!a.sales_return || items.some(i => +i.received_base_qty < +i.requested_base_qty)) return '先退后发：退货单尚未收齐，收齐后才能出库'
       return ''
     },
-    openShip(r) {
+    async openShip(r) {
       if (!this.canAct || r.status !== 'pending') return
+      if (!await this.refreshAftersalesRules()) return
       this.ship = r; this.shipErrors = []; this.shipDialog = true
+      const receiver = this.row.reship_receiver || {}
       this.shipForm = { carrier_id: r.carrier_id, tracking_no: r.tracking_no || '', shipped_at: r.shipped_at || '',
-        receiver_name: r.receiver_name || '', receiver_phone: r.receiver_phone || '', receiver_address: r.receiver_address || '',
+        receiver_name: receiver.receiver_name || r.receiver_name || '',
+        receiver_phone: receiver.receiver_phone || r.receiver_phone || '',
+        receiver_address: receiver.receiver_address || r.receiver_address || '',
         package_count: r.package_count, package_method: r.package_method, remark: '' }
       this.carrierRows = r.carrier_id && r.carrier_name ? [{ id: r.carrier_id, name: r.carrier_name }] : []
       this.shipRows = (r.items || []).map(i => ({
@@ -496,7 +542,7 @@ export default {
     async cancelAction(a) {
       if (!this.canAct || a.status !== 'processing') return
       try {
-        const { value } = await this.$prompt('请输入取消原因', `取消处理 · ${this.actionLabel(a.action_type)}`, { inputValidator: v => !!v && v.trim() !== '', inputErrorMessage: '取消原因必填' })
+        const { value } = await this.$prompt('请输入取消原因', `取消处理 · ${this.aftersalesActionLabel(a.action_type)}`, { inputValidator: v => !!v && v.trim() !== '', inputErrorMessage: '取消原因必填' })
         await cancelAftersalesAction(this.row.id, a.id, { cancel_reason: value })
         this.$message.success('处理已取消'); this.load()
       } catch (e) { if (e !== 'cancel') this.$message.error(e.response?.data?.message || '取消失败') }
@@ -512,8 +558,9 @@ export default {
     claimProofs(claim) {
       return (claim.attachments || []).filter(file => Number(file.claim_id) === Number(claim.id))
     },
-    openClaim(c) {
+    async openClaim(c) {
       if (c ? !this.canMaintainClaim(c) : !this.canSubmitClaim) return
+      if (!await this.refreshAftersalesRules()) return
       this.claimErrors = []; this.carrierRows = []; this.supplierRows = []
       this.claimAttachments = c ? this.claimProofs(c) : []
       this.claimDraftToken = c ? '' : `as-claim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -547,15 +594,21 @@ export default {
         this.$message.success('索赔已保存'); this.claimDialog = false; this.load()
       } catch (e) { this.claimErrors = this.errorsOf(e) } finally { this.saving = false }
     },
-    openClose() {
+    async openClose() {
       if (!this.canClose) return
+      if (!await this.refreshAftersalesRules()) return
       this.closeErrors = []
-      this.closeForm = { result: '', responsibility: '', close_remark: '', customer_confirmed: 0 }
+      this.closeForm = { result: '', responsibility: this.row.responsibility || '', close_remark: '', customer_confirmed: 0 }
       this.closeDialog = true
     },
     async saveClose() {
       if (!this.canClose || this.saving) return
-      this.closeErrors = []; this.saving = true
+      this.closeErrors = []
+      if (!this.closeForm.result?.trim()) this.closeErrors.push('处理结果不能为空。')
+      if (!this.closeForm.responsibility?.trim()) this.closeErrors.push('责任方不能为空。')
+      if (!this.closeForm.close_remark?.trim()) this.closeErrors.push('关闭说明不能为空。')
+      if (this.closeErrors.length) return
+      this.saving = true
       try { await closeAftersalesCase(this.row.id, this.closeForm); this.$message.success('售后单已关闭'); this.closeDialog = false; this.load() }
       catch (e) { this.closeErrors = this.errorsOf(e) } finally { this.saving = false }
     },
@@ -599,17 +652,14 @@ export default {
     },
     goOrder() { if (!this.row.sales_order_id) return; if (this.embeddedCaseId) this.$emit('open-order', this.row.sales_order_id); else this.$router.push(`/sales/orders/${this.row.sales_order_id}/detail`) },
     fmt: v => v ? erpDateTime(v) : '—',
-    fmtShort: v => v ? String(v).slice(5, 16) : '',
+    fmtShort: v => v ? erpDateTime(v, 16).slice(5) : '',
     fmtAmt: displayMoney,
-    issueLabel: v => ISSUE_TYPES[v] || v || '—',
-    responsibilityLabel: v => ({ factory_quality: '工厂质量', carrier: '物流公司', customer: '客户原因', wrong_shipment: '错发漏发', none: '无责任' })[v] || v || '—',
-    warrantyLabel: v => ({ in_warranty: '保内', out_of_warranty: '保外', pending_inspection: '待检测' })[v] || '—',
     statusLabel: v => ({ pending: '待受理', processing: '处理中', ready_to_close: '待关闭', closed: '已关闭', cancelled: '已取消' })[v] || v,
     statusTag: v => ({ pending: 'info', processing: 'warning', ready_to_close: '', closed: 'info', cancelled: 'info' })[v] || 'info',
-    actionLabel: v => ({ refund: '退货退款', exchange: '换货', repair: '返修', reship: '补发', compensation: '赔付记录', record: '仅记录' })[v] || v,
     actionStatus: v => ({ processing: '进行中', completed: '已完成', cancelled: '已取消' })[v] || v,
     actionTitle(a) {
       if (a.action_type === 'record') return a.record_content || '仅记录'
+      if (a.action_type === 'compensation' || a.action_type === 'reship') return ''
       const n = (a.items || []).reduce((s, i) => s + (+i.return_qty || 0), 0)
       return `退回 ${+n} 件`
     },
@@ -639,6 +689,12 @@ export default {
 }
 .page-head { justify-content: space-between; margin-bottom: 12px; }
 .head-actions .el-button + .el-button { margin-left: 0; }
+.page-head .el-tag {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .breadcrumb { color: #8a94a6; font-size: 12px; margin: 0 0 4px; }
 h1 { font-size: 20px; margin: 0; color: #1f2a37; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .as-two {
@@ -684,6 +740,15 @@ h1 { font-size: 20px; margin: 0; color: #1f2a37; display: flex; align-items: cen
 }
 .fi .inp { overflow-wrap: anywhere; }
 .ret-table { margin-top: 6px; }
+.ret-table ::v-deep .cell,
+.claims-table ::v-deep .cell {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.ret-table .el-button + .el-button {
+  margin-left: 10px;
+}
 .rec-content { margin-top: 6px; color: #5b6472; font-size: 13px; }
 .timeline > div { font-size: 12px; color: #5b6472; padding: 4px 0; border-bottom: 1px dashed #edf0f4; }
 .timeline span { color: #9aa3b2; font-family: Consolas, monospace; margin-right: 8px; }
@@ -717,6 +782,17 @@ h1 { font-size: 20px; margin: 0; color: #1f2a37; display: flex; align-items: cen
   max-height: 85vh;
   min-width: 0;
 }
+.action-dialog ::v-deep .el-dialog__body {
+  padding-block: 12px;
+}
+@media (max-height: 820px) {
+  .action-dialog .chip {
+    padding-block: 5px;
+  }
+  .action-dialog .as-grid {
+    row-gap: 7px;
+  }
+}
 .action-dialog ::v-deep .el-button--success,
 .action-dialog ::v-deep .el-checkbox__input.is-checked .el-checkbox__inner,
 .action-dialog ::v-deep .el-radio__input.is-checked .el-radio__inner {
@@ -739,15 +815,32 @@ h1 { font-size: 20px; margin: 0; color: #1f2a37; display: flex; align-items: cen
 .as-tip { border-radius: 6px; padding: 8px 12px; font-size: 12px; margin-top: 10px; }
 .as-tip.warn { background: #fdf6ec; border: 1px solid #f5dab1; color: #b88230; }
 .as-tip.danger { background: #fef0f0; border: 1px solid #fbc4c4; color: #cf3f3f; }
-.media-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.media-item { position: relative; width: 72px; }
-.media-thumb { width: 72px; height: 54px; object-fit: cover; border-radius: 4px; border: 1px solid #e4e7ed; cursor: pointer; display: flex; align-items: center; justify-content: center; background: #f5f7fa; color: #9aa3b2; font-size: 11px; flex-direction: column; gap: 2px; }
-.video-thumb i { font-size: 18px; }
-.media-name { font-size: 11px; color: #8a94a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.media-item {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+.fi .attachment-hint {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.fi ::v-deep .el-upload {
+  margin-right: 10px;
+}
 .media-del { position: absolute; top: -6px; right: -6px; background: #ef4444; color: #fff; border-radius: 50%; width: 16px; height: 16px; font-size: 10px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .inp { padding: 6px 10px; background: #f5f7fa; border: 1px solid #e4e7ed; border-radius: 4px; font-size: 13px; color: #303133; min-height: 30px; box-sizing: border-box; }
 .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 16px; font-size: 13px; }
 .summary > div span { color: #8a94a6; margin-right: 6px; }
+.summary > div { min-width: 0; overflow-wrap: anywhere; }
 .row-short { background: #fef0f0; }
 @media (max-width: 1180px) {
   .as-two { grid-template-columns: minmax(0, 1fr); }

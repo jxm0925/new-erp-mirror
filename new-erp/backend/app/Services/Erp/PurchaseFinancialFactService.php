@@ -12,6 +12,8 @@ use App\Models\Erp\PurchaseReturnItem;
 
 class PurchaseFinancialFactService
 {
+    public function __construct(private readonly PurchaseCurrencyService $currencies) {}
+
     public function commercialLine(float|string $quantity, float|string|null $amount, float|string $unitPrice = '0'): array
     {
         $quantity = $this->decimal($quantity, 8);
@@ -33,6 +35,9 @@ class PurchaseFinancialFactService
 
     public function refreshOrder(PurchaseOrder $order, bool $freeze = false): void
     {
+        $rates = app(FinanceExchangeRateService::class);
+        $currency = $order->currency ?: $rates->baseCurrency()->currency_code;
+        $snapshot = $this->currencies->snapshot($currency, $order->order_date ?: now()->toDateString());
         $lines = $order->items()->orderBy('id')->lockForUpdate()->get();
         $remainingWeight = $lines->reduce(fn (string $sum, $line) => Money::add($sum, (string) $line->amount), '0.0000');
         $discount = $this->decimal($order->discount_amount ?? '0', 2);
@@ -56,7 +61,7 @@ class PurchaseFinancialFactService
             $line->update([
                 'discount_allocated_amount' => $discountShare,
                 'freight_allocated_amount' => $freightShare,
-                'currency_snapshot' => $order->currency ?: 'CNY',
+                'currency_snapshot' => $currency,
                 'tax_mode_snapshot' => $order->tax_mode ?: 'tax_included',
                 ...$facts,
                 'contract_amount_snapshot' => $facts['amount_incl_tax'],
@@ -72,6 +77,10 @@ class PurchaseFinancialFactService
         }
         abort_if(bccomp($totalIncl, '9999999999.9999', 4) > 0, 422, '订单含税总金额超出系统允许范围');
         $order->update([
+            'currency' => $currency,
+            ...$snapshot,
+            'base_amount_excl_tax' => $rates->convert($totalExcl, $snapshot['business_exchange_rate'], 4),
+            'base_amount_incl_tax' => $rates->convert($totalIncl, $snapshot['business_exchange_rate'], 4),
             'discount_amount' => $discount, 'freight_amount' => $freight,
             'total_qty' => $totalQty, 'total_amount' => $totalIncl,
             'amount_excl_tax' => $totalExcl, 'tax_amount' => $totalTax, 'amount_incl_tax' => $totalIncl,
@@ -174,7 +183,7 @@ class PurchaseFinancialFactService
 
     public function freezeReceiptLine(PurchaseReceipt $receipt, PurchaseReceiptItem $line, ?PurchaseOrderItem $orderLine = null): array
     {
-        $currency = (string) ($receipt->order?->currency ?: $receipt->currency_snapshot ?: 'CNY');
+        $currency = (string) $receipt->currency_snapshot;
         $taxMode = (string) ($receipt->order?->tax_mode ?: $receipt->tax_mode_snapshot ?: 'tax_included');
         if ($receipt->settlement_mode === 'replacement_no_charge') {
             $facts = ['amount_excl_tax' => $line->receipt_cost, 'tax_amount_snapshot' => '0.0000', 'amount_incl_tax' => $line->receipt_cost];
@@ -191,6 +200,72 @@ class PurchaseFinancialFactService
             'finance_fact_status' => 'frozen',
             'facts_frozen_at' => now(),
         ];
+    }
+
+    /**
+     * 订单分摊的运费已含在到货含税额内。仅将表头尚未分到行的费用折成本位币后再分摊，
+     * 权重固定取原合同额，避免更正某行实际金额时改动其他行已入账的成本。
+     */
+    public function landedCharges(PurchaseReceipt $receipt): array
+    {
+        $lines = $receipt->items->sortBy('id');
+        $sum = fn (string $field) => $lines->reduce(
+            fn (string $total, $line) => Money::add($total, (string) ($line->{$field} ?? '0')), '0.0000'
+        );
+        $freight = Money::maxZero(Money::sub((string) ($receipt->freight_amount_snapshot ?? '0'), $sum('freight_allocated_amount')));
+        $other = Money::maxZero(Money::sub((string) ($receipt->other_purchase_cost_amount ?? '0'), $sum('other_purchase_cost_amount')));
+        $remainingFreight = $this->currencies->toBase($receipt, $freight);
+        $remainingOther = $this->currencies->toBase($receipt, $other);
+        $weight = $lines->filter(fn ($line) => $line->is_stock_item_snapshot)
+            ->mapWithKeys(fn ($line) => [$line->id => (string) ($line->amount_incl_tax ?? $line->receipt_cost ?? '0')]);
+        $remaining = $weight->reduce(fn (string $total, $value) => Money::add($total, $value), '0.0000');
+        $charges = [];
+        foreach ($lines as $line) {
+            $amount = $weight->get($line->id, '0');
+            $extraFreight = $extraOther = '0.0000';
+            if (Money::compare($amount, '0') > 0) {
+                $extraFreight = CuttingDecimal::share($remainingFreight, $remaining, $amount);
+                $extraOther = CuttingDecimal::share($remainingOther, $remaining, $amount);
+                $remainingFreight = Money::sub($remainingFreight, $extraFreight);
+                $remainingOther = Money::sub($remainingOther, $extraOther);
+                $remaining = Money::sub($remaining, $amount);
+            }
+            $embedded = $this->currencies->toBase($receipt, (string) $line->freight_allocated_amount);
+            $lineOther = Money::add($extraOther, $this->currencies->toBase($receipt, (string) $line->other_purchase_cost_amount));
+            $charges[$line->id] = [
+                'freight' => Money::add($embedded, $extraFreight), 'other' => $lineOther,
+                'additional' => Money::add($extraFreight, $lineOther),
+            ];
+        }
+
+        return $charges;
+    }
+
+    /** 更正含税总额低于原运费时，分项上限为实际入账额，原合同和应付快照保留。 */
+    public static function costBreakdown(string $cost, string $freight, string $other): array
+    {
+        if (Money::compare($other, $cost) > 0) $other = $cost;
+        $gross = Money::sub($cost, $other);
+        if (Money::compare($freight, $gross) > 0) $freight = $gross;
+
+        return [
+            'purchase_amount_snapshot' => Money::sub($gross, $freight),
+            'freight_amount_snapshot' => $freight,
+            'other_purchase_cost_amount_snapshot' => $other,
+        ];
+    }
+
+    public function inventoryBasis(PurchaseReceiptItem $line, ?string $amount = null): string
+    {
+        $receipt = $line->receipt;
+        if ($receipt->settlement_mode === 'replacement_no_charge') {
+            // 替换到货表内金额已是本位币，且不再产生新的应付。
+            return (string) (PurchaseExchangeOrder::query()->where('replacement_receipt_id', $receipt->id)
+                ->value('replacement_inventory_cost') ?? $line->receipt_cost);
+        }
+
+        $charges = $this->landedCharges($receipt);
+        return Money::add($this->currencies->toBase($receipt, $amount ?? $line->effectiveAmount()), $charges[$line->id]['additional']);
     }
 
     public function proportionalFacts(PurchaseReceiptItem $source, float $baseQuantity): array
@@ -214,8 +289,9 @@ class PurchaseFinancialFactService
             'return_amount_excl_tax' => $excl,
             'return_tax_amount' => $tax,
             'return_amount_incl_tax' => $incl,
-            'settlement_amount' => $actual,
-            'inventory_cost_amount' => $actual,
+            'settlement_amount' => $source->receipt->settlement_mode === 'replacement_no_charge' ? '0.0000' : $actual,
+            'inventory_cost_amount' => $sourceBase > 0 && bccomp($quantity, '0', 8) > 0
+                ? CuttingDecimal::share($this->inventoryBasis($source), $base, $quantity) : '0.0000',
             'finance_fact_status' => $source->finance_fact_status === 'frozen' ? 'frozen' : 'legacy_unknown',
         ];
     }
@@ -241,7 +317,8 @@ class PurchaseFinancialFactService
         $sum = fn ($rows, string $field) => $rows->reduce(fn (string $total, $row) => Money::add($total, (string) ($row->{$field} ?? 0)), '0.0000');
         $usedAmount = Money::add($sum($returns, 'settlement_amount'), $sum($exchanges, 'original_payable_amount'));
         $remainingQty = bcsub($base, $usedQty, 8);
-        $remainingAmount = Money::sub(Money::settle($source->effectiveAmount()), Money::settle($usedAmount));
+        $payable = $source->receipt->settlement_mode === 'replacement_no_charge' ? '0.0000' : $source->effectiveAmount();
+        $remainingAmount = Money::sub(Money::settle($payable), Money::settle($usedAmount));
         $quantity = $this->decimal($baseQuantity, 8);
         abort_if(Money::compare($remainingAmount, '0') < 0 || bccomp($quantity, '0', 8) <= 0 || bccomp($quantity, $remainingQty, 8) > 0,
             422, '退换货数量或实际金额超过该到货明细剩余可处理范围');
@@ -257,9 +334,10 @@ class PurchaseFinancialFactService
         $unitPrice = Money::normalize(bcdiv($excl, $quantity, 9), 8);
         $this->assertUnitPrice($unitPrice);
         // 换货成本按来源成交价值分配到四位，末份收尽余数；退货正式出库仍以当前库存余额冲回。
-        $returnedValue = bccomp($returnedQty, '0', 8) > 0 ? CuttingDecimal::share($source->effectiveAmount(), $base, $returnedQty) : '0.0000';
+        $basis = $this->inventoryBasis($source);
+        $returnedValue = bccomp($returnedQty, '0', 8) > 0 ? CuttingDecimal::share($basis, $base, $returnedQty) : '0.0000';
         $exchangedValue = $sum($exchanges, 'replacement_inventory_cost');
-        $remainingValue = Money::sub(Money::sub($source->effectiveAmount(), $returnedValue), $exchangedValue);
+        $remainingValue = Money::sub(Money::sub($basis, $returnedValue), $exchangedValue);
         abort_if(Money::compare($remainingValue, '0') < 0, 422, '已退换货来源成本超过实际成交金额，请核对原单');
         $cost = CuttingDecimal::share($remainingValue, $remainingQty, $quantity);
 

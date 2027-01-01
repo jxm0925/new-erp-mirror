@@ -694,6 +694,16 @@
 .tk-qty { text-align: right; border-bottom: 2rpx solid #e2e8f0; min-width: 160rpx; }
 .tk-dlv { padding: 14rpx 0; border-bottom: 1rpx solid #f1f5f9; }
 .tk-dlv:last-of-type { border-bottom: 0; }
+.tk-dlv .mt-kv .k {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow-wrap: anywhere;
+}
+.tk-dlv-trace {
+  margin: 12rpx 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .tk-dlv-ops { display: flex; gap: 40rpx; margin-top: 12rpx; }
 
 .ct-step { display: flex; align-items: center; gap: 12rpx; }

@@ -91,7 +91,7 @@ abstract class InitialTableMigration extends Migration
         return static::inspectBaseline($connection, null, $this);
     }
 
-    private static function inspectBaseline(Connection $connection, ?self $owner = null, ?self $newOwner = null): array
+    private static function inspectBaseline(Connection $connection, ?self $owner = null, ?self $newOwner = null, ?string $indexOwner = null): array
     {
         if ($connection->pretending()) {
             throw new RuntimeException('Read-only preflight requires actual metadata, not pretend results.');
@@ -134,7 +134,9 @@ abstract class InitialTableMigration extends Migration
         }
         $canonical = array_flip($manifest['tables']);
         $legacy = $manifest['legacy_migrations'];
-        $unknownRecords = array_diff(array_keys($records), array_merge(array_keys($canonical), array_keys($legacy)));
+        $indexMigrations = $manifest['index_migrations'];
+        $columnMigrations = $manifest['column_migrations'] ?? [];
+        $unknownRecords = array_diff(array_keys($records), array_keys($canonical), array_keys($legacy), array_keys($indexMigrations), array_keys($columnMigrations));
         if ($unknownRecords) {
             throw new RuntimeException('Unknown migration ledger entries: '.implode(', ', $unknownRecords));
         }
@@ -148,6 +150,13 @@ abstract class InitialTableMigration extends Migration
             }
         }
 
+        // 只应用账本中已登记的列变更。新库仍先按初始定义建表，再依次执行增量迁移。
+        $columnChanges = static::recordedColumnChanges($columnMigrations, array_keys($records));
+        foreach ($columnChanges as $table => $columns) {
+            if (!isset($definitions[$table], $tables[$table])) {
+                throw new RuntimeException('Missing table for recorded column migration: '.$table);
+            }
+        }
         $present = array_intersect_key($tables, $definitions);
         $missing = array_diff_key($definitions, $present);
         $establishedExtension = false;
@@ -179,6 +188,19 @@ abstract class InitialTableMigration extends Migration
             || static::normalizeSql($definitions[$owner::TABLE]::CREATE_SQL) !== static::normalizeSql($owner::CREATE_SQL))) {
             throw new RuntimeException('Legacy compatibility owner differs from the canonical manifest.');
         }
+        // 扩展表可能和后续索引一起上线。只有升级入口能接纳尚未登记的指定普通索引缺口，
+        // 已登记的索引、普通 preflight、字段、唯一约束和历史账本仍须严格匹配。
+        $allowedGaps = [];
+        if ($indexOwner !== null || $establishedExtension) {
+            foreach (array_diff_key($indexMigrations, $records) as $name => $indexes) {
+                if ($indexOwner !== null && $name !== $indexOwner) continue;
+                foreach ($indexes as $table => $keys) {
+                    foreach ($keys as $key => $columns) {
+                        $allowedGaps[$table][] = static::indexClause($key, $columns);
+                    }
+                }
+            }
+        }
         // 必须先核对所有表再允许首张表建表，不能一边修复一边发现后面的漂移。
         foreach ($present as $table => $_) {
             $actual = static::showCreate($connection, $table);
@@ -191,6 +213,21 @@ abstract class InitialTableMigration extends Migration
                     throw new RuntimeException('Recorded initial migration lost its unique index; refusing compatibility repair.');
                 }
                 $pendingLegacyIndex = true;
+            } elseif (isset($allowedGaps[$table]) || isset($columnChanges[$table])) {
+                $sql = $definitions[$table]->expectedSql($version, $columnChanges[$table] ?? []);
+                $expected = static::fingerprint($sql);
+                $found = static::fingerprint($actual);
+                foreach ($allowedGaps[$table] ?? [] as $clause) {
+                    $key = implode(' ', static::tokens($clause));
+                    if (!in_array($key, $expected['constraints'], true)) {
+                        throw new RuntimeException('Index is not in canonical CREATE: '.$table.' '.$key);
+                    }
+                    if (!in_array($key, $found['constraints'], true)) $found['constraints'][] = $key;
+                }
+                sort($found['constraints']);
+                if ($found !== $expected) {
+                    throw new RuntimeException('Schema drift outside registered migration definitions in '.$table);
+                }
             } else {
                 $definitions[$table]->assertEquivalent($actual, $version);
             }
@@ -223,6 +260,90 @@ abstract class InitialTableMigration extends Migration
             'recorded' => array_keys($records),
             'warnings' => $warnings,
         ];
+    }
+
+    private static function indexClause(string $key, array $columns): string
+    {
+        if (!$columns || count($columns) !== count(array_unique($columns))) {
+            throw new RuntimeException('Invalid index columns: '.$key);
+        }
+        return 'KEY '.static::quoteIdentifier($key).' ('.implode(',', array_map(static::quoteIdentifier(...), $columns)).')';
+    }
+
+    /** 仅受理清单列出的索引升级，先核对整库，再用同一 PDO 短等待执行，失败可按表重入。 */
+    final protected function installIndexes(string $migration, callable $existingIndexes): void
+    {
+        $connection = $this->databaseConnection();
+        if ($connection->pretending()) return;
+        $manifest = static::baseline();
+        $indexes = $manifest['index_migrations'][$migration] ?? throw new RuntimeException('Unknown index migration: '.$migration);
+        $pdo = $connection->getPdo();
+        $plan = static::inspectBaseline($connection, indexOwner: $migration);
+        static::assertSameSession($connection, $pdo);
+        if ($plan['mode'] === 'fresh') {
+            // 新库按文件名顺序执行，只有排在本次索引之后、尚未登记的扩展表可以缺席。
+            // 已建表必须全部登记，不能把丢表或残缺账本当作正常的建库进度。
+            $definitions = static::definitions();
+            foreach ($plan['missing'] as $table) {
+                $owner = $manifest['tables'][$table];
+                if (!$definitions[$table]::ESTABLISHED_EXTENSION || $owner <= $migration || in_array($owner, $plan['recorded'], true)) {
+                    throw new RuntimeException('Unexpected missing table during fresh index migration: '.$table);
+                }
+            }
+            $presentOwners = array_intersect_key($manifest['tables'], array_flip($plan['tables']));
+            if (array_diff($presentOwners, $plan['recorded']) || array_diff(array_keys($indexes), $plan['tables'])) {
+                throw new RuntimeException('Fresh index migration requires all present tables recorded and all index targets present.');
+            }
+        } elseif ($plan['mode'] !== 'existing' || $plan['missing']) {
+            throw new RuntimeException('Index migration requires a complete existing baseline.');
+        }
+        $statements = [];
+        foreach ($indexes as $table => $keys) {
+            $existing = $existingIndexes($connection, $table, $keys);
+            $add = [];
+            foreach ($keys as $key => $columns) {
+                foreach ($existing as $parts) {
+                    if (array_slice($parts, 0, count($columns)) === $columns) continue 2;
+                }
+                $add[] = 'ADD '.static::indexClause($key, $columns);
+            }
+            // 同表合并建索引，只允许在线添加普通二级索引，不降级到复制整表或阻塞写入。
+            if ($add) $statements[] = 'ALTER TABLE '.static::quoteIdentifier($table).' '.implode(', ', $add).', ALGORITHM=INPLACE, LOCK=NONE';
+        }
+        static::assertSameSession($connection, $pdo);
+        // 新库索引必须已由 CREATE 建好。即使有相同左前缀的索引，也必须通过无缺口豁免的严格复检。
+        if ($statements === []) {
+            static::preflight($connection);
+            static::assertSameSession($connection, $pdo);
+            return;
+        }
+        if ($plan['mode'] === 'fresh') {
+            throw new RuntimeException('Fresh index migration cannot alter initial tables.');
+        }
+        $original = $pdo->query('SELECT @@SESSION.lock_wait_timeout')->fetchColumn();
+        if (!ctype_digit((string) $original) || (int) $original < 1 || (int) $original > 31536000) {
+            throw new RuntimeException('Cannot determine original lock_wait_timeout.');
+        }
+        if (self::$plans !== null) unset(self::$plans[$connection]);
+        try {
+            static::execute($pdo, 'SET SESSION lock_wait_timeout = '.min(5, (int) $original));
+            foreach ($statements as $sql) {
+                static::assertSameSession($connection, $pdo);
+                if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== $plan['database']) {
+                    throw new RuntimeException('Database changed after index preflight.');
+                }
+                static::execute($pdo, $sql);
+            }
+        } finally {
+            try {
+                static::execute($pdo, 'SET SESSION lock_wait_timeout = '.(int) $original);
+            } catch (Throwable $failure) {
+                static::discardSession($connection, $pdo);
+                throw new RuntimeException('Failed to restore lock_wait_timeout; unsafe connection disconnected.', 0, $failure);
+            }
+        }
+        static::preflight($connection);
+        static::assertSameSession($connection, $pdo);
     }
 
     public function up(): void
@@ -562,6 +683,36 @@ abstract class InitialTableMigration extends Migration
         return $additions ? substr($sql, 0, $closingOffset).', '.implode(', ', $additions).substr($sql, $closingOffset) : $sql;
     }
 
+    /** 同一张表可多次升级。预检和只读核验按清单顺序累加，防止后一次覆盖前一次（如发货作业能力和计件）。 */
+    public static function recordedColumnChanges(array $migrations, array $applied): array
+    {
+        $changes = [];
+        foreach (array_intersect_key($migrations, array_flip($applied)) as $migration) {
+            foreach ($migration as $table => $columns) {
+                $changes[$table] = array_merge($changes[$table] ?? [], $columns);
+            }
+        }
+        return $changes;
+    }
+
+    private function expectedSql(string $version, array $changes): string
+    {
+        $sql = $this->createSql($version);
+        foreach ($changes as $change) {
+            if (is_string($change)) {
+                [, , , $end] = static::parts($sql);
+                $sql = substr_replace($sql, ', '.$change, $end, 0);
+                continue;
+            }
+            // MODIFY 与 AFTER 必须精确命中原始列定义，只改期望 SQL，实际库仍逐列逐约束严格比较。
+            $sql = str_replace($change['replace'], implode(', ', $change['with']), $sql, $count);
+            if ($count !== 1) {
+                throw new RuntimeException('Column migration does not match a unique definition in '.static::TABLE);
+            }
+        }
+        return $sql;
+    }
+
     public function assertEquivalent(string $actualSql, string $version): void
     {
         $differences = $this->schemaDifferences($actualSql, $version);
@@ -571,9 +722,9 @@ abstract class InitialTableMigration extends Migration
     }
 
     /** 只读纯比较；既有库缺高版本 CHECK 也必须拒绝，不偷偷 ALTER。 */
-    public function schemaDifferences(string $actualSql, string $version): array
+    public function schemaDifferences(string $actualSql, string $version, array $columnChanges = []): array
     {
-        $expected = static::fingerprint($this->createSql($version));
+        $expected = static::fingerprint($this->expectedSql($version, $columnChanges));
         $actual = static::fingerprint($actualSql);
         $differences = [];
         foreach (['header', 'columns', 'constraints', 'options', 'checks'] as $part) {

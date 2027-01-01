@@ -30,8 +30,9 @@ class SalesCustomerOrderDetailsService
     }
 
     /** 未补录地区时保留旧单原文供参考，不能将整段原文当作已拆出的街道门牌。 */
-    public function shippingAddress(?int $regionId, string $detail, ?string $legacyFullAddress = null): array
-    {
+    public function shippingAddress(
+        ?int $regionId, string $detail, ?string $legacyFullAddress = null, ?int $existingRegionId = null,
+    ): array {
         $detail = trim($detail);
         if (!$regionId) {
             return [
@@ -41,7 +42,7 @@ class SalesCustomerOrderDetailsService
             ];
         }
         try {
-            $fields = app(CustomerRegionService::class)->address($regionId, $detail);
+            $fields = app(CustomerRegionService::class)->address($regionId, $detail, $existingRegionId);
         } catch (ValidationException $exception) {
             throw ValidationException::withMessages(['shipping_region_id' => $exception->getMessage()]);
         }

@@ -2,7 +2,7 @@
 
 namespace App\Services\Erp;
 
-use App\Models\Erp\{Item, ItemCategory, Location, Product, Sku, Warehouse};
+use App\Models\Erp\{Item, ItemCategory, Location, Product, Sku, Unit, Warehouse};
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +11,103 @@ use Illuminate\Validation\ValidationException;
 
 class MasterDataApplicationService
 {
+    private const UNIT_LOCK_REASON = '该计量单位已被物料、BOM、库存或开料记录引用，禁止修改下料物理角色或换算因子，请新建单位';
+
+    // 包括停用、软删除与历史单据。实物、开料投料通过 item_id 和流水明细引用单位；
+    // 制造模块的 unit_id 多数是工单设备 ID，不能据此误锁计量单位。
+    private const UNIT_REFERENCES = [
+        'erp_items' => ['unit_id'], 'erp_bom_items' => ['unit_id'],
+        'erp_item_purchase_conversions' => ['purchase_unit_id', 'base_unit_id'],
+        'erp_inventory_balances' => ['unit_id'], 'erp_inventory_transaction_items' => ['unit_id'],
+        'erp_inventory_location_balances' => ['unit_id'], 'erp_inventory_quality_events' => ['unit_id'],
+        'erp_inventory_adjustment_items' => ['unit_id'], 'erp_inventory_stocktake_lines' => ['unit_id'],
+        'erp_inventory_transfer_lines' => ['unit_id'], 'erp_item_supplier_prices' => ['unit_id'],
+        'erp_purchase_order_items' => ['purchase_unit_id', 'base_unit_id'],
+        'erp_purchase_receipt_items' => ['purchase_unit_id', 'base_unit_id'],
+        'erp_purchase_plan_items' => ['unit_id'], 'erp_purchase_request_items' => ['unit_id'],
+        'erp_purchase_price_histories' => ['unit_id', 'base_unit_id'],
+        'erp_purchase_return_items' => ['return_unit_id', 'base_unit_id'],
+        'erp_products' => ['unit_id'], 'erp_skus' => ['sales_unit_id'], 'erp_sku_item_relations' => ['unit_id'],
+        'erp_sales_order_fulfillments' => ['sales_unit_id', 'base_unit_id'],
+        'erp_sales_order_lines' => ['item_base_unit_id', 'unit_id'],
+        'erp_sales_return_items' => ['base_unit_id'], 'erp_sales_return_receipt_items' => ['base_unit_id'],
+        'erp_sales_shipment_lines' => ['unit_id'], 'erp_shipment_packing_materials' => ['unit_id'],
+        'erp_aftersales_reship_items' => ['unit_id'], 'erp_unit_conversions' => ['source_unit_id', 'target_unit_id'],
+        'erp_units' => ['standard_unit_id'],
+    ];
+
+    private function referencedUnits(array $ids, bool $lock = false): array
+    {
+        if (!$ids) return [];
+        // 按当前页一次查询，避免逐条枚举所有引用表。更新时在父行锁内使用当前读复核。
+        $query = DB::table('erp_units as u')->whereIn('u.id', $ids);
+        $query->where(function ($q) use ($lock) {
+            foreach (self::UNIT_REFERENCES as $table => $columns) {
+                foreach ($columns as $column) {
+                    $q->orWhereExists(function ($ref) use ($table, $column, $lock) {
+                        $ref->selectRaw('1')->from($table.' as r')->whereColumn('r.'.$column, 'u.id');
+                        if ($lock) $ref->sharedLock();
+                    });
+                }
+            }
+            // 冻结的批次/开料行也可能仍指向旧库存单位，不能只查当前物料关系。
+            foreach (['erp_mfg_cutting_batches' => 'input_lines', 'erp_mfg_cutting_runs' => 'lines'] as $table => $json) {
+                $field = $json === 'lines' ? 'stock_unit_id' : 'unit_id';
+                $q->orWhereExists(function ($ref) use ($table, $json, $field, $lock) {
+                    $ref->selectRaw('1')->from($table)->whereRaw("JSON_CONTAINS(JSON_EXTRACT(`$json`, '$[*].$field'), CAST(u.id AS JSON))");
+                    if ($lock) $ref->sharedLock();
+                });
+            }
+        });
+        return $query->pluck('u.id')->all();
+    }
+
+    public function exposeCuttingLocks(iterable $units): void
+    {
+        $units = collect($units);
+        $references = array_flip($this->referencedUnits($units->pluck('id')->all()));
+        foreach ($units as $unit) {
+            $locked = isset($references[$unit->id]);
+            $unit->setAttribute('cutting_role_locked', $locked);
+            $unit->setAttribute('cutting_role_lock_reason', $locked ? self::UNIT_LOCK_REASON : null);
+        }
+    }
+
+    private function cuttingUnitData(array $data, ?Unit $unit = null): array
+    {
+        if (!$unit && !array_key_exists('cutting_measure_role', $data)) {
+            // 旧表单、旧导入未传角色时按标准码初始化，保证入库后的前后端都读到同一个值。
+            [$role, $factor] = Unit::STANDARD_CUTTING_UNITS[strtoupper(trim((string) ($data['unit_code'] ?? '')))] ?? ['none', null];
+            $data += ['cutting_measure_role' => $role, 'cutting_metric_factor' => $factor];
+        }
+        $role = array_key_exists('cutting_measure_role', $data) ? $data['cutting_measure_role'] : ($unit?->cutting_measure_role ?? 'none');
+        if (!in_array($role, Unit::CUTTING_ROLES, true)) {
+            throw ValidationException::withMessages(['cutting_measure_role' => '请选择有效的下料物理角色。']);
+        }
+        $factor = array_key_exists('cutting_metric_factor', $data) ? $data['cutting_metric_factor'] : $unit?->cutting_metric_factor;
+        $changed = $unit && $role !== $unit->cutting_measure_role;
+        if (is_float($factor) && is_finite($factor)) {
+            $decimal = sprintf('%.8F', $factor);
+            if ((float) $decimal === $factor) $factor = $decimal;
+        }
+        $valid = (is_string($factor) || is_int($factor)) && preg_match('/^\d{1,10}(?:\.\d{1,8})?$/D', (string) $factor)
+            && bccomp((string) $factor, '0', 8) > 0;
+        $oldFactor = $unit?->cutting_metric_factor;
+        $factorChanged = $oldFactor === null
+            ? $factor !== null
+            : !$valid || bccomp((string) $factor, $oldFactor, 8) !== 0;
+        if ($unit && ($changed || $factorChanged) && $this->referencedUnits([$unit->id], true)) {
+            throw ValidationException::withMessages(['cutting_measure_role' => self::UNIT_LOCK_REASON]);
+        }
+        $measure = in_array($role, ['length_measure', 'area_measure'], true);
+        if ($measure && (!$valid || ($changed && !array_key_exists('cutting_metric_factor', $data)))) {
+            throw ValidationException::withMessages(['cutting_metric_factor' => '长度或面积计量必须填写正数折合基准因子，最多 8 位小数。']);
+        }
+        $data['cutting_measure_role'] = $role;
+        $data['cutting_metric_factor'] = $measure ? bcadd((string) $factor, '0', 8) : null;
+        return $data;
+    }
+
     public function __construct(
         private readonly DocumentNumberService $numbers,
         private readonly SupplierCapabilityService $supplierCapabilities,
@@ -18,17 +115,56 @@ class MasterDataApplicationService
     ) {
     }
 
+    private function validatePhysicalUnit(array $data, ?Item $item = null): void
+    {
+        if (($data['material_management_mode'] ?? $item?->materialManagementMode()) !== 'physical') return;
+        $mode = $data['cutting_mode'] ?? $item?->cuttingMode();
+        $unitId = (int) ($data['unit_id'] ?? $item?->unit_id);
+        if ($item && $item->materialManagementMode() === 'physical' && $mode === $item->cuttingMode()
+            && $unitId === (int) $item->unit_id) return;
+
+        // 建立首次物料引用后单位即锁定。提前防止按重量采购的实物把采购单位误选为库存基本单位。
+        $unit = Unit::query()->whereKey($unitId)->where('status', 'enabled')->sharedLock()->first();
+        $unit = app(UnitConversionDomainService::class)->canonicalUnit($unit);
+        $valid = match ($mode) {
+            'sheet' => $unit?->isAreaPiece() || $unit?->isAreaMeasure(),
+            'length' => $unit?->isLengthPiece() || $unit?->isLengthMeasure(),
+            default => false,
+        };
+        if (!$valid) {
+            throw ValidationException::withMessages(['unit_id' => '逐件实物管理的板材须选择面积计量或定尺板片，管材须选择长度计量或定长件数。按重量采购请另维护采购换算。']);
+        }
+    }
+
+    /** 先共享锁定字典再锁档案，防止校验后字典被删除。只有锁定行的原值可保留停用码。 */
+    private function validateStorageType(string $entity, array $data, ?Model $record = null): ?Model
+    {
+        $settings = app(SystemSettingService::class);
+        [$field, $label, $rows] = $entity === 'warehouses'
+            ? ['warehouse_type', '仓库类型', $settings->warehouseTypes(true)]
+            : ['location_purpose', '库位用途', $settings->locationPurposes(true)];
+        if ($record) $record = $record->newQuery()->lockForUpdate()->findOrFail($record->getKey());
+        $value = array_key_exists($field, $data) ? $data[$field] : ($record?->{$field} ?? 'general');
+        if ((!$record || $value !== $record->{$field}) && !in_array($value, array_column($rows, 'code'), true)) {
+            throw ValidationException::withMessages([$field => "请选择已启用的{$label}。"]);
+        }
+        return $record;
+    }
+
     public function create(string $entity, string $modelClass, array $data, ?int $operatorLegacyId): Model
     {
         if ($entity === 'skus') return app(SkuAggregateApplicationService::class)->save(null, $data, $this->skuOperator($operatorLegacyId));
         return DB::transaction(function () use ($entity, $modelClass, $data, $operatorLegacyId) {
+            if ($entity === 'units') $data = $this->cuttingUnitData($data);
             if ($entity === 'categories') $data = $this->productCategoryData($data);
             if ($entity === 'products') $this->assertProductData($data);
+            if (in_array($entity, ['warehouses', 'locations'], true)) $this->validateStorageType($entity, $data);
             if ($entity === 'warehouses') {
                 $data = $this->warehouseScopeData($data);
                 $data = $this->warehouseManagerData($data);
             }
             if ($entity === 'items') $data = $this->itemScopes->prepareItem($data);
+            if ($entity === 'items') $this->validatePhysicalUnit($data);
             if ($entity === 'items') $this->assertItemCategory($data['category_id'] ?? null, false);
             if ($entity === 'items') $this->assertManufacturingStrategy($data);
             $categoryIds = $data['category_ids'] ?? [];
@@ -83,6 +219,11 @@ class MasterDataApplicationService
     {
         if ($record instanceof Sku) return app(SkuAggregateApplicationService::class)->save((int) $record->id, $data, $this->skuOperator($operatorLegacyId));
         return DB::transaction(function () use ($entity, $record, $data, $operatorLegacyId, $managementContext) {
+            if ($record instanceof Unit) {
+                $record = Unit::query()->lockForUpdate()->findOrFail($record->getKey());
+                unset($data['unit_code']);
+                $data = $this->cuttingUnitData($data, $record);
+            }
             if ($entity === 'categories') {
                 $all = $this->lockedProductCategories();
                 $record = $all->find($record->getKey());
@@ -105,8 +246,10 @@ class MasterDataApplicationService
             }
             $oldManager = null;
             $oldWarehouseScope = null;
+            if (in_array($entity, ['warehouses', 'locations'], true)) {
+                $record = $this->validateStorageType($entity, $data, $record);
+            }
             if ($entity === 'warehouses') {
-                $record = $record->newQuery()->lockForUpdate()->findOrFail($record->getKey());
                 $oldWarehouseScope = $record->management_scope;
                 $data = $this->warehouseScopeData($data, $record);
                 $oldManager = ['manager_user_id' => $record->manager_user_id, 'manager' => $record->manager];
@@ -123,7 +266,6 @@ class MasterDataApplicationService
             }
             if ($record instanceof Location && array_key_exists('warehouse_id', $data)
                 && (int) $data['warehouse_id'] !== (int) $record->warehouse_id) {
-                $record = $record->newQuery()->lockForUpdate()->findOrFail($record->getKey());
                 foreach (['erp_inventory_balances', 'erp_inventory_location_balances', 'erp_inventory_transactions',
                     'erp_purchase_receipt_items', 'erp_purchase_receipt_item_allocations', 'erp_inventory_reservations'] as $table) {
                     if (Schema::hasColumn($table, 'location_id') && DB::table($table)->where('location_id', $record->id)->exists()) {
@@ -133,6 +275,7 @@ class MasterDataApplicationService
             }
             if ($entity === 'items') $this->assertItemCategory($data['category_id'] ?? $record->category_id, true);
             if ($entity === 'items') $this->assertItemInventoryIdentityChangeAllowed($record, $data);
+            if ($record instanceof Item) $this->validatePhysicalUnit($data, $record);
             if ($entity === 'items') $this->assertManufacturingStrategy($data, $record);
             $categoryIds = $data['category_ids'] ?? null;
             $expectedCategoryIds = $data['expected_category_ids'] ?? null;
@@ -311,7 +454,7 @@ class MasterDataApplicationService
     private function saveProductOrderConfig(Product $product, array $data): void
     {
         app(ProductOrderConfigService::class)->saveForProduct(
-            (int) $product->id, $data['electric_mode'] ?? null, $data['need_pump_mode'] ?? null
+            (int) $product->id, $data['electric_mode'] ?? null, $data['need_pump_mode'] ?? null, $data['custom_options'] ?? null
         );
     }
 
@@ -337,6 +480,7 @@ class MasterDataApplicationService
         $all ??= $this->lockedProductCategories();
         abort_if(isset($data['category_type']) && $data['category_type'] !== 'product', 422, '此入口只维护商品分类。');
         $data['category_type'] = 'product';
+        $data['is_default_packing_material_category'] = false;
         $parentId = array_key_exists('parent_id', $data) ? $data['parent_id'] : $category?->parent_id;
         $parents = $all->keyBy('id');
         if ($parentId) {
@@ -549,7 +693,13 @@ class MasterDataApplicationService
         $shapeChanged = isset($data['cutting_mode']) && $record->cuttingMode() !== $data['cutting_mode']
             && ($record->materialManagementMode() === 'physical' || ($data['material_management_mode'] ?? null) === 'physical');
         if (! $unitChanged && ! $modeChanged && ! $shapeChanged) return;
-        $itemId = (int) $record->getKey();
+        if ($this->itemBaseUnitLocked((int) $record->getKey(), $unitChanged)) {
+            abort(422, '该物料已存在库存或业务引用，不能直接修改库存基本单位、逐件实物编码管理或实物下料类型。');
+        }
+    }
+
+    public function itemBaseUnitLocked(int $itemId, bool $includeConversions = true): bool
+    {
         $references = [
             ['erp_inventory_balances', 'item_id'],
             ['erp_inventory_location_balances', 'item_id'],
@@ -559,15 +709,14 @@ class MasterDataApplicationService
             ['erp_purchase_receipt_items', 'item_id'],
             ['erp_sales_order_lines', 'item_id'],
             ['erp_material_physicals', 'item_id'],
+            ['erp_mfg_cutting_run_inputs', 'item_id'],
         ];
+        if ($includeConversions) $references[] = ['erp_item_purchase_conversions', 'item_id'];
         foreach ($references as [$table, $column]) {
-            if (DB::table($table)->where($column, $itemId)->exists()) {
-                abort(422, '该物料已存在库存或业务引用，不能直接修改库存基本单位、逐件实物编码管理或实物下料类型。');
-            }
+            if (DB::table($table)->where($column, $itemId)->exists()) return true;
         }
-        if (DB::table('erp_mfg_cutting_batches')->whereJsonContains('input_lines', ['item_id' => $itemId])->exists()) {
-            abort(422, '该物料已有开料记录，不能直接修改库存基本单位或逐件实物编码管理。');
-        }
+        return DB::table('erp_mfg_cutting_batches')->where('item_id', $itemId)
+            ->orWhereJsonContains('input_lines', ['item_id' => $itemId])->exists();
     }
 
     private function skuOperator(?int $operatorId): object
