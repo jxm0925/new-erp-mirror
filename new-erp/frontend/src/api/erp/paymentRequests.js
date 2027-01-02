@@ -3,7 +3,7 @@ import api from './master'
 const base = '/v1/erp/finance/payment-requests'
 const phones = base + '/phone-book'
 const payee = base + '/my-payee'
-const config = base + '/dingtalk/config'
+const config = '/v1/erp/payment-requests/dingtalk/config'
 const financeSettings = '/v1/erp/system/settings/finance'
 
 export const getPaymentRequestMeta = params => api.get(base + '/meta', { params })

@@ -439,7 +439,7 @@ const router = new VueRouter({
     { path: '/system/settings', redirect: '/system/third-party-services' },
     { path: '/system/third-party-services', component: SystemThirdPartyServices, meta: {
       keepAlive: true, viewKeyIgnoredQuery: ['service'], title: '系统配置', module: '系统管理',
-      permission: ['system.third_party_service.view', 'system.third_party_service.manage', 'aftersales.view',
+      permission: ['system.third_party_service.view', 'system.third_party_service.manage', 'aftersales.view', 'attendance.view',
         ...crmSettingsReadPermissions().filter(code => /^crm\.settings\.[a-z_]+\.view$/.test(code))],
       alternatePermissionSets: [
         ['aftersales.handle', 'aftersales.close'],

@@ -3,6 +3,11 @@
     :row="row" :meta="meta" :actions="actions"
     @action="$emit('action', $event)" @close="$emit('close')"
   >
+    <section v-if="ding && row.status === 'pending_approval'" class="pr-cash-card pr-cash-group approval">
+      <span class="pr-pill green">钉钉实时同步</span>
+      <span class="pr-pill amber">待审批</span>
+      <span>钉钉发起的申请请在钉钉中撤销，ERP 会自动实时同步</span>
+    </section>
     <section v-if="row.approval_task_id" class="pr-cash-card pr-cash-group approval">
       <strong>审批进度</strong>
       <span class="pr-pill" :class="approvalTone">{{ approvalStatusText(row.approval_task_status) }}</span>
@@ -107,7 +112,7 @@
       </section>
 
       <section class="pr-cash-card ding-card">
-        <div class="pr-section">钉钉原始审批流转</div>
+        <div class="pr-section">钉钉审批进度</div>
         <ol v-if="ding.approval_flow && ding.approval_flow.length" class="timeline">
           <li v-for="step in ding.approval_flow" :key="step.step_no">
             <div class="ding-step">
@@ -119,12 +124,13 @@
               <span class="pr-pill">{{ step.action_label || step.action_type }}</span>
               <span v-if="step.result_label" class="pr-pill" :class="resultTone(step.result)">{{ step.result_label }}</span>
               <time v-if="step.operated_at">北京时间 {{ step.operated_at }}</time>
+              <time v-else-if="step.result === 'PENDING' && step.task_create_time">待办发起 {{ step.task_create_time }}</time>
             </div>
             <div v-if="step.cc_users && step.cc_users.length" class="pr-hint">抄送给 {{ ccNames(step.cc_users) }}</div>
             <div v-if="step.remark" class="ding-opinion">{{ step.remark }}</div>
           </li>
         </ol>
-        <div v-else class="pr-hint">此单未保存钉钉原始审批记录。</div>
+        <div v-else class="pr-hint">{{ row.status === 'pending_approval' ? '等待钉钉返回审批节点' : '此单未保存钉钉原始审批记录。' }}</div>
       </section>
     </template>
 
@@ -278,7 +284,7 @@ export default {
       return users.map(user => user.operator_name || user.operator_dingtalk_userid || '未知成员').join('、')
     },
     resultTone(result) {
-      return { AGREE: 'green', REFUSE: 'red', REDIRECTED: 'amber' }[result]
+      return { AGREE: 'green', REFUSE: 'red', REFUSED: 'red', REDIRECTED: 'amber', PENDING: 'amber' }[result]
     },
     proofs(refund) {
       // 附件按父单分组，必须再按日志对应的退款 ID 过滤，避免多笔退款的凭证混在一起。

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1\Erp;
 
 use App\Http\Controllers\Controller;
+use App\Services\Erp\Attendance\AttendanceAccessService;
 use App\Services\Erp\AuthContextService;
 use App\Services\Erp\CrmAnalysisProvider;
 use App\Services\Erp\SystemSettingService;
@@ -25,14 +26,23 @@ class ThirdPartyServiceController extends Controller
         [$crm] = SystemSettingService::crmRulesAccess($codes, $super);
         [$sales] = SystemSettingService::salesRulesAccess($codes, $super);
         [$aftersales] = SystemSettingService::aftersalesRulesAccess($codes, $super);
-        abort_unless($finance || $inventory || $crm || $sales || $aftersales, 403, '没有查看服务目录的权限。');
         $all = $super || array_intersect(['system.third_party_service.view', 'system.third_party_service.manage'], $codes);
-        return ['data' => array_values(array_filter($service->catalog(), static fn ($item) => $all
+        $calendar = $all || in_array('attendance.view', $codes, true);
+        abort_unless($calendar || $finance || $inventory || $crm || $sales || $aftersales, 403, '没有查看服务目录的权限。');
+        $items = array_filter($service->catalog(), static fn ($item) => $all
+            || ($calendar && $item['code'] === 'attendance_calendar')
             || ($finance && $item['code'] === 'finance_rules')
             || ($crm && $item['code'] === 'crm_rules')
             || ($sales && $item['code'] === 'sales_rules')
             || ($aftersales && $item['code'] === 'aftersales_rules')
-            || ($inventory && $item['code'] === 'inventory')))];
+            || ($inventory && $item['code'] === 'inventory'));
+        foreach ($items as $index => $item) {
+            if ($item['code'] === 'attendance_calendar') {
+                $items[$index]['can_manage'] = app(AttendanceAccessService::class)->canManageCalendarSettings($actor);
+            }
+        }
+
+        return ['data' => array_values($items)];
     }
 
     public function showAliyunOss(Request $request, ThirdPartyServiceConfigService $service)

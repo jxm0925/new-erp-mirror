@@ -10,7 +10,9 @@
               第三方服务 {{ enabledServiceCount }}/{{ services.length }} 已启用
             </span>
             <span v-if="baseItems.length" class="head-tag">系统配置 {{ baseItems.length }} 项</span>
-            <span v-if="activePanel && !canManage && !baseComponent" class="head-tag">只读</span>
+            <span v-if="activePanel && !canManage && !baseComponent" class="head-tag">
+              {{ activePanel === 'dingtalk' ? '连接与考勤只读' : '只读' }}
+            </span>
           </div>
           <p>集中管理外部第三方服务接入与 ERP 内部业务规则、字典及基础设置</p>
         </div>
@@ -65,7 +67,8 @@
       <!-- 右侧配置工作区 -->
       <section class="service-workspace">
         <keep-alive>
-          <component v-if="baseComponent" :is="baseComponent" :key="activeService" ref="basePanel" />
+          <component v-if="baseComponent" :is="baseComponent" :key="activeService" ref="basePanel"
+            @select-service="selectService" />
         </keep-alive>
         <section v-if="activePanel === 'ai' && aiEmpty" class="workspace-card">
           <div class="workspace-head">
@@ -92,7 +95,9 @@
           v-if="canViewServices"
           ref="dingtalk"
           v-show="activePanel === 'dingtalk'"
+          :active="activePanel === 'dingtalk'"
           :can-manage="canManage"
+          @select-service="selectService"
           @state="dingtalkStatus = $event"
         />
 
@@ -692,6 +697,7 @@
 </template>
 
 <script>
+import VueRouter from 'vue-router'
 import { createTabRefreshMixin } from '@/mixins/tabRefresh'
 import CrmAiProviderSettings from '@/components/system/CrmAiProviderSettings.vue'
 import SsoMappingSettings from './SsoMappingSettings.vue'
@@ -703,12 +709,15 @@ import AftersalesRuleSettings from './AftersalesRuleSettings.vue'
 import InventoryDictSettings from './InventoryDictSettings.vue'
 import PaymentBaseSettings from '@/views/erp/finance/paymentRequest/PaymentBaseSettings.vue'
 import DingTalkSettings from './DingTalkSettings.vue'
+import AttendanceCalendarSettings from './AttendanceCalendarSettings.vue'
 import SecretDecryptDialog from '@/components/system/SecretDecryptDialog.vue'
 import { copyPlainText } from '@/utils/clipboard'
 import { getServiceCatalog, getAliyunOssConfig, saveAliyunOssConfig, rotateAliyunOssSecret, checkAliyunOssConnection, decryptAliyunOssSecret } from '../../../api/erp/thirdPartyService'
 
 // 目录和可见范围以服务端为准。仅补充面板内可搜索的业务词，不预置条数或启用状态。
 const panelDetails = {
+  dingtalk: '考勤 · 报销付款 · Stream',
+  attendance_calendar: '冬夏令时 · 休假',
   brand: '名称 · 域名',
   sso: '登录组 · 角色',
   finance_rules: '税率 · 限额',
@@ -721,7 +730,8 @@ const panelDetails = {
 const searchTerms = {
   ai: '第三方服务 外部接入 厂商 识图 DeepSeek 千问',
   oss: '第三方服务 外部接入 对象存储 附件 图片 图纸 Bucket',
-  dingtalk: '第三方服务 外部接入 考勤 审批 员工映射 绑定',
+  dingtalk: '第三方服务 外部接入 考勤 审批 模板 员工映射 绑定 连接 凭据 密钥 报销 付款 Stream 实时同步',
+  attendance_calendar: '作息 节假日 休假 法定假日 放假 调休 冬夏令时 工时 周休 单休 双休 大小周 值班 排班',
   brand: '系统名称 简称 媒体域名 公司名 公司显示名',
   sso: '权限组 默认角色 部门负责人 销售员',
   finance_rules: '发票 含税上限 采购 收款 付款 过账 流水 账户类型 手续费类型',
@@ -925,6 +935,7 @@ export default {
     },
     baseComponent() {
       return {
+        attendance_calendar: AttendanceCalendarSettings,
         brand: BrandSettings,
         finance: PaymentBaseSettings,
         finance_rules: FinanceRuleSettings,
@@ -952,7 +963,7 @@ export default {
         const { configured, enabled, subText, error } = status[item.panel] || {}
         const state = error ? 'idle' : enabled ? 'active' : configured ? 'paused' : 'idle'
         return {
-          ...item, enabled: enabled && !error, subText,
+          ...item, enabled: enabled && !error, subText, detail: panelDetails[item.panel],
           statusText: error ? '加载失败' : enabled ? '已启用' : configured ? '未启用' : '未配置',
           dotClass: `dot-${state}`,
           badgeClass: `badge-${state}`
@@ -997,6 +1008,19 @@ export default {
     this.loadCatalog()
     if (this.canViewServices) this.loadOss()
   },
+  beforeRouteUpdate(to, from, next) {
+    if (to.query.service === from.query.service) return next()
+    this.leavePanel(next)
+  },
+  beforeRouteLeave(to, from, next) {
+    this.leavePanel(next)
+  },
+  mounted() {
+    window.addEventListener('beforeunload', this.confirmClose)
+  },
+  beforeDestroy() {
+    window.removeEventListener('beforeunload', this.confirmClose)
+  },
   watch: {
     aiStatus() {
       if (this.aiConfigured) this.creatingAiProvider = false
@@ -1010,6 +1034,20 @@ export default {
     }
   },
   methods: {
+    currentGuard() {
+      if (this.activePanel === 'attendance_calendar') return this.$refs.basePanel
+      if (this.activePanel === 'dingtalk') return this.$refs.dingtalk
+    },
+    confirmClose(event) {
+      if (!this.currentGuard()?.hasDraft()) return
+      event.preventDefault()
+      event.returnValue = ''
+    },
+    async leavePanel(next) {
+      const panel = this.currentGuard()
+      if (panel && !await panel.confirmLeave()) return next(false)
+      next()
+    },
     matchesSearch(item) {
       const words = this.search.trim().toLowerCase()
       if (!words) return true
@@ -1022,7 +1060,9 @@ export default {
     },
     selectService(code) {
       if (code === this.activeService) return
-      this.$router.replace({ path: this.$route.path, query: { ...this.$route.query, service: code } })
+      this.$router.replace({ path: this.$route.path, query: { ...this.$route.query, service: code } }).catch(error => {
+        if (!VueRouter.isNavigationFailure(error)) throw error
+      })
     },
     async loadCatalog() {
       if (this.catalogLoading) return
@@ -1122,6 +1162,7 @@ export default {
       if (this.$refs.basePanel) return this.$refs.basePanel.reload()
       if (!this.canViewServices) return this.loadCatalog()
       if (this.$refs.dingtalk.busy) return this.$message.info('钉钉配置处理中，请稍后刷新')
+      if (!await this.$refs.dingtalk.confirmLeave()) return
       this.refreshing = true
       try {
         await Promise.all([this.loadOss(), this.$refs.ai.load(), this.$refs.dingtalk.load()])
@@ -1635,8 +1676,7 @@ export default {
   min-width: 0;
 }
 
-.service-workspace > .ai-workspace,
-.service-workspace > .ding-settings {
+.service-workspace > .ai-workspace {
   border-radius: 10px;
   padding: 18px 20px;
 }
@@ -2177,8 +2217,7 @@ export default {
     padding: 12px 10px 20px;
   }
   .workspace-card,
-  .service-workspace > .ai-workspace,
-  .service-workspace > .ding-settings {
+  .service-workspace > .ai-workspace {
     padding: 14px 14px 10px;
   }
   .form-grid-2,

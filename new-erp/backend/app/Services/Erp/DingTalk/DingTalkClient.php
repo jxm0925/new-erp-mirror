@@ -28,6 +28,7 @@ final class DingTalkClient
     private const PATHS = [
         'departments' => '/topapi/v2/department/listsub',
         'users' => '/topapi/v2/user/list',
+        'user_get' => '/topapi/v2/user/get',
         'admins' => '/topapi/user/listadmin',
         'groups' => '/topapi/attendance/getsimplegroups',
         'group_members' => '/topapi/attendance/group/member/list',
@@ -44,13 +45,30 @@ final class DingTalkClient
     private ?CurlHandler $workflowHandler = null;
     private ?CurlHandler $attendanceGroupHandler = null;
     private array $adminIds = [];
+    private array $departmentNames = [];
 
-    public function __construct(private readonly ?int $expectedVersion = null) {}
+    public function __construct(
+        private readonly ?int $expectedVersion = null,
+        private readonly array $domainVersions = [],
+    ) {}
 
     /** 一次查询可能先后读取打卡、请假和加班。换应用后不能用新企业的凭据发送旧 userid。 */
     public function forVersion(int $version): self
     {
         return new self($version);
+    }
+
+    /** 请求与写入使用同一组锁。调用方不得忽略应用切换导致的凭据变化。 */
+    public function forDomains(array $versions): self
+    {
+        if (!isset($versions['connection'])) throw new \LogicException('缺少钉钉应用连接版本。');
+
+        return new self(domainVersions: $versions);
+    }
+
+    public function forPaymentVersions(int $connectionVersion, int $paymentVersion): self
+    {
+        return $this->forDomains(['connection' => $connectionVersion, 'payment' => $paymentVersion]);
     }
 
     public function testConnection(string $clientId, #[\SensitiveParameter] string $clientSecret, int $timeout = 15): array
@@ -70,10 +88,62 @@ final class DingTalkClient
 
     public function forgetCache(string $clientId): void
     {
-        unset($this->adminIds[$clientId]);
+        unset($this->adminIds[$clientId], $this->departmentNames[$clientId]);
         Cache::forget($this->cacheKey('token', $clientId));
-        Cache::forget($this->cacheKey('directory', $clientId));
+        $this->forgetDirectoryCache($clientId);
         Cache::forget($this->cacheKey('templates', $clientId));
+    }
+
+    public function forgetDirectoryCache(string $clientId): void
+    {
+        Cache::forget($this->cacheKey('directory', $clientId));
+    }
+
+    /** 实时回查不使用通讯录快照。active 仅表示是否激活，不能用来判定离职。 */
+    public function getUserDetail(string $userid): ?array
+    {
+        $userid = $this->userIds([$userid])[0];
+        abort_if(mb_strlen($userid) > 128 || preg_match('/\p{Cc}/u', $userid), 422, '钉钉成员标识无效。');
+        $credentials = $this->credentials();
+        $response = $this->read($credentials, 'user_get', ['userid' => $userid, 'language' => 'zh_CN']);
+        if ($response === null) return null;
+
+        $user = $response['result'] ?? null;
+        abort_unless(is_array($user) && ($user['userid'] ?? null) === $userid, 502, '钉钉成员详情缺失或标识不一致，请稍后重试。');
+        $value = static function (string $field) use ($user): ?string {
+            $text = is_string($user[$field] ?? null) ? trim($user[$field]) : '';
+
+            return $text === '' ? null : $text;
+        };
+        $email = filter_var($value('org_email'), FILTER_VALIDATE_EMAIL) ?: filter_var($value('email'), FILTER_VALIDATE_EMAIL);
+        $hired = $user['hired_date'] ?? null;
+        // 只接受毫秒值，避免把秒级时间戳误填成 1970 年的入职日期。
+        $hireDate = (is_int($hired) || is_string($hired)) && preg_match('/^[1-9]\d{10,12}$/D', (string) $hired)
+            ? CarbonImmutable::createFromTimestampMs($hired, self::TIMEZONE)->toDateString() : null;
+
+        $ids = $user['dept_id_list'] ?? [];
+        if (is_string($ids)) $ids = json_decode($ids, true);
+        abort_unless(is_array($ids) && array_is_list($ids), 502, '钉钉成员部门列表格式异常。');
+        $deptIds = $names = [];
+        foreach ($ids as $id) {
+            $deptId = filter_var($id, FILTER_VALIDATE_INT);
+            abort_unless((is_int($id) || is_string($id)) && $deptId > 0, 502, '钉钉成员部门标识无效。');
+            $deptIds[$deptId] = $deptId;
+        }
+        if (array_diff($deptIds, [1])) {
+            $departments = $this->departments($credentials, $deptIds);
+            foreach ($deptIds as $id) {
+                if (isset($departments[$id]) && $departments[$id] !== '根部门') $names[] = $departments[$id];
+            }
+        }
+
+        return [
+            'userid' => $userid, 'unionid' => $value('unionid'), 'name' => $value('name') ?? '',
+            'mobile' => $value('mobile'), 'email' => $email ?: null, 'title' => $value('title'),
+            'active' => filter_var($user['active'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            'dept_id_list' => array_values($deptIds), 'dept_names' => array_values(array_unique($names)),
+            'hired_date' => $hireDate,
+        ];
     }
 
     /** @return list<array{userid:string,unionid:?string,name:string,mobile:?string,title:?string,dept_names:list<string>}> */
@@ -131,8 +201,13 @@ final class DingTalkClient
         return $members;
     }
 
-    private function departments(#[\SensitiveParameter] array $credentials): array
+    private function departments(#[\SensitiveParameter] array $credentials, ?array $requiredIds = null): array
     {
+        // 同批成员复用完整部门树。遇到新部门只重拉一次，无法解析的部门不猜名称；全量通讯录仍强制重拉。
+        $key = $credentials['client_id'];
+        $cached = $this->departmentNames[$key] ?? [];
+        if ($requiredIds !== null && !array_diff($requiredIds, array_keys($cached))) return $cached;
+
         $names = [1 => '根部门'];
         $queue = [1];
         for ($i = 0; $i < count($queue); $i++) {
@@ -148,7 +223,7 @@ final class DingTalkClient
             }
         }
 
-        return $names;
+        return $this->departmentNames[$key] = $names;
     }
 
     /** @return list<array{process_code:string,name:string,updated_at:?string,is_finance_hint:bool}> */
@@ -241,11 +316,15 @@ final class DingTalkClient
     }
 
     /** @return list<string> */
-    public function listProcessInstanceIds(string $processCode, int $startTime, int $endTime, ?array $userIds = null): array
+    public function listProcessInstanceIds(
+        string $processCode, int $startTime, int $endTime, ?array $userIds = null, bool $allStatuses = false,
+    ): array
     {
         // 财务按模板读取，考勤按可见人员读取。空范围不能丢掉筛选后扩大到全公司。
         if ($userIds === []) return [];
         $scope = $userIds === null ? [] : ['userIds' => $this->userIds($userIds)];
+        // 考勤只认已结束的审批。付款跟踪全生命周期，不向网关传状态过滤条件。
+        if (!$allStatuses) $scope['statuses'] = ['COMPLETED'];
         $credentials = $this->credentials();
         $ids = $seen = [];
         $cursor = 0;
@@ -253,7 +332,7 @@ final class DingTalkClient
             $seen[$cursor] = true;
             $response = $this->read($credentials, 'instance_ids', $scope + [
                 'processCode' => $processCode, 'startTime' => $startTime, 'endTime' => $endTime,
-                'statuses' => ['COMPLETED'], 'nextToken' => $cursor, 'maxResults' => 20,
+                'nextToken' => $cursor, 'maxResults' => 20,
             ]);
             $result = $response['result'];
             $list = $result['list'] ?? null;
@@ -615,7 +694,8 @@ final class DingTalkClient
     {
         $credentials = app(DingTalkConfigService::class)->runtimeCredentials();
         abort_unless($credentials, 422, '请先配置并启用钉钉企业应用。');
-        abort_if($this->expectedVersion !== null && $credentials['business_version'] !== $this->expectedVersion,
+        abort_if(($this->expectedVersion !== null && $credentials['business_version'] !== $this->expectedVersion)
+            || array_diff_assoc($this->domainVersions, $credentials['versions']),
             409, '钉钉配置已变更，请刷新后重试。');
 
         return $credentials;
@@ -639,8 +719,9 @@ final class DingTalkClient
         }
     }
 
-    private function exchangeToken(string $id, #[\SensitiveParameter] string $secret, int $timeout): array
-    {
+    private function exchangeToken(
+        string $id, #[\SensitiveParameter] string $secret, int $timeout, ?int $connectionVersion = null,
+    ): array {
         abort_if(trim($id) === '' || trim($secret) === '', 422, '请填写钉钉企业应用的 Client ID 和 Client Secret。');
         [$status, $data] = $this->request('token', ['appKey' => $id, 'appSecret' => $secret], $timeout);
         abort_if($status === 429, 502, '钉钉接口请求过于频繁，请稍后重试。');
@@ -651,10 +732,16 @@ final class DingTalkClient
             && is_string($token) && trim($token) !== '' && $expires > 0,
             502, '钉钉认证失败，请检查企业应用的 Client ID、Client Secret 与应用状态。');
 
+        // 只有运行时凭据携带版本。草稿和手动检测由配置服务在确认凭据归属后单独记录。
+        if ($connectionVersion !== null) {
+            app(DingTalkConfigService::class)->markConnectionVerified($connectionVersion);
+        }
+
         return [$token, $expires];
     }
 
-    private function read(#[\SensitiveParameter] array $credentials, string $operation, array $params): array
+    /** 只有成员详情明确查无此人时返回 null，所有其他接口继续严格报错。 */
+    private function read(#[\SensitiveParameter] array $credentials, string $operation, array $params): ?array
     {
         $id = $credentials['client_id'];
         $key = $this->cacheKey('token', $id);
@@ -664,7 +751,9 @@ final class DingTalkClient
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $token = $this->readCache($key);
             if ($token === null) {
-                [$token, $expires] = $this->exchangeToken($id, $credentials['client_secret'], $timeout);
+                [$token, $expires] = $this->exchangeToken(
+                    $id, $credentials['client_secret'], $timeout, $credentials['connection_version']
+                );
                 Cache::put($key, Crypt::encryptString($token), max(60, $expires - 300));
             }
             [$status, $data] = $this->request($operation, $params, $timeout, $token);
@@ -695,6 +784,21 @@ final class DingTalkClient
                     : in_array($operation, ['templates_visible', 'templates_managed'], true);
                 if ($status === 200 && in_array($code, ['', '0'], true) && is_array($data['result'] ?? null)
                     && $success) return $data;
+            } elseif ($operation === 'user_get') {
+                // 60111 为 UserID 不存在，60121 为找不到该用户。33012 仅表示参数无效。
+                // 单人回查直接影响账号状态，矛盾的成功标志、子错误码、权限和限流错误均不能据以停用。
+                $errcode = $data['errcode'] ?? null;
+                if ($status === 200 && empty($data['code']) && empty($data['sub_code']) && empty($data['subCode'])
+                    && empty($data['subcode']) && is_string($data['errmsg'] ?? '')) {
+                    if (in_array($errcode, [0, '0'], true) && filter_var($data['success'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+                        return $data;
+                    }
+                    if (in_array($errcode, [60111, '60111', 60121, '60121'], true) && !isset($data['result'])
+                        && in_array($data['success'] ?? false, [false, 'false', 0, '0'], true)
+                        && !preg_match('/sub_?code\s*[:=]|权限|未授权|未开通|限流|频繁|令牌|access[_ ]?token|forbidden|permission|qpslimit/i', $message)) {
+                        return null;
+                    }
+                }
             } elseif ($status === 200 && $code === '0' && ($data['success'] ?? true) !== false) {
                 return $data;
             }

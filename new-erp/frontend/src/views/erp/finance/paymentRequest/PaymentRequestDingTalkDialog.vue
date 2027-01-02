@@ -1,5 +1,5 @@
 <template>
-  <el-dialog class="pr-overlay" custom-class="pr-dialog pr-ding" width="960px" append-to-body
+  <el-dialog class="pr-overlay" custom-class="pr-dialog pr-ding erp-dialog-fixed erp-dialog-h-lg" width="960px" append-to-body
     :visible="true" :lock-scroll="false" :close-on-click-modal="false" :before-close="close">
     <div slot="title" class="pr-tools-line">
       <span class="el-dialog__title">同步钉钉报销与付款申请</span>
@@ -20,8 +20,9 @@
       <span>{{ stale || '未能读取钉钉同步配置' }}</span>
       <el-button type="text" icon="el-icon-refresh" @click="read">重新读取配置</el-button>
     </div>
-    <template v-else>
-      <div v-show="tab !== 'base'" class="ding-status pr-tools-line" :class="{ warning: !config.ready }">
+    <template v-if="config">
+      <ding-talk-stream-status v-show="tab !== 'base'" class="ding-stream" :status="config.stream_status" />
+      <div v-show="tab !== 'base' && !stale" class="ding-status pr-tools-line" :class="{ warning: !config.ready }">
         <div v-if="config.ready">
           <strong>已绑定 {{ config.payment_sync.process_codes.length }} 个钉钉审批模板</strong>
           <span v-if="preview && preview.last_synced_at"> · 最近同步 {{ preview.last_synced_at }}</span>
@@ -32,8 +33,9 @@
         <el-button v-else-if="!config.ready && !editing" type="text" @click="tab = 'sync'">同步配置</el-button>
       </div>
 
-      <payment-ding-talk-settings v-show="editing" ref="settings" :key="config.business_version"
-        :settings="config.payment_sync" :dingtalk-enabled="config.dingtalk_enabled" :meta="meta" :busy="!!busy" />
+      <payment-ding-talk-settings v-show="editing" ref="settings" :key="config.payment_version"
+        :active="editing" :connection-version="config.connection_version"
+        :settings="config.payment_sync" :dingtalk-enabled="config.dingtalk_enabled" :meta="meta" :busy="!!busy || !!stale" />
       <div v-show="tab === 'preview'">
         <div class="pr-tools-line">
           <span>拉取最近</span>
@@ -46,9 +48,9 @@
         </div>
         <div v-if="preview && preview.pending" class="pr-tools-line ding-selection">
           <el-checkbox :value="allOnPage" :indeterminate="someOnPage" :disabled="!pending.length || !!busy"
-            @change="togglePage">本页待导入</el-checkbox>
+            @change="togglePage">本页待同步</el-checkbox>
           <el-button v-if="preview.total > preview.per_page" type="text" :disabled="!!busy"
-            @click="selectAll">全选待导入项</el-button>
+            @click="selectAll">全选待同步项</el-button>
           <span class="pr-hint">已选 {{ selected.length }} 笔</span>
           <el-button v-if="selected.length" type="text" :disabled="!!busy" @click="selected = []">清空</el-button>
           <span v-if="busy === 'all'" class="pr-hint">正在核对第 {{ scanningBatch }} 批…</span>
@@ -57,20 +59,20 @@
           <colgroup><col class="ding-id-column" width="24%"><col width="11%"><col><col width="18%"><col width="12%"><col width="12%"></colgroup>
           <thead>
             <tr>
-              <th>审批单号 / 模板 / 付款时间</th><th>申请人</th><th>事由 / 类别 / 收款方</th>
-              <th>付款主体 / 方式</th><th class="amount">金额</th><th>同步状态</th>
+              <th>审批单号 / 模板 / 时间</th><th>申请人</th><th>事由 / 类别 / 收款方</th>
+              <th>付款主体 / 方式</th><th class="amount">金额</th><th>目标状态 / 同步</th>
             </tr>
           </thead>
           <tbody v-if="preview">
             <tr v-for="item in preview.items" :key="item.dingtalk_instance_id">
-              <td data-label="审批单号 / 模板 / 付款时间">
+              <td data-label="审批单号 / 模板 / 时间">
                 <div class="ding-no">
                   <el-checkbox v-if="item.sync_status === 'pending'" v-model="selected" :disabled="!!busy"
                     :label="item.dingtalk_instance_id" :aria-label="'选择 ' + item.dingtalk_instance_id"><span /></el-checkbox>
                   <div>
                     <strong>{{ item.dingtalk_business_id || item.dingtalk_instance_id }}</strong>
                     <small>{{ item.dingtalk_template_name || item.dingtalk_process_code }}</small>
-                    <small>{{ item.paid_at || '—' }}</small>
+                    <small>{{ item.display_time || item.paid_at || '—' }}</small>
                   </div>
                 </div>
               </td>
@@ -86,9 +88,12 @@
                 <div>{{ item.payment_entity || '—' }}<small v-if="item.payment_method">{{ item.payment_method }}</small></div>
               </td>
               <td data-label="金额" class="amount"><strong>{{ item.amount ? money(item.amount, item.currency) : '—' }}</strong></td>
-              <td data-label="同步状态">
+              <td data-label="目标状态 / 同步">
                 <div class="ding-result">
-                  <span v-if="item.sync_status === 'pending'" class="pr-pill green">待导入</span>
+                  <span class="pr-pill" :class="tones[item.target_status]">
+                    {{ item.target_status === 'pending_approval' ? '审批中' : statusLabel(item.target_status) }}
+                  </span>
+                  <span v-if="item.sync_status === 'pending'" class="pr-pill green">待同步</span>
                   <span v-else-if="item.sync_status === 'skipped'" class="pr-pill amber">跳过</span>
                   <span v-else class="pr-pill gray">已同步</span>
                   <span v-if="item.approval_steps_count" class="pr-pill">{{ item.approval_steps_count }} 步审批</span>
@@ -108,13 +113,13 @@
     </template>
 
     <div slot="footer" class="pr-tools-foot">
-      <span class="pr-hint">{{ tab === 'base' ? '修改仅用于后续申请和同步，保留历史单据原文' : '每 15 分钟增量拉取一次，按钉钉实例 ID 去重' }}</span>
+      <span class="pr-hint">{{ tab === 'base' ? '修改仅用于后续申请和同步，保留历史单据原文' : '钉钉 Stream 实时推送（提交即同步审批中，通过后自动转已付款）· 断线重连与每日凌晨自动补漏' }}</span>
       <div class="pr-tools-line">
         <el-button :disabled="writing" @click="close">关闭</el-button>
         <el-button v-if="editing" type="success" :disabled="!!busy || !config || !!stale" :loading="busy === 'save'"
-          @click="save">保存配置</el-button>
+          @click="save">保存付款同步配置</el-button>
         <el-button v-else-if="tab === 'preview'" type="success" :disabled="!canPull || !selected.length" :loading="busy === 'sync'"
-          @click="sync">同步选中新单到台账</el-button>
+          @click="sync">同步选中申请</el-button>
       </div>
     </div>
   </el-dialog>
@@ -122,7 +127,8 @@
 
 <script>
 import { getPaymentDingTalkConfig, updatePaymentDingTalkConfig, syncPaymentDingTalk } from '@/api/erp/paymentRequests'
-import { money } from './payment'
+import { money, tones, statusLabel } from './payment'
+import DingTalkStreamStatus from './DingTalkStreamStatus.vue'
 import PaymentDingTalkSettings from './PaymentDingTalkSettings.vue'
 import PaymentBaseSettings from './PaymentBaseSettings.vue'
 import './paymentTools.css'
@@ -131,12 +137,12 @@ const pendingIds = page => page.items.filter(row => row.sync_status === 'pending
 
 export default {
   name: 'PaymentRequestDingTalkDialog',
-  components: { PaymentDingTalkSettings, PaymentBaseSettings },
+  components: { PaymentDingTalkSettings, PaymentBaseSettings, DingTalkStreamStatus },
   props: { meta: { type: Object, required: true } },
   data() {
     return {
       busy: '', tab: 'preview', baseOpened: false, baseSaving: false, days: 7, config: null, stale: '', preview: null,
-      selected: [], scanningBatch: 0
+      selected: [], scanningBatch: 0, tones
     }
   },
   computed: {
@@ -150,14 +156,43 @@ export default {
     allOnPage() { return !!this.pending.length && this.pending.every(id => this.selected.includes(id)) },
     someOnPage() { return !this.allOnPage && this.pending.some(id => this.selected.includes(id)) }
   },
-  created() { this.read() },
+  created() {
+    this.read()
+    this.timer = setInterval(this.refreshStatus, 15000)
+  },
+  beforeDestroy() { clearInterval(this.timer) },
   methods: {
-    money,
+    money, statusLabel,
+    async refreshStatus() {
+      if (document.hidden || this.busy || this.baseSaving || this.refreshing || this.stale || !this.config) return
+      const current = this.config
+      this.refreshing = true
+      try {
+        const { data } = await getPaymentDingTalkConfig()
+        if (this._isDestroyed || this.busy || this.config !== current) return
+        const latest = data.data
+        current.stream_status = latest.stream_status
+        if (latest.payment_version !== current.payment_version || latest.connection_version !== current.connection_version) {
+          this.reset()
+          // 另一入口可能已保存。草稿继续持有原付款版本，避免把旧内容覆盖到对方的新版本上。
+          if (this.$refs.settings?.dirty && latest.payment_version !== current.payment_version) {
+            this.stale = '付款同步配置已在其他页面修改，请重新读取最新设置。'
+          } else {
+            this.config = latest
+          }
+        }
+      } catch (error) {
+        if (this.config === current) current.stream_status = null
+        if ([401, 403].includes(error.response?.status)) this.$emit('close')
+      } finally {
+        this.refreshing = false
+      }
+    },
     async close() {
       if (this.writing) return false
-      if (this.$refs.base?.dirty) {
+      if (this.$refs.base?.dirty || this.$refs.settings?.dirty) {
         try {
-          await this.$confirm('关闭后将放弃未保存的付款基础配置。', '关闭配置', { type: 'warning' })
+          await this.$confirm('关闭后将放弃未保存的配置。', '关闭配置', { type: 'warning' })
         } catch { return false }
       }
       this.$emit('close')
@@ -187,7 +222,14 @@ export default {
       this.selected = []
     },
     async read() {
+      if (this.busy) return
+      if (this.$refs.settings?.dirty) {
+        try {
+          await this.$confirm('重新读取会放弃未保存的付款同步配置。', '重新读取', { type: 'warning' })
+        } catch { return }
+      }
       this.busy = 'read'
+      this.config = null
       this.reset()
       try {
         const { data } = await getPaymentDingTalkConfig()
@@ -206,7 +248,7 @@ export default {
       if (!payment_sync) return
       this.busy = 'save'
       try {
-        const { data } = await updatePaymentDingTalkConfig({ business_version: this.config.business_version, payment_sync })
+        const { data } = await updatePaymentDingTalkConfig({ payment_version: this.config.payment_version, payment_sync })
         this.config = data.data
         this.reset()
         this.$message.success(data.message)
@@ -268,7 +310,7 @@ export default {
         }
         if (ids.size !== initial.pending || [...this.pending, ...this.selected].some(id => !ids.has(id))) {
           this.reset()
-          return this.$message.warning('待导入单据已变动，请重新拉取预览')
+          return this.$message.warning('待同步单据已变动，请重新拉取预览')
         }
         this.selected = [...ids]
       } catch (error) {
@@ -326,6 +368,17 @@ export default {
 .ding-tabs button.active {
   color: #008b4b;
   border-color: #008b4b;
+}
+.ding-stream {
+  margin-bottom: 10px;
+}
+.pr-tools-foot > .pr-hint {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.pr-tools-foot > .pr-tools-line {
+  margin-left: auto;
+  justify-content: flex-end;
 }
 .ding-status {
   justify-content: space-between;

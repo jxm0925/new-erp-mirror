@@ -409,7 +409,7 @@ final class AttendanceRuleService
                     app(AttendanceScheduleAndLedgerService::class)->recalculateCompanyDates($dates, $actor);
                 }
                 $result = [
-                    'expected_version' => $saved['business_version'], 'affected_dates' => $dates,
+                    'expected_version' => $saved['calendar_version'], 'affected_dates' => $dates,
                     'recalculated' => $recalculate, 'warnings' => $warnings,
                 ];
                 $this->access->log($actor, 'apply_company_day_overrides', $saved['service_id'], $result + [

@@ -63,7 +63,7 @@ final class AttendanceSyncAndEvaluateService
         $selected = array_replace(array_fill_keys(['punches', 'leave', 'overtime', 'approvals'], true), $input);
         unset($selected['user_legacy_ids']);
         abort_unless(array_filter($selected), 422, '请至少选择一种同步内容。');
-        $version = $this->config->activeVersion();
+        $version = $this->config->activeDomainVersions($selected['approvals'] ? ['attendance', 'calendar'] : ['calendar']);
         abort_if($version === null, 422, '请先配置并启用钉钉企业应用。');
 
         return [$selected, $input['user_legacy_ids'] ?? [], $version];
@@ -129,7 +129,7 @@ final class AttendanceSyncAndEvaluateService
         }
 
         // 网络调用、退避均在加锁前完成。写入前再核对配置版本、审批发起人及账号映射，防止换绑期间串人。
-        $client = $this->client->forVersion($version);
+        $client = $this->client->forDomains($version);
         $days = $this->fetchDays($client, $people, $dateFrom, $dateTo, $summary, $progress);
         $approvals = $selected['approvals']
             ? $this->fetchApprovals($client, $people, $dateFrom, $dateTo, $settings['attendance_process_codes'], $summary, $progress)
@@ -157,9 +157,8 @@ final class AttendanceSyncAndEvaluateService
             $result = DB::transaction(function () use ($actor, $staffIds, $departmentLegacyId, $people, $version, $settings, $days,
                 $dateFrom, $dateTo, $approvals, $directory, $summary, $employeeCount, $progress): array {
                 $progress('persist', '正在复核同步范围与员工绑定');
-                $locked = DB::table('erp_third_party_services')->where('service_code', DingTalkConfigService::CODE_DINGTALK)
-                    ->where('category', DingTalkConfigService::CATEGORY_OA)->where('enabled', true)->lockForUpdate()->value('business_version');
-                abort_unless((int) $locked === $version, 409, '钉钉配置已变更，请重新同步。');
+                $locked = $this->config->activeDomainVersions(array_keys($version), lock: true);
+                abort_unless($locked === $version, 409, '钉钉配置已变更，请重新同步。');
                 // 同步规则与同步打卡共用企业应用锁。网络请求期间可能单独刷新了个人画像。
                 $this->profiles->resetCache();
                 $ids = array_column($people, 'user_legacy_id');

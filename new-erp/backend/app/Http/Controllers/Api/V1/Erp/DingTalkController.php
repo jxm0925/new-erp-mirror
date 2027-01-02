@@ -29,7 +29,7 @@ final class DingTalkController extends Controller
 
     public function holidays(Request $request): array
     {
-        $this->authorizeActor($request);
+        $this->authorizeActor($request, 'attendance.view');
         $data = $request->validate(['year' => 'sometimes|integer|between:1901,2099']);
 
         return ['data' => $this->config->holidays((int) ($data['year'] ?? now('Asia/Shanghai')->year))];
@@ -40,6 +40,49 @@ final class DingTalkController extends Controller
         $actor = $this->authorizeActor($request);
 
         return ['message' => '钉钉企业应用配置已保存。', 'data' => $this->config->saveConfig($request->all(), $actor)];
+    }
+
+    public function saveConnection(Request $request): array
+    {
+        $actor = $this->authorizeActor($request);
+
+        return ['message' => '连接设置已保存。', 'data' => $this->config->saveConnection($request->all(), $actor)];
+    }
+
+    public function saveOrgSync(Request $request): array
+    {
+        $actor = $this->authorizeActor($request);
+
+        return ['message' => '通讯录同步设置已保存。', 'data' => $this->config->saveOrgSync($request->all(), $actor)];
+    }
+
+    public function templates(Request $request): array
+    {
+        $this->authorizeActor($request, 'attendance.sync');
+
+        return ['data' => ['items' => $this->config->approvalTemplates($request->query())]];
+    }
+
+    public function saveAttendanceSync(Request $request): array
+    {
+        $actor = $this->authorizeActor($request);
+
+        return ['message' => '考勤同步配置已保存。', 'data' => $this->config->saveAttendanceSync($request->all(), $actor)];
+    }
+
+    public function calendar(Request $request): array
+    {
+        $actor = $this->authorizeActor($request, 'attendance.view');
+
+        return ['data' => $this->config->calendarConfig($actor)];
+    }
+
+    public function saveCalendar(Request $request): array
+    {
+        // 作息允许由具有全公司考勤规则管理权的员工维护，服务在写锁内校验两类管理权限。
+        $actor = $this->activeActor($request);
+
+        return ['message' => '作息与节假日已保存。', 'data' => $this->config->saveCalendar($request->all(), $actor)];
     }
 
     public function rotateSecret(Request $request): array
@@ -133,13 +176,20 @@ final class DingTalkController extends Controller
         ] + ($directory ? ['refresh' => 'sometimes|in:0,1,true,false'] : ['status' => 'sometimes|in:all,bound,unbound,mobile_diff']));
     }
 
-    private function authorizeActor(Request $request): object
+    private function activeActor(Request $request): object
     {
         $actor = $request->attributes->get('erp_user') ?: $this->auth->currentUser($request);
         abort_unless($actor && (int) ($actor->legacy_id ?? 0) > 0 && empty($actor->deleted_at)
             && $this->auth->isActiveUser($actor), 401, '请先登录 ERP。');
+
+        return $actor;
+    }
+
+    private function authorizeActor(Request $request, string ...$readPermissions): object
+    {
+        $actor = $this->activeActor($request);
         $required = $request->isMethod('GET') || $request->isMethod('HEAD')
-            ? ['system.third_party_service.view', 'system.third_party_service.manage']
+            ? ['system.third_party_service.view', 'system.third_party_service.manage', ...$readPermissions]
             : ['system.third_party_service.manage'];
         abort_unless($this->auth->isSuperAdmin($actor) || array_intersect($required, $this->auth->permissionCodes($actor)),
             403, '没有执行第三方服务配置操作的权限。');

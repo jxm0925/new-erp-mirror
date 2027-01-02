@@ -27,10 +27,10 @@ final class DingTalkRuleSyncService
         private readonly AttendanceSyncAndEvaluateService $daily,
     ) {}
 
-    private function authorize(object $actor): int
+    private function authorize(object $actor): array
     {
         abort_unless($this->access->canManageCompanyCalendar($actor), 403, '需要全公司考勤规则管理权限才能同步钉钉考勤规则。');
-        $version = $this->config->activeVersion();
+        $version = $this->config->activeDomainVersions(['calendar']);
         abort_if($version === null, 422, '请先启用钉钉企业应用。');
 
         return $version;
@@ -230,11 +230,11 @@ final class DingTalkRuleSyncService
             'default_from' => $start, 'default_to' => $row->last_day];
     }
 
-    private function plan(int $version): array
+    private function plan(array $version): array
     {
         $today = today(DingTalkClient::TIMEZONE)->toDateString();
         $people = $this->people();
-        [$groups, $users, $warnings] = $this->fetchProfiles($this->client->forVersion($version), $people);
+        [$groups, $users, $warnings] = $this->fetchProfiles($this->client->forDomains($version), $people);
         $this->profiles->resetCache();
         $schedule = $this->companySchedule($groups, $this->config->scheduleConfig(), $warnings);
         $exempt = $rows = $byDept = [];
@@ -285,7 +285,7 @@ final class DingTalkRuleSyncService
             if ($schedule['has_changes'] ? $dept['will_update'] : $without['will_update']) $previewWarnings[] = $message;
         }
         $preview = [
-            'company_version' => $version, 'profiles_version' => $this->profiles->version(), 'synced_at' => $this->profiles->syncedAt(),
+            'company_version' => $version['calendar'], 'profiles_version' => $this->profiles->version(), 'synced_at' => $this->profiles->syncedAt(),
             'groups' => array_values($groups), 'company_schedule' => $schedule, 'departments' => $departments,
             'departments_without_company' => $withoutCompany, 'exempt_users' => $exempt, 'user_profiles' => $rows,
             'user_profiles_summary' => ['total_bound' => count($people), 'checked_count' => count($people) - count($exempt),
@@ -294,7 +294,7 @@ final class DingTalkRuleSyncService
             'warnings' => $previewWarnings,
         ];
         // 预览不存草稿。确认时用实时结果比对，避免确认期间换绑、改班或部门发版后默默套用另一份方案。
-        $preview['preview_token'] = hash('sha256', json_encode([$today, $preview, $users], JSON_THROW_ON_ERROR));
+        $preview['preview_token'] = hash('sha256', json_encode([$today, $version, $preview, $users], JSON_THROW_ON_ERROR));
 
         return compact('preview', 'groups', 'users', 'people');
     }
@@ -347,7 +347,7 @@ final class DingTalkRuleSyncService
     {
         $version = $this->authorize($actor);
         $data = $this->options($payload);
-        abort_if(($data['expected_company_version'] ?? $version) !== $version, 409, '公司作息已变化，请重新拉取。');
+        abort_if(($data['expected_company_version'] ?? $version['calendar']) !== $version['calendar'], 409, '公司作息已变化，请重新拉取。');
         // 仅接收选项和版本号，远端数据始终在获得数据库写锁前重新获取。
         $plan = $this->plan($version);
         $preview = $plan['preview'];
@@ -362,10 +362,10 @@ final class DingTalkRuleSyncService
         $patch = $data['sync_company_schedule'] && $company['has_changes'] ? $company['proposed'] : [];
 
         try {
-            return DB::transaction(function () use ($data, $actor, $plan, $preview, $patch, $departments) {
+            return DB::transaction(function () use ($data, $actor, $plan, $preview, $patch, $departments, $version) {
                 $warnings = $preview['general_warnings'];
                 $this->auth->clearCache();
-                $saved = $this->config->persistSyncedSchedule($preview['company_version'], $patch, $actor,
+                $saved = $this->config->persistSyncedSchedule($version, $patch, $actor,
                     function () use ($data, $patch, &$warnings) {
                         $dates = $patch ? DB::table('erp_attendance_duty_schedules')->where('duty_role', 'secondary')
                             ->distinct()->pluck('duty_date')->all() : [];
@@ -397,7 +397,7 @@ final class DingTalkRuleSyncService
                 $count = $data['recalculate_existing']
                     ? $this->daily->recalculateRange($data['recalculate_from'], $data['recalculate_to'], $actor) : 0;
                 $result = [
-                    'company_updated' => $saved['updated'], 'company_version' => $saved['business_version'],
+                    'company_updated' => $saved['updated'], 'company_version' => $saved['calendar_version'],
                     'departments_updated' => count($updated), 'profiles_updated' => $data['sync_user_profiles'] ? count($ids) : 0,
                     'exempt_count' => count($preview['exempt_users']), 'recalculated_count' => $count,
                     'warnings' => array_values(array_unique($warnings)),

@@ -24,11 +24,14 @@ return Application::configure(basePath: dirname(__DIR__))
         __DIR__.'/../app/Console/Commands',
     ])
     ->withMiddleware(function (Middleware $middleware): void {
+        // 初始密码与管理员设密一样保留首尾空格，避免自动建号后无法用原密码登录。
+        $middleware->trimStrings(except: ['default_password', 'default_password_confirmation']);
         $middleware->append(HandleCors::class);
         $middleware->appendToGroup('api', \App\Http\Middleware\EnsureErpAuthenticated::class);
         $middleware->appendToGroup('api', \App\Http\Middleware\FilterInventoryAmounts::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontFlash(['default_password', 'default_password_confirmation']);
         // OSS 的原始报文可能随 Flysystem 异常链进入日志或调试响应。下载流在控制器返回后才读取，
         // 因此在框架 report 和 render 共用的入口替换异常，不保留含凭据的 previous。
         $safeOssError = static fn () => new HttpException(502, 'OSS 文件访问失败，请检查网络、访问凭据与存储空间权限。');

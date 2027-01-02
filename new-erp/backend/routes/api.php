@@ -289,6 +289,10 @@ Route::prefix('v1/erp/document-numbers')->group(function () {
     Route::post('reservations/expire', [DocumentNumberController::class, 'expire']);
 });
 
+// 系统配置和付款申请共用同一套财务鉴权与版本锁，保留原 finance 地址供已有页面调用。
+Route::get('v1/erp/payment-requests/dingtalk/config', [PaymentRequestDingTalkController::class, 'config']);
+Route::put('v1/erp/payment-requests/dingtalk/config', [PaymentRequestDingTalkController::class, 'updateConfig']);
+
 Route::prefix('v1/erp/finance')->group(function () {
     Route::get('rules', [SystemSettingController::class, 'financeRules']);
     Route::prefix('payment-requests')->group(function () {
@@ -1033,6 +1037,12 @@ Route::prefix('v1/erp/system/third-party-services')->group(function () {
 
     Route::prefix('dingtalk')->controller(\App\Http\Controllers\Api\V1\Erp\DingTalkController::class)->group(function () {
         Route::get('', 'show');
+        Route::put('connection', 'saveConnection');
+        Route::get('templates', 'templates');
+        Route::put('attendance-sync', 'saveAttendanceSync');
+        Route::put('org-sync', 'saveOrgSync');
+        Route::get('calendar', 'calendar');
+        Route::put('calendar', 'saveCalendar');
         Route::get('holidays', 'holidays');
         Route::put('', 'save');
         Route::post('rotate-secret', 'rotateSecret');

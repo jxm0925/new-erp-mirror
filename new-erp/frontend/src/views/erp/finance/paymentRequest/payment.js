@@ -44,7 +44,7 @@ export function availableActions(row, permissions, legacyId) {
   if (permissions.invoice && (pending || fixing || paid || row.status === 'full_refund')) actions.push('invoice')
   if (paid && permissions.refund && cents(row.paid_amount) > cents(row.refunded_amount)) actions.push('refund')
   if ((pending || fixing) && permissions.pay) actions.push('reject')
-  if ((pending || fixing || row.status === 'pending_approval') && applicant) actions.push('withdraw')
+  if ((pending || fixing || row.status === 'pending_approval') && applicant && row.source_type !== 'dingtalk') actions.push('withdraw')
   if (pending && replaceable && permissions.pay) actions.push('returnFix')
   return actions
 }

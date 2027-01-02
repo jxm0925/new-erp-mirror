@@ -42,6 +42,13 @@ const DINGTALK = `${BASE}/dingtalk`
 const DIRECTORY_TIMEOUT = 120000
 
 export const getDingTalkConfig = () => api.get(DINGTALK)
+export const saveDingTalkConnection = payload => api.put(`${DINGTALK}/connection`, payload,
+  payload.verify_before_save ? { timeout: 45000 } : {})
+export const listDingTalkTemplates = params => api.get(`${DINGTALK}/templates`, { params, timeout: DIRECTORY_TIMEOUT })
+export const saveDingTalkAttendance = payload => api.put(`${DINGTALK}/attendance-sync`, payload)
+export const saveDingTalkOrgSync = payload => api.put(`${DINGTALK}/org-sync`, payload)
+export const getDingTalkCalendar = () => api.get(`${DINGTALK}/calendar`)
+export const saveDingTalkCalendar = payload => api.put(`${DINGTALK}/calendar`, payload)
 export const getDingTalkHolidays = params => api.get(`${DINGTALK}/holidays`, { params })
 export const saveDingTalkConfig = payload => api.put(DINGTALK, payload)
 export const rotateDingTalkSecret = payload => api.post(`${DINGTALK}/rotate-secret`, payload, { timeout: 45000 })

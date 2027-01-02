@@ -1,73 +1,65 @@
 <template>
-  <div class="pr-grid">
-    <div class="pr-tools-line pr-wide">
-      <span>启用钉钉报销 / 付款同步</span>
-      <el-switch v-model="enabled" active-color="#008b4b" :disabled="busy" />
-    </div>
-    <section class="pr-field pr-wide templates">
-      <div class="pr-tools-line template-head">
-        <strong>报销 / 付款审批模板 <b v-if="enabled">*</b></strong>
-        <span class="pr-pill green">已选 {{ selectedCodes.length }} / 50</span>
-        <el-button type="success" size="small" :icon="templates ? 'el-icon-refresh' : 'el-icon-download'"
-          :loading="loading" :disabled="busy || !dingtalkEnabled" @click="loadTemplates">
-          {{ templates ? '刷新审批模板' : '从钉钉拉取审批模板' }}
-        </el-button>
+  <div class="ding-settings">
+    <div class="pr-grid">
+      <div class="pr-tools-line pr-wide">
+        <span>启用钉钉报销 / 付款同步</span>
+        <el-switch v-model="enabled" active-color="#008b4b" :disabled="busy" />
       </div>
-      <span v-if="!dingtalkEnabled" class="pr-hint">请先在「系统配置 → 第三方服务」中启用钉钉企业应用，再拉取模板。</span>
-      <div v-if="templateError" class="notice" role="alert">{{ templateError }}</div>
-      <div v-if="unmatchedCodes.length" class="notice">
-        <strong>非标准 PROC- 编码或未在企业模板中匹配</strong>
-        <div v-for="code in unmatchedCodes" :key="code" class="pr-tools-line unmatched">
-          <span>{{ code }}</span>
-          <el-button type="text" size="mini" :disabled="busy" @click="toggleCode(code, false)">移除</el-button>
+      <section class="pr-field pr-wide templates">
+        <div class="pr-tools-line template-head">
+          <strong>报销 / 付款审批模板 <b v-if="enabled">*</b></strong>
+          <span class="pr-pill green">已选 {{ selectedCodes.length }} / 50</span>
+          <el-button type="success" size="small" :icon="templates ? 'el-icon-refresh' : 'el-icon-download'"
+            :loading="loading" :disabled="busy || !dingtalkEnabled" @click="loadTemplates(true)">
+            {{ templates ? '刷新审批模板' : '从钉钉拉取审批模板' }}
+          </el-button>
         </div>
-      </div>
-      <div v-if="templates" class="template-panel">
-        <div class="pr-tools-line template-filters">
-          <el-input v-model="keyword" size="small" prefix-icon="el-icon-search" clearable
-            placeholder="搜索模板名称或 PROC- 编码" @input="page = 1" />
+        <span v-if="!dingtalkEnabled" class="pr-hint">请先在「系统配置 → 第三方服务」中启用钉钉企业应用，再拉取模板。</span>
+        <div v-if="templateError" class="notice" role="alert">{{ templateError }}</div>
+        <div v-if="selectedCodes.length" class="selected-grid" aria-label="已选模板">
+          <article v-for="item in selectedTemplates" :key="item.code" class="selected-card"
+            :class="{ unmatched: unmatchedCodes.includes(item.code) }">
+            <div>
+              <strong>{{ item.name || item.code }}</strong>
+              <code v-if="item.name && item.name !== item.code">{{ item.code }}</code>
+              <small v-if="item.name">修改于 {{ item.updatedAt || '暂无记录' }}</small>
+              <small v-if="unmatchedCodes.includes(item.code)" class="warning">
+                {{ item.invalid ? '非标准审批模板编码，请核对' : '当前应用中未找到此模板' }}
+              </small>
+            </div>
+            <button type="button" class="remove" :disabled="busy" :aria-label="'移除' + (item.name || item.code)"
+              @click="toggleCode(item.code, false)">移除</button>
+          </article>
+        </div>
+        <span v-else class="pr-hint">尚未选择模板，请在下方勾选钉钉报销或付款审批模板</span>
+        <ding-talk-template-picker v-if="templates && dingtalkEnabled" :templates="filteredTemplates"
+          :selected-codes="selectedCodes" :limit="50" :disabled="busy || loading"
+          :empty-text="financeOnly && templates.length ? '未找到财务相关模板，请切换到全部模板查看' : '未找到可见的企业审批模板'"
+          @pick="toggleCode($event, !selectedCodes.includes($event))">
           <div class="template-switch">
-            <button type="button" :aria-pressed="!financeOnly" @click="filterFinance(false)">全部模板</button>
-            <button type="button" :aria-pressed="financeOnly" @click="filterFinance(true)">仅财务相关</button>
+            <button type="button" :aria-pressed="String(financeOnly)" @click="financeOnly = true">仅财务相关</button>
+            <button type="button" :aria-pressed="String(!financeOnly)" @click="financeOnly = false">全部模板</button>
           </div>
-        </div>
-        <div v-if="filteredTemplates.length" class="template-grid">
-          <el-checkbox v-for="item in visibleTemplates" :key="item.process_code" class="template-option"
-            :value="selectedCodes.includes(item.process_code)"
-            :disabled="busy || loading || (selectedCodes.length >= 50 && !selectedCodes.includes(item.process_code))"
-            @change="toggleCode(item.process_code, $event)">
-            <strong>{{ item.name || '未命名模板' }}</strong>
-            <span>{{ item.process_code }}</span>
-            <span>最近修改 {{ item.updated_at || '暂无记录' }}</span>
-          </el-checkbox>
-        </div>
-        <div v-else class="pr-tools-empty">{{ templates.length ? '没有符合条件的模板' : '未找到可见的企业审批模板' }}</div>
-        <el-pagination v-if="filteredTemplates.length > pageSize" class="pr-tools-pager" background
-          layout="total, prev, pager, next" :pager-count="5" :total="filteredTemplates.length"
-          :page-size="pageSize" :current-page.sync="page" />
+        </ding-talk-template-picker>
+      </section>
+      <div class="pr-field pr-wide">
+        默认出款账户
+        <payment-account v-model="account" :meta="meta" all-currencies :allow-manual="false" :disabled="busy" />
+        <span class="pr-hint">审批通过后按同币种账户和过账开关登记流水，未选择账户时仅登记付款台账。</span>
       </div>
-      <label class="pr-field">
-        <span>审批模板编码 <span class="pr-hint">可直接编辑，多个编码用逗号或换行分隔</span></span>
-        <el-input v-model="codes" type="textarea" :rows="3" :disabled="busy" placeholder="勾选模板或粘贴审批模板编码" />
-      </label>
-    </section>
-    <div class="pr-field pr-wide">
-      默认出款账户
-      <payment-account v-model="account" :meta="meta" all-currencies :allow-manual="false" :disabled="busy" />
-      <span class="pr-hint">选定默认账户后，仅同步同币种审批。未选账户时不记入资金流水。</span>
-    </div>
-    <div class="pr-field">
-      <span>默认付款主体 <b>*</b></span>
-      <el-select v-model="entity" :disabled="busy" filterable placeholder="请选择付款主体">
-        <el-option v-for="item in meta.payment_entities" :key="item" :label="item" :value="item" />
-      </el-select>
-      <span class="notice" v-if="!meta.payment_entities.includes(entity)">原主体已停用或更名，请重新选择。</span>
-    </div>
-    <div class="pr-field">
-      <span>默认费用类别 <b>*</b></span>
-      <el-select v-model="category" :disabled="busy" filterable allow-create default-first-option placeholder="选择或输入费用类别">
-        <el-option v-for="item in expenseOptions" :key="item" :label="item" :value="item" />
-      </el-select>
+      <div class="pr-field">
+        <span>默认付款主体 <b>*</b></span>
+        <el-select v-model="entity" :disabled="busy" filterable placeholder="请选择付款主体">
+          <el-option v-for="item in meta.payment_entities" :key="item" :label="item" :value="item" />
+        </el-select>
+        <span class="notice" v-if="!meta.payment_entities.includes(entity)">原主体已停用或更名，请重新选择。</span>
+      </div>
+      <div class="pr-field">
+        <span>默认费用类别 <b>*</b></span>
+        <el-select v-model="category" :disabled="busy" filterable allow-create default-first-option placeholder="选择或输入费用类别">
+          <el-option v-for="item in expenseOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+      </div>
     </div>
   </div>
 </template>
@@ -75,11 +67,16 @@
 <script>
 import { listPaymentDingTalkTemplates } from '@/api/erp/paymentRequests'
 import PaymentAccount from './PaymentAccount.vue'
+import DingTalkTemplatePicker from '@/components/system/DingTalkTemplatePicker.vue'
+
+const standardCode = code => /^PROC-[A-Z0-9-]+$/i.test(code)
 
 export default {
   name: 'PaymentDingTalkSettings',
-  components: { PaymentAccount },
+  components: { PaymentAccount, DingTalkTemplatePicker },
   props: {
+    active: { type: Boolean, default: true },
+    connectionVersion: { type: Number, required: true },
     meta: { type: Object, required: true },
     settings: { type: Object, required: true },
     dingtalkEnabled: Boolean,
@@ -89,14 +86,11 @@ export default {
     const options = this.settings
     return {
       enabled: options.enabled,
-      codes: options.process_codes.join('\n'),
+      selectedCodes: [...new Set(options.process_codes)],
       templates: null,
       loading: false,
       templateError: '',
-      keyword: '',
-      financeOnly: false,
-      page: 1,
-      pageSize: 10,
+      financeOnly: true,
       account: { id: options.default_pay_account_id, name: '' },
       entity: options.default_payment_entity || this.meta.default_payment_entity || '',
       category: options.default_expense_category || this.meta.default_expense_category || ''
@@ -106,59 +100,81 @@ export default {
     expenseOptions() {
       return [...new Set([...this.meta.expense_categories, this.settings.default_expense_category].filter(Boolean))]
     },
-    selectedCodes() {
-      return [...new Set(this.codes.split(/[\r\n,，]/).map(code => code.trim()).filter(Boolean))]
+    loadVersion() {
+      return this.active && this.dingtalkEnabled && !this.busy ? this.connectionVersion : null
+    },
+    selectedTemplates() {
+      // 用完整可见列表回显，切换财务筛选、搜索或翻页都不改变选中项。
+      const byCode = new Map((this.templates || []).map(item => [item.process_code, item]))
+      return this.selectedCodes.map(code => {
+        const item = byCode.get(code)
+        return { code, name: item?.name, updatedAt: item?.updated_at, invalid: !standardCode(code), missing: this.templates && !item }
+      })
     },
     unmatchedCodes() {
-      const found = new Set((this.templates || []).map(item => item.process_code))
-      return this.selectedCodes.filter(code => !/^PROC-[A-Z0-9-]+$/i.test(code) || (this.templates && !found.has(code)))
+      return this.selectedTemplates.filter(item => item.invalid || item.missing).map(item => item.code)
     },
     filteredTemplates() {
-      const query = this.keyword.trim().toLowerCase()
-      return (this.templates || []).filter(item => (!this.financeOnly || item.is_finance_hint) &&
-        (!query || item.process_code.toLowerCase().includes(query) || (item.name || '').toLowerCase().includes(query)))
-    },
-    visibleTemplates() {
-      const start = (this.page - 1) * this.pageSize
-      return this.filteredTemplates.slice(start, start + this.pageSize)
+      const templates = this.templates || []
+      return this.financeOnly ? templates.filter(item => item.is_finance_hint) : templates
     },
     dirty() {
       const saved = this.settings
-      return this.enabled !== saved.enabled || this.codes !== saved.process_codes.join('\n') ||
-        this.account.id !== saved.default_pay_account_id || this.entity !== saved.default_payment_entity ||
-        this.category !== saved.default_expense_category
+      return this.enabled !== saved.enabled || this.selectedCodes.length !== saved.process_codes.length ||
+        this.selectedCodes.some(code => !saved.process_codes.includes(code)) ||
+        this.account.id !== saved.default_pay_account_id ||
+        this.entity !== (saved.default_payment_entity || this.meta.default_payment_entity || '') ||
+        this.category !== (saved.default_expense_category || this.meta.default_expense_category || '')
+    }
+  },
+  mounted() {
+    // 付款申请弹窗初始停在预览页，先取模板，切入同步配置时直接回显名称。
+    if (!this.active && this.dingtalkEnabled && this.templates === null) this.loadTemplates()
+  },
+  watch: {
+    connectionVersion() {
+      this.templates = null
+      this.loading = false
+      this.templateError = ''
+    },
+    loadVersion: {
+      immediate: true,
+      handler(version) {
+        if (version !== null && this.templates === null) this.loadTemplates()
+      }
     }
   },
   methods: {
-    async loadTemplates() {
-      if (this.busy || this.loading || !this.dingtalkEnabled) return
+    async loadTemplates(refresh = false) {
+      if (this.loading || !this.dingtalkEnabled || this.busy) return
+      const connection = this.connectionVersion
       this.loading = true
       this.templateError = ''
       try {
-        const { data } = await listPaymentDingTalkTemplates(this.templates ? { refresh: 1 } : {})
+        const { data } = await listPaymentDingTalkTemplates(refresh ? { refresh: 1 } : {})
+        if (this._isDestroyed || connection !== this.connectionVersion) return
         // 接口已按财务相关性、修改时间排序。勾选时不重排，避免条目在页面间跳动。
         this.templates = data.data.items
-        this.page = 1
+        this.$emit('templates-loaded')
       } catch (error) {
-        this.templateError = error.userMessage || '拉取审批模板失败，请稍后重试'
+        if (connection === this.connectionVersion) this.templateError = error.userMessage || '拉取审批模板失败，请稍后重试'
       } finally {
-        this.loading = false
+        if (connection === this.connectionVersion) this.loading = false
       }
     },
-    filterFinance(financeOnly) {
-      this.financeOnly = financeOnly
-      this.page = 1
-    },
     toggleCode(code, checked) {
-      const codes = this.selectedCodes.filter(value => value !== code)
-      if (checked) codes.push(code)
-      this.codes = codes.join('\n')
+      if (this.busy) return
+      if (!checked) {
+        this.selectedCodes = this.selectedCodes.filter(value => value !== code)
+      } else if (!this.loading && this.selectedCodes.length < 50 && !this.selectedCodes.includes(code)) {
+        this.selectedCodes.push(code)
+      }
     },
     payload() {
-      const codes = this.selectedCodes
-      if (this.enabled && !codes.length) return this.warn('启用同步前请勾选模板或填写审批模板编码')
-      if (codes.length > 50 || codes.some(code => !/^[!-~]{1,128}$/.test(code))) {
-        return this.warn('最多可填 50 个模板编码，每个限 128 个英文字符、数字或半角符号，不能含空格')
+      const codes = [...this.selectedCodes]
+      if (this.enabled && !codes.length) return this.warn('启用同步前请勾选审批模板')
+      if (codes.length > 50 || codes.some(code => !/^[!-~]{1,128}$/.test(code) || code.includes(','))) {
+        return this.warn('最多可选择 50 个模板，请移除编码无效的模板后重新选择')
       }
       if (!this.meta.payment_entities.includes(this.entity)) return this.warn('请选择已启用的默认付款主体')
       if (!this.category.trim()) return this.warn('请填写默认费用类别')
@@ -179,27 +195,108 @@ export default {
 </script>
 
 <style scoped>
-.pr-field b {
-  color: #dc2626;
+.ding-settings {
+  container: ding-settings / inline-size;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #334155;
+  overflow-wrap: anywhere;
 }
-.templates, .templates * {
+.ding-settings, .ding-settings * {
   box-sizing: border-box;
   min-width: 0;
+}
+.pr-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.pr-tools-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.pr-wide {
+  grid-column: 1 / -1;
+}
+.pr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pr-field > .el-select {
+  width: 100%;
+}
+.pr-hint {
+  color: #64748b;
+  font-size: 12px;
+}
+.template-head .pr-pill {
+  background: #f0fdf4;
+  color: #00763f;
+  border: 1px solid #bbf7d0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.template-head .el-button--success:not(.is-disabled) {
+  background: #008b4b;
+  border-color: #008b4b;
+}
+.template-head .el-button--success:not(.is-disabled):hover {
+  background: #00763f;
+  border-color: #00763f;
+}
+.pr-field b {
+  color: #dc3d43;
 }
 .pr-field.templates {
   gap: 10px;
 }
-.template-head .el-button {
+.templates .template-head > .el-button {
   margin-left: auto;
 }
-.template-panel {
-  padding: 12px;
-  border: 1px solid #e2e8f0;
-  border-radius: 9px;
-  background: #f8fafc;
+.selected-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
-.template-filters > .el-input {
-  flex: 1 1 240px;
+.selected-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  color: #006334;
+  background: #f0fdf4;
+}
+.selected-card code,
+.selected-card small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #64748b;
+}
+.selected-card .remove {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: transparent;
+  color: #b91c1c;
+  font: inherit;
+  cursor: pointer;
+}
+.remove:enabled:hover {
+  background: #fef2f2;
+}
+.remove:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 .template-switch {
   display: flex;
@@ -221,42 +318,7 @@ export default {
   background: #008b4b;
   color: #fff;
 }
-.template-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 10px;
-}
-.template-option.el-checkbox {
-  display: flex;
-  align-items: flex-start;
-  padding: 9px 12px;
-  border: 1px solid #e2e8f0;
-  border-radius: 7px;
-  background: #fff;
-}
-.template-option:hover, .template-option.is-checked {
-  border-color: #008b4b;
-}
-.template-option.is-checked {
-  background: #f0fdf4;
-}
-.template-option ::v-deep .el-checkbox__input {
-  flex: none;
-  margin-top: 3px;
-}
-.template-option ::v-deep .el-checkbox__label {
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.template-option span {
-  display: block;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-  color: #64748b;
-}
+.selected-card.unmatched,
 .notice {
   padding: 9px 12px;
   background: #fffbeb;
@@ -266,18 +328,18 @@ export default {
   color: #92400e;
   overflow-wrap: anywhere;
 }
-.unmatched span {
-  flex: 1;
+.selected-card .warning {
+  color: #92400e;
 }
-@container pr-dialog (max-width: 780px) {
-  .pr-field.templates .template-grid {
+@container ding-settings (max-width: 780px) {
+  .ding-settings > .pr-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .pr-field.templates .template-panel {
-    padding: 9px;
+  .pr-field.templates .selected-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
-@container pr-dialog (max-width: 480px) {
+@container ding-settings (max-width: 480px) {
   .pr-field.templates .template-head .el-button,
   .pr-field.templates .template-switch {
     width: 100%;

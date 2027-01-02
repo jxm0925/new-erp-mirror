@@ -179,7 +179,7 @@ export default {
         { value: 'unbound', label: '待绑定', count: 'unbound_count' },
         { value: 'mobile_diff', label: '手机号不一致', count: 'mobile_diff_count' }
       ],
-      sources: { auto_name: '按姓名自动', auto_mobile: '按手机自动', manual: '人工' },
+      sources: { auto_name: '按姓名自动', auto_mobile: '按手机自动', auto_stream: '通讯录自动同步', manual: '人工' },
       status: 'all', panel: '', pendingUnbind: null, target: null, matchResult: null,
       matchMobile: true, bindMobile: true, progress: '', error: ''
     }

@@ -29,7 +29,7 @@
           <td class="source">
             <template v-if="row.source_type === 'dingtalk'">
               <strong>{{ row.dingtalk_template_name || row.platform_name || meta.channels[row.channel] }}</strong>
-              <small><span class="pr-pill green">钉钉自动同步</span></small>
+              <small><span class="pr-pill green">钉钉实时同步</span></small>
             </template>
             <span v-else class="pr-pill" :class="tones[row.channel]">
               {{ meta.channels[row.channel] }}<template v-if="row.platform_name && row.platform_name !== meta.channels[row.channel]"> · {{ row.platform_name }}</template>

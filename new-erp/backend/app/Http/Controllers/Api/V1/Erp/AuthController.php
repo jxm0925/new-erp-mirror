@@ -28,9 +28,12 @@ class AuthController extends Controller
         abort_if(!$admin, 422, '账号或密码错误');
 
         $rbac->bootstrap();
-        DB::transaction(fn () => $this->ensureUserRole((int) $admin['id']), 3);
+        // 沿用 ensureUserRole 的账号行锁直到签发完成，避免在离职已清除令牌后插入新会话。
+        return DB::transaction(function () use ($admin) {
+            $this->ensureUserRole((int) $admin['id']);
 
-        return $this->issueSession((int) $admin['id'], app(AuthContextService::class));
+            return $this->issueSession((int) $admin['id'], app(AuthContextService::class));
+        }, 3);
     }
 
     public function sso(Request $request, LegacySsoService $sso, RbacBootstrapService $rbac, AuthContextService $authContext)

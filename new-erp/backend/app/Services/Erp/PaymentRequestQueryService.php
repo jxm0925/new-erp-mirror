@@ -154,6 +154,11 @@ final class PaymentRequestQueryService
             $summary[$key.'_amount'] = '0.00';
             $amount = $key === 'refund' ? 'refunded_amount' : 'COALESCE(paid_amount, amount) - refunded_amount';
             $columns[] = "COUNT(CASE WHEN $where THEN 1 END) AS {$key}_count";
+            // 钉钉页签计数包含审批中、驳回和撤回，净支出只认实际付款，不能回退到未付的申请金额。
+            if ($key === 'dingtalk') {
+                $where .= " AND status IN ('paid','partial_refund')";
+                $amount = 'paid_amount - refunded_amount';
+            }
             $columns[] = "COALESCE(SUM(CASE WHEN $where THEN $amount ELSE 0 END), 0) AS {$key}_amount";
         }
 

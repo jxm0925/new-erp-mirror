@@ -11,22 +11,22 @@
         <div>
           <div class="title-line">
             <h1>付款申请</h1>
-            <span class="pr-pill green">全渠道集中收付<template v-if="syncReady"> · 钉钉已就绪</template></span>
+            <span class="pr-pill green">全渠道集中收付<template v-if="syncReady"> · 钉钉同步已配置</template></span>
           </div>
-          <div class="subtitle">统一承接电商代付链接/口令、扫码付款、员工垫付报销、话费/平台充值、对公转账及钉钉已付报销同步</div>
+          <div class="subtitle">统一承接电商代付、扫码付款、垫付报销、充值、对公转账及钉钉审批进度同步</div>
         </div>
       </div>
       <div class="head-actions">
         <el-button v-if="permissions.create" icon="el-icon-bank-card" @click="panel = 'payee'">个人收款码</el-button>
         <el-button v-if="permissions.phone_book" icon="el-icon-phone-outline" @click="panel = 'phones'">号码簿管理</el-button>
-        <el-button v-if="permissions.dingtalk_sync" class="sync" icon="el-icon-refresh" @click="panel = 'sync'">同步钉钉报销</el-button>
+        <el-button v-if="canSync" class="sync" icon="el-icon-refresh" @click="panel = 'sync'">同步钉钉报销</el-button>
         <el-button v-if="permissions.create" type="success" icon="el-icon-plus" @click="panel = 'create'">发起付款申请</el-button>
       </div>
     </header>
     <section class="kpis">
       <button v-for="card in cards" :key="card.key" type="button" class="kpi" :class="[card.tone, { active: card.key !== 'paid' && view === card.view }]"
         :aria-pressed="card.key !== 'paid' && view === card.view" @click="switchView(card.view)">
-        <span class="kpi-label">{{ card.label }}<b>{{ count(card.key) }} 笔</b></span>
+        <span class="kpi-label">{{ card.label }}<b>{{ card.key === 'dingtalk' ? '同步 ' : '' }}{{ count(card.key) }} 笔</b></span>
         <strong v-for="group in amounts(card.key)" :key="group.currency">
           {{ money(group[card.key + '_amount'], group.currency) }}
         </strong>
@@ -79,7 +79,7 @@
     <payment-request-create-dialog v-if="panel === 'create'" :meta="meta" @close="close" @refresh="loadMeta" @saved="onCreated" />
     <payment-request-my-payee-dialog v-if="panel === 'payee'" :meta="meta" @close="close" @saved="payeeSaved" />
     <payment-request-phone-book-dialog v-if="panel === 'phones'" :meta="meta" @close="close" @refresh="loadMeta" />
-    <payment-request-ding-talk-dialog v-if="panel === 'sync'" :meta="meta" @close="close" @refresh="refresh" />
+    <payment-request-ding-talk-dialog v-if="panel === 'sync' && canSync" :meta="meta" @close="close" @refresh="refresh" />
 
     <template v-if="row">
       <payment-request-detail-dialog v-if="panel === 'detail'" :key="'detail' + row.id" v-bind="context"
@@ -127,7 +127,7 @@ export default {
     cards: [
       { key: 'pending_pay', view: 'pending_pay', label: '待付款', tone: 'brand', hint: '点击直达集中付款处理' },
       { key: 'paid', view: 'all', label: '已付款净支出', hint: '含差额退款自动冲减' },
-      { key: 'dingtalk', view: 'dingtalk', label: '钉钉已付同步', hint: '定时增量 · 幂等防重' },
+      { key: 'dingtalk', view: 'dingtalk', label: '钉钉已付净额', hint: 'Stream 实时同步 · 审批中自动跟单' },
       { key: 'invoice', view: 'invoice', label: '已付待追票', tone: 'amber', hint: '提醒会计跟进专/普票' },
       { key: 'need_fix', view: 'need_fix', label: '码/链失效待补', tone: 'red', hint: '原地换码，无需重填' }
     ],
@@ -137,6 +137,7 @@ export default {
   }),
   computed: {
     permissions() { return this.meta.permissions || {} },
+    canSync() { return this.permissions.view && this.permissions.dingtalk_sync },
     canRead() { return this.permissions.view || this.permissions.approval_view },
     entityFilters() { return filterOptions(this.meta.payment_entities, this.rows, 'payment_entity') },
     categoryFilters() { return filterOptions(this.meta.expense_categories, this.rows, 'expense_category') },
@@ -150,6 +151,12 @@ export default {
       if (!this.active || this.$route.path !== '/finance/payment-requests') return
       if (id) this.openLinkedRequest()
       else if (this.panel === 'detail' || this.reading) this.close()
+    },
+    panel(value) {
+      clearInterval(this.progressTimer)
+      if (value === 'detail' && this.row?.source_type === 'dingtalk' && this.row.status === 'pending_approval') {
+        this.progressTimer = setInterval(this.refreshProgress, 15000)
+      }
     }
   },
   mounted() { this.activate() },
@@ -185,6 +192,7 @@ export default {
       this.metaSeq++
       this.listSeq++
       clearTimeout(this.timer)
+      clearInterval(this.progressTimer)
       this.close()
       this.rows = []
       this.total = 0
@@ -201,7 +209,7 @@ export default {
         this.meta = data.data
         this.failure = ''
         if (!this.canViewAll) this.filters.mine_only = false
-        if (this.permissions.dingtalk_sync) {
+        if (this.canSync) {
           getPaymentDingTalkConfig().then(response => {
             if (seq === this.metaSeq) this.syncReady = !!response.data.data.ready
           }).catch(() => { if (seq === this.metaSeq) this.syncReady = false })
@@ -288,6 +296,25 @@ export default {
       this.panel = ''
       this.action = ''
       this.row = null
+    },
+    async refreshProgress() {
+      // 只读当前打开单据的 ERP 进度，不在浏览器中触发钉钉补拉或影响编辑中的其他弹窗。
+      if (document.hidden || !this.active || this.panel !== 'detail' || this.updatingProgress || !this.row) return
+      const seq = this.detailSeq
+      this.updatingProgress = true
+      try {
+        const { data } = await getPaymentRequest(this.row.id)
+        if (seq !== this.detailSeq || this.panel !== 'detail') return
+        this.row = data.data
+        if (this.row.status !== 'pending_approval') {
+          clearInterval(this.progressTimer)
+          this.load()
+        }
+      } catch (error) {
+        if (seq === this.detailSeq && [401, 403, 404].includes(error.response?.status)) this.closeDetail()
+      } finally {
+        this.updatingProgress = false
+      }
     },
     async open(action, id) {
       this.close()

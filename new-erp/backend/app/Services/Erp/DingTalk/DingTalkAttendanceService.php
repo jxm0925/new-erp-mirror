@@ -46,7 +46,7 @@ final class DingTalkAttendanceService
         abort_if($from > $to || $to > $today->toDateString() || $to > $start->addDays(30)->toDateString(),
             422, self::DATE_RANGE_ERROR);
 
-        $version = $this->config->activeVersion();
+        $version = $this->config->activeDomainVersions(['calendar']);
         $keyword = trim($input['keyword'] ?? '');
         [$scope, $people, $unbound] = $this->visibleStaff($actor, $keyword);
         $schedule = $this->schedule($start, $to);
@@ -62,7 +62,7 @@ final class DingTalkAttendanceService
         }
 
         // 只向钉钉提交 ERP 已授权的 userid。回包再次按同一映射和工作日筛选，禁止原样传给模型。
-        $client = $this->client->forVersion($version);
+        $client = $this->client->forDomains($version);
         $ids = array_map('strval', array_keys($people));
         $days = [];
         foreach ($client->listAttendanceResults($ids, $from, $to) as $row) {
@@ -108,7 +108,7 @@ final class DingTalkAttendanceService
         }
 
         // 分页拉取期间可能改绑、停用或切换企业，不在网络请求期间持有数据库锁。
-        abort_if($version !== $this->config->activeVersion()
+        abort_if($version !== $this->config->activeDomainVersions(['calendar'])
             || [$scope, $people, $unbound] !== $this->visibleStaff($actor, $keyword),
             409, '钉钉配置、员工映射或可见范围已变化，请重新查询。');
         krsort($days, SORT_STRING);

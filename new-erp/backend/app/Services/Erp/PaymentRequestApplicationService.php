@@ -36,7 +36,7 @@ final class PaymentRequestApplicationService
         return DB::transaction(function () use ($input, $actor) {
             $fields = $this->form->create($input, $actor);
             $fields += $this->ledger->snapshot($fields['currency'], $fields['amount'], today()->toDateString());
-            // 仅 ERP 建单参与审批。任务按已落库的原单冻结快照，钉钉已付款记录仍直接使用共享 writer。
+            // 仅 ERP 建单参与本地审批。钉钉申请只跟踪外部审批进度，不创建 ERP 审批任务。
             $fields['status'] = 'pending_approval';
             $id = $this->writer->insert($fields, $actor);
             $userId = (int) $actor->legacy_id;
@@ -136,6 +136,7 @@ final class PaymentRequestApplicationService
             abort_if((int) $version !== (int) $row->lock_version, 409, '付款申请已更新，请刷新后重试。');
             abort_unless(in_array($row->status, self::STATES[$action], true), 409, '当前付款状态不允许此操作。');
             if ($action === 'withdraw' && $row->status === 'pending_approval') {
+                abort_if($row->source_type === 'dingtalk', 409, '钉钉发起的申请请在钉钉中撤销，ERP 会自动实时同步');
                 // 审批回调先锁任务后锁原单，撤回已锁原单，必须由任务服务以 NOWAIT 取消，冲突时整笔回滚。
                 $this->tasks->cancelPendingForSourceChange('PAYMENT_REQUEST', $id, '申请人撤回付款申请', [
                     'operator_id' => $actor->legacy_id, 'operator_name' => PaymentRequestWriter::name($actor),

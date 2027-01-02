@@ -48,7 +48,8 @@ class LegacySsoService
             if ($existingUser && ($existingUser->deleted_at !== null || ! in_array($existingUser->status, self::ACTIVE_STATUSES, true))) {
                 throw new ErpSsoException('该账号已在新 ERP 停用或删除，不能登录。', 403);
             }
-            $localAccount = ($existingPayload['auth_source'] ?? '') === 'local_management';
+            // 钉钉新建账号也使用本地分配的编号。仅旧系统编号相同不能证明是同一人。
+            $localAccount = in_array($existingPayload['auth_source'] ?? '', ['local_management', 'dingtalk_org_sync'], true);
             if (($localAccount || isset($existingPayload['legacy_sso_identity'])) && !$this->matchesMigratedIdentity($existingPayload, $sourceId)) {
                 // 同号但属于另一个身份，单独建档；以后的票据仍通过来源编号找到它。
                 $legacyId = (int) (clone $users)->max('legacy_id') + 1;

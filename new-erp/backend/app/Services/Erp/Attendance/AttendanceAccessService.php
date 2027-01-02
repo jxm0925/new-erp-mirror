@@ -72,6 +72,14 @@ final class AttendanceAccessService
             && $this->rowScope($actor, 'attendance.rule.manage') === 'all';
     }
 
+    /** 系统配置管理员可维护作息，但若要更改具体日期，仍须单独检查全公司考勤规则权限。 */
+    public function canManageCalendarSettings(object $actor): bool
+    {
+        return $this->auth->isSuperAdmin($actor)
+            || in_array('system.third_party_service.manage', $this->auth->permissionCodes($actor), true)
+            || $this->canManageCompanyCalendar($actor);
+    }
+
     public function visibleDepartments(object $actor, string $permission = 'attendance.view'): array
     {
         if (!($this->permissions($actor)[$permission] ?? false)) return [];

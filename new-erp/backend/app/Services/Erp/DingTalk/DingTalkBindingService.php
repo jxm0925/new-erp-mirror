@@ -263,13 +263,11 @@ final class DingTalkBindingService
     private function withDirectory(callable $operation): array
     {
         // 拉取通讯录期间不持有数据库锁。首绑期间管理员可能切换应用，写入前须确认仍是同一份配置。
-        $config = DB::table('erp_third_party_services')
-            ->where('service_code', DingTalkConfigService::CODE_DINGTALK)
-            ->where('category', DingTalkConfigService::CATEGORY_OA)->where('enabled', true);
-        $version = $config->value('business_version');
+        $config = app(DingTalkConfigService::class);
+        $version = $config->activeDomainVersions();
         abort_if($version === null, 422, '请先配置并启用钉钉企业应用。');
         $members = [];
-        foreach ($this->client->fetchDirectoryUsers(true) as $member) {
+        foreach ($this->client->forDomains($version)->fetchDirectoryUsers(true) as $member) {
             if (mb_strlen((string) $member['mobile']) > 40) $member['mobile'] = null;
             if (str_starts_with((string) $member['mobile'], '+86')) {
                 $national = trim(substr($member['mobile'], 3));
@@ -279,7 +277,7 @@ final class DingTalkBindingService
         }
         try {
             return DB::transaction(function () use ($config, $version, $members, $operation): array {
-                abort_if($config->lockForUpdate()->value('business_version') !== $version, 409, '钉钉配置已变更，请刷新后重试。');
+                abort_if($config->activeDomainVersions(lock: true) !== $version, 409, '钉钉配置已变更，请刷新后重试。');
                 return $operation($members);
             });
         } catch (UniqueConstraintViolationException) {

@@ -28,8 +28,8 @@ Schedule::call(fn () => app(\App\Services\Erp\Manufacturing\TaskService::class)-
 Schedule::command('crm:refresh-staff-tag-suggestions')
     ->weeklyOn(1, '02:30')->name('crm-staff-profile-ai-refresh')->withoutOverlapping();
 
-Schedule::command('erp:payment-requests:sync-dingtalk')
-    ->everyFifteenMinutes()->withoutOverlapping();
+Schedule::command('erp:payment-requests:sync-dingtalk --days=2')
+    ->dailyAt('02:30')->timezone('Asia/Shanghai')->withoutOverlapping();
 
 Schedule::command('erp:attendance:sync-dingtalk --days=7')
     ->dailyAt('08:05')->timezone('Asia/Shanghai')->withoutOverlapping();

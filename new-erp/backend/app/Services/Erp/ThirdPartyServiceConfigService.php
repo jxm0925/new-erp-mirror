@@ -31,6 +31,7 @@ class ThirdPartyServiceConfigService
         ['code' => 'dingtalk', 'category' => 'oa', 'label' => '协同与考勤', 'icon' => 'el-icon-date', 'name' => '钉钉企业应用', 'panel' => 'dingtalk'],
         ['code' => 'brand', 'category' => 'base', 'group_key' => 'base_system', 'group_label' => '基础与登录', 'icon' => 'el-icon-office-building', 'name' => '基础与品牌配置', 'panel' => 'brand'],
         ['code' => 'sso', 'category' => 'base', 'group_key' => 'base_system', 'group_label' => '基础与登录', 'icon' => 'el-icon-key', 'name' => 'SSO 映射配置', 'panel' => 'sso'],
+        ['code' => 'attendance_calendar', 'category' => 'base', 'group_key' => 'hr_attendance', 'group_label' => '人事与考勤', 'icon' => 'el-icon-date', 'name' => '作息与节假日', 'panel' => 'attendance_calendar'],
         ['code' => 'finance_rules', 'category' => 'base', 'group_key' => 'base_finance', 'group_label' => '财务与付款', 'label' => '财务规则配置', 'icon' => 'el-icon-s-finance', 'name' => '财务规则配置', 'panel' => 'finance_rules'],
         ['code' => 'finance', 'category' => 'base', 'group_key' => 'base_finance', 'group_label' => '财务与付款', 'icon' => 'el-icon-wallet', 'name' => '付款基础配置', 'panel' => 'finance'],
         ['code' => 'inventory', 'category' => 'base', 'group_key' => 'base_business', 'group_label' => '仓储与销服', 'label' => '库存字典配置', 'icon' => 'el-icon-box', 'name' => '库存字典配置', 'panel' => 'inventory'],
