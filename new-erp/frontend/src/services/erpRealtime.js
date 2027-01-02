@@ -22,21 +22,47 @@ function setState (value) {
   observers.forEach(cb => cb(value))
 }
 
-// Pusher 的 ws 策略会按 forceTLS 自动发起 wss。仅启用名为 wss 的备用策略会跳过主连接。
-function connect (token) {
+function resolvePort (secure, hostname) {
+  const configured = (process.env.VUE_APP_REVERB_PORT || '').trim()
+  const port = Number(configured)
+  if (/^\d+$/.test(configured) && port > 0 && port <= 65535) return port
+
+  // HTTPS 由站点反代终止 TLS，不能把浏览器直连到 Reverb 的明文监听端口。
+  if (secure) return Number(window.location.port) || 443
+  const local = hostname === 'localhost' || hostname === '127.0.0.1'
+  if (local || ['8081', '8080', '5173'].includes(window.location.port)) return 8083
+  return Number(window.location.port) || 80
+}
+
+function resolveRuntimeConfig () {
+  let stored
+  try {
+    stored = JSON.parse(localStorage.getItem('erp_me') || '{}')
+  } catch {
+    // 公开大屏或旧会话没有可用配置时，仍可使用构建时的连接参数。
+    stored = {}
+  }
+  const text = value => typeof value === 'string' ? value.trim() : ''
+  const key = text(stored?.realtime_key) || text(process.env.VUE_APP_REVERB_APP_KEY) || 'erp-local-key-20260820'
+  const path = (text(stored?.realtime_path) || text(process.env.VUE_APP_REVERB_PATH)).replace(/^\/+|\/+$/g, '')
+  return { key, wsPath: path ? '/' + path : '' }
+}
+
+function connect (token, { key, wsPath } = resolveRuntimeConfig()) {
   const secure = window.location.protocol === 'https:'
   const hostname = window.location.hostname
-  const host = process.env.VUE_APP_REVERB_HOST || (hostname === 'localhost' ? '127.0.0.1' : hostname)
-  const port = Number(process.env.VUE_APP_REVERB_PORT || 8083)
+  const host = process.env.VUE_APP_REVERB_HOST || (!secure && hostname === 'localhost' ? '127.0.0.1' : hostname)
+  const port = resolvePort(secure, hostname)
   const echo = new Echo({
     broadcaster: 'reverb',
     Pusher,
-    key: process.env.VUE_APP_REVERB_APP_KEY || 'erp-local-key-20260820',
+    key,
+    wsPath,
     wsHost: host,
     wsPort: port,
     wssPort: port,
     forceTLS: secure,
-    enabledTransports: ['ws'],
+    enabledTransports: ['ws', 'wss'],
     disableStats: true,
     withoutInterceptors: true,
     ...(token && {
@@ -45,7 +71,7 @@ function connect (token) {
     })
   })
   const connection = echo.connector.pusher.connection
-  const client = { echo, token, channels: new Map(), pendingLeaves: new Map(), connection }
+  const client = { echo, token, key, wsPath, channels: new Map(), pendingLeaves: new Map(), connection }
   client.changed = ({ current }) => {
     if (client.closed) return
     const value = ['connected', 'connecting', 'initialized'].includes(current) ? 'connecting'
@@ -56,7 +82,8 @@ function connect (token) {
   connection.bind('state_change', client.changed)
   connection.bind('connecting_in', client.retry)
   if (token) {
-    const endpoint = (secure ? 'wss://' : 'ws://') + host + ':' + port
+    const isDefaultPort = port === (secure ? 443 : 80)
+    const endpoint = (secure ? 'wss://' : 'ws://') + host + (isDefaultPort ? '' : ':' + port) + wsPath
     window.Echo = echo
     window.__erpRealtime = {
       endpoint,
@@ -162,9 +189,14 @@ export function subscribePrivate (channel, event, callback) {
   if (typeof callback !== 'function') return noop
   try {
     const token = localStorage.getItem('erp_token')
-    if (privateClient && privateClient.token !== token) disconnectRealtime()
+    const config = resolveRuntimeConfig()
+    if (privateClient && (
+      privateClient.token !== token || privateClient.key !== config.key || privateClient.wsPath !== config.wsPath
+    )) {
+      disconnectRealtime()
+    }
     if (!token) return noop
-    if (!privateClient) privateClient = connect(token)
+    if (!privateClient) privateClient = connect(token, config)
     return listen(privateClient, channel, event, callback)
   } catch {
     setState('unavailable')

@@ -436,8 +436,11 @@ export default {
       }
       const approval = this.$can('approval.task.view')
       const inventory = this.$can('inventory.alert.view')
-      // 登录、换号或授权刷新时销毁旧搜索组件，连同输入、待执行的防抖和未返回的结果一起失效。
-      const access = JSON.stringify([this.profile.is_super_admin, this.profile.data_scope, this.permissions])
+      // 首次刷新会话可能补齐或更换 Reverb 配置，即使令牌和权限没变也要重新订阅。
+      const access = JSON.stringify([
+        this.profile.is_super_admin, this.profile.data_scope, this.permissions,
+        this.profile.realtime_key || '', this.profile.realtime_path || ''
+      ])
       const active = this.notificationSession
       if (active && active.key === key && active.access === access) return
       this.resetNotifications()
@@ -464,7 +467,9 @@ export default {
         this.profile = {
           data_scope: data.data_scope,
           is_super_admin: !!data.is_super_admin,
-          is_department_principal: !!data.is_department_principal
+          is_department_principal: !!data.is_department_principal,
+          realtime_key: data.realtime?.key || '',
+          realtime_path: data.realtime?.path || ''
         }
         localStorage.setItem('erp_me', JSON.stringify(this.profile))
         this.syncNotifications(storedSession())

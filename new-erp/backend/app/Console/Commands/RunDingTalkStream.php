@@ -10,7 +10,7 @@ use Throwable;
 
 final class RunDingTalkStream extends Command
 {
-    protected $signature = 'erp:dingtalk:stream {--once-check : 仅测试调用 /v1.0/gateway/connections/open 握手并打印状态后退出}';
+    protected $signature = 'erp:dingtalk:stream {--once-check : 检查 HTTP 握手、TLS 建连和 PHP 事件处理函数后退出，不建立 WSS 会话}';
 
     protected $description = '订阅钉钉 Stream 事件，实时同步付款申请与通讯录入离职';
 
@@ -18,7 +18,7 @@ final class RunDingTalkStream extends Command
     {
         try {
             if ($this->option('once-check')) {
-                // 只申请握手票据，不建 WSS、写在线心跳或触发补单。
+                // TLS 探测完成即关闭，不升级到 WSS、不写在线心跳或触发补单。
                 [$ok, $message] = $stream->check();
                 $ok ? $this->info($message) : $this->error($message);
 

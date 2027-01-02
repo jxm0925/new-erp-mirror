@@ -132,6 +132,10 @@ export default {
     if (!this.active && this.dingtalkEnabled && this.templates === null) this.loadTemplates()
   },
   watch: {
+    dirty: {
+      immediate: true,
+      handler(value) { this.$emit('dirty', value) }
+    },
     connectionVersion() {
       this.templates = null
       this.loading = false
@@ -170,14 +174,16 @@ export default {
         this.selectedCodes.push(code)
       }
     },
-    payload() {
+    payload(warn = this.warn) {
       const codes = [...this.selectedCodes]
-      if (this.enabled && !codes.length) return this.warn('启用同步前请勾选审批模板')
+      if (this.enabled && !codes.length) return warn('启用同步前请勾选审批模板')
       if (codes.length > 50 || codes.some(code => !/^[!-~]{1,128}$/.test(code) || code.includes(','))) {
-        return this.warn('最多可选择 50 个模板，请移除编码无效的模板后重新选择')
+        return warn('最多可选择 50 个模板，请移除编码无效的模板后重新选择')
       }
-      if (!this.meta.payment_entities.includes(this.entity)) return this.warn('请选择已启用的默认付款主体')
-      if (!this.category.trim()) return this.warn('请填写默认费用类别')
+      if (!this.meta.payment_entities.includes(this.entity)) return warn('请选择已启用的默认付款主体')
+      if (!this.category.trim()) return warn('请填写默认费用类别')
+      if (Array.from(this.entity.trim()).length > 160) return warn('默认付款主体不能超过 160 个字符')
+      if (Array.from(this.category.trim()).length > 80) return warn('默认费用类别不能超过 80 个字符')
       return {
         enabled: this.enabled,
         process_codes: codes,

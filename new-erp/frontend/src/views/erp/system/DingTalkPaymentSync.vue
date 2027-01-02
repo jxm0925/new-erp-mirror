@@ -5,7 +5,7 @@
     </ding-talk-stream-status>
     <div v-if="failure" role="alert" class="inline spread notice failure">
       <span>{{ failure }}</span>
-      <button type="button" class="link-btn danger" :disabled="busy || loading || saving" @click="reload">重新读取</button>
+      <button type="button" class="link-btn danger" :disabled="busy || loading" @click="reload">重新读取</button>
     </div>
     <section v-loading="loading" class="block">
       <div class="inline block-head">
@@ -17,12 +17,9 @@
       <template v-if="config && meta">
         <payment-ding-talk-settings :key="config.payment_version" ref="settings" :settings="config.payment_sync"
           :active="active" :connection-version="templateConnection.version" :dingtalk-enabled="templateConnection.enabled" :meta="meta"
-          :busy="busy || loading || saving || conflict" @templates-loaded="$emit('templates-loaded')" />
-        <div class="inline spread block-foot">
+          :busy="busy || loading || conflict" @dirty="$emit('dirty', $event)" @templates-loaded="$emit('templates-loaded')" />
+        <div class="block-foot">
           <span class="sub-text">与「付款申请」中的同步配置共用同一份设置</span>
-          <button type="button" class="btn btn-primary" :disabled="busy || loading || saving || conflict" @click="save">
-            {{ saving ? '保存中…' : '保存付款同步配置' }}
-          </button>
         </div>
       </template>
     </section>
@@ -47,7 +44,7 @@ export default {
   },
   data() {
     return {
-      config: null, meta: null, loading: false, saving: false, conflict: false, failure: ''
+      config: null, meta: null, loading: false, conflict: false, failure: ''
     }
   },
   computed: {
@@ -60,17 +57,22 @@ export default {
   },
   watch: {
     active(value) {
-      if (value && !this.hasDraft()) this.reload()
+      if (value && !this.busy && !this.hasDraft()) this.reload()
     },
-    version(value) {
-      if (this.active && this.config && value !== this.config.payment_version && !this.hasDraft()) this.reload()
-    }
+    version: 'refreshIfNeeded',
+    busy: 'refreshIfNeeded'
   },
   created() {
     this.reload()
   },
+  beforeDestroy() { this.$emit('dirty', false) },
   methods: {
     hasDraft() { return !!this.$refs.settings?.dirty },
+    refreshIfNeeded() {
+      // 连接检测或统一保存期间可能首次打开付款页签，空闲后补读，保留正在编辑或失败的草稿。
+      if (!this.active || this.busy || this.failure || this.hasDraft()) return
+      if (!this.config || this.version !== this.config.payment_version) this.reload()
+    },
     authorized() {
       // 页面会被 keep-alive 缓存，重新取数或提交前再读本次会话权限。
       if (this.$can('finance.payment_request.view') && this.$can('finance.payment_request.dingtalk_sync')) return true
@@ -78,11 +80,13 @@ export default {
       return false
     },
     async reload() {
-      if (this.loading || this.saving) return
+      if (this.loading || this.busy) return
       if (this.hasDraft()) {
         try { await this.$confirm('重新读取会放弃未保存的付款同步配置。', '重新读取', { type: 'warning' }) }
         catch { return }
+        if (this.busy || this.loading) return
         this.config = null
+        this.$emit('dirty', false)
       }
       if (!this.authorized()) return
       this.failure = ''
@@ -108,25 +112,31 @@ export default {
       this.failure = ''
       this.$emit('updated', config)
     },
-    async save() {
-      if (!this.config || this.saving || this.busy || this.loading || this.conflict || !this.authorized()) return
-      const payment_sync = this.$refs.settings.payload()
-      if (!payment_sync) return
-      this.saving = true
-      this.$emit('saving', true)
+    prepareSave() {
+      if (!this.authorized()) return { error: '没有管理付款同步配置的权限。' }
+      if (!this.config || !this.$refs.settings || this.busy || this.loading) return { error: '付款同步配置尚未加载完成。' }
+      if (this.conflict || this.version !== this.config.payment_version) {
+        this.conflict = true
+        this.failure = '付款同步配置已更新，当前草稿已保留，请重新读取后核对。'
+        return { error: this.failure }
+      }
+      this.failure = ''
+      let error
+      const payment_sync = this.$refs.settings.payload(message => { error = message })
+      if (!payment_sync) return { error }
+      // 版本只取自本表单加载时的快照，不能借用后续心跳或其他模块保存返回的新版本。
+      return { payload: { payment_version: this.config.payment_version, payment_sync } }
+    },
+    async save(payload) {
       try {
-        // 提交的版本只取自本表单加载时的快照，不能使用后续心跳带回的新版本。
-        const { data } = await updatePaymentDingTalkConfig({ payment_version: this.config.payment_version, payment_sync })
+        const { data } = await updatePaymentDingTalkConfig(payload)
         this.apply(data.data)
-        this.$message.success(data.message || '付款同步配置已保存')
+        return data.message
       } catch (error) {
-        if (error.response?.status === 403) return this.$emit('denied')
+        if (error.response?.status === 403) this.$emit('denied')
         this.conflict = error.response?.status === 409
         this.failure = error.userMessage || '付款同步配置保存失败，请稍后重试'
-        this.$message.error(this.failure)
-      } finally {
-        this.saving = false
-        this.$emit('saving', false)
+        throw error
       }
     }
   }

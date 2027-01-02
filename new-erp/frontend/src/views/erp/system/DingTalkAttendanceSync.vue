@@ -48,9 +48,8 @@
           :unavailable="unavailable" :disabled="!canManage || busy || loading" @pick="pick(current, $event)" />
         <div v-else-if="loading" class="skeleton" role="status" aria-label="正在拉取审批模板"></div>
       </template>
-      <div class="inline spread block-foot">
+      <div class="inline block-foot">
         <button type="button" class="link-btn" @click="$emit('calendar')">前往作息与节假日 →</button>
-        <button v-if="canManage" type="button" class="btn btn-primary" :disabled="busy" @click="save">保存考勤同步配置</button>
       </div>
     </section>
   </section>
@@ -177,15 +176,14 @@ export default {
       if (count) this.current = firstOpen(this.codes)
       this.$message.info(count ? '已匹配 ' + count + ' 类空白模板，请核对后保存' : '没有能唯一匹配的空白项，已保留现有选择')
     },
-    save() {
-      if (!this.canManage || this.busy) return
+    prepareSave() {
       for (const [key, label] of Object.entries(approvalTypes)) {
         const code = this.codes[key]
         if (!code) continue
-        if (!validCode(code)) return this.$message.warning(label + '模板编码无效，请更换或清空')
-        if (this.occupied(key, code)) return this.$message.warning(label + '流程码重复，请重新选择')
+        if (!validCode(code)) return { error: label + '模板编码无效，请更换或清空' }
+        if (this.occupied(key, code)) return { error: label + '流程码重复，请重新选择' }
       }
-      this.$emit('save', { ...this.codes })
+      return { payload: { attendance_process_codes: { ...this.codes } } }
     }
   }
 }

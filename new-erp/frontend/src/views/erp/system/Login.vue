@@ -156,7 +156,9 @@ export default {
         localStorage.setItem('erp_me', JSON.stringify({
           data_scope: data.data_scope,
           is_super_admin: !!data.is_super_admin,
-          is_department_principal: !!data.is_department_principal
+          is_department_principal: !!data.is_department_principal,
+          realtime_key: data.realtime?.key || '',
+          realtime_path: data.realtime?.path || ''
         }))
         localStorage.setItem('erp_permissions', JSON.stringify(data.permissions || []))
         localStorage.setItem('erp_menus', JSON.stringify(data.menus || []))

@@ -8,7 +8,8 @@ use GuzzleHttp\Psr7\{HttpFactory, Message, Uri};
 use Illuminate\Support\Facades\{Cache, Http, Log};
 use Ratchet\RFC6455\Handshake\ClientNegotiator;
 use Ratchet\RFC6455\Messaging\{CloseFrameChecker, Frame, FrameInterface, MessageBuffer, MessageInterface};
-use React\EventLoop\{Loop, TimerInterface};
+use React\EventLoop\{Loop, LoopInterface, StreamSelectLoop, TimerInterface};
+use React\Promise\PromiseInterface;
 use React\Socket\{ConnectionInterface, Connector};
 use Symfony\Component\Process\Process;
 use Throwable;
@@ -20,6 +21,7 @@ final class DingTalkStreamService
     private const STATUS_KEY = 'erp:dingtalk:stream:status';
     private const PAYMENT_COMMAND = 'erp:payment-requests:sync-dingtalk';
     private const ORG_COMMAND = 'erp:dingtalk:sync-org-event';
+    private const SOCKET_DISABLED = '当前 PHP 禁用了 stream_socket_client 函数，请在宝塔/php.ini 中解除禁用。';
 
     private ?ConnectionInterface $socket = null;
     private ?MessageBuffer $frames = null;
@@ -42,17 +44,92 @@ final class DingTalkStreamService
         $credentials = $this->config->runtimeCredentials();
         if (!$credentials) return [false, '钉钉企业应用未启用或未配置凭据。'];
 
-        [$endpoint, $message] = $this->open($credentials);
+        $caFile = $this->resolveCaFile();
+        [$endpoint, $message] = $this->open($credentials, $caFile);
+        if (!$endpoint) return [false, $message];
 
-        return [$endpoint !== null, $message];
+        $canDispatch = function_exists('proc_open');
+        $failure = function_exists('stream_socket_client') ? $this->probeTls($endpoint, $caFile) : self::SOCKET_DISABLED;
+        $processHint = $canDispatch ? '' : '当前 PHP 禁用了 proc_open，无法启动事件处理子进程，请检查宝塔/php.ini 配置。';
+        if ($failure !== null) return [false, 'HTTP 握手成功，但'.$failure.$processHint];
+        if (!$canDispatch) return [false, 'HTTP 握手与 TLS 建连均正常，但'.$processHint];
+
+        return [true, 'HTTP 握手与 TLS 建连均通过，可启动常驻守护进程。本次未执行 WSS 升级。'];
+    }
+
+    private function resolveCaFile(): ?string
+    {
+        // 宝塔的 cURL 和 OpenSSL 可能使用不同的 CA 目录。只接受本地可读文件，
+        // open_basedir 拒绝探测时继续下一项，全部缺失则保持各自默认的证书校验。
+        $paths = [
+            config('filesystems.disks.oss.ca_cert'), ini_get('openssl.cafile'), ini_get('curl.cainfo'),
+            '/etc/ssl/certs/ca-certificates.crt', '/etc/pki/tls/certs/ca-bundle.crt', '/etc/ssl/cert.pem',
+        ];
+        foreach ($paths as $index => $path) {
+            $path = trim((string) $path);
+            if ($path === '') continue;
+            if (!str_contains($path, '://') && @is_file($path) && @is_readable($path)) return $path;
+            if ($index === 0) Log::warning('钉钉 Stream 配置的 CA 证书文件不存在或不可读，请核对 OSS_CAINFO，已回退探测系统证书。');
+        }
+
+        return null;
+    }
+
+    private function connectTls(#[\SensitiveParameter] Uri $endpoint, ?string $caFile, int $timeout, ?LoopInterface $loop = null): PromiseInterface
+    {
+        $host = $endpoint->getHost();
+        $tls = ['verify_peer' => true, 'verify_peer_name' => true, 'peer_name' => $host];
+        if ($caFile !== null) $tls['cafile'] = $caFile;
+        $connector = new Connector(['tls' => $tls, 'timeout' => $timeout], $loop);
+
+        return $connector->connect('tls://'.$host.':'.($endpoint->getPort() ?? 443));
+    }
+
+    private function probeTls(#[\SensitiveParameter] Uri $endpoint, ?string $caFile): ?string
+    {
+        // 与守护进程共用 DNS、Socket 和 TLS 参数。独立事件循环只探测到 TLS，
+        // 不发送带 ticket 的升级请求，也不触发在线心跳、补拉或重连。
+        $loop = new StreamSelectLoop();
+        $failure = '钉钉 Stream TLS 连接失败。';
+        try {
+            $this->connectTls($endpoint, $caFile, 5, $loop)->then(
+                static function (ConnectionInterface $socket) use ($loop, &$failure): void {
+                    $socket->close();
+                    $failure = null;
+                    $loop->stop();
+                },
+                function (Throwable $error) use ($loop, &$failure): void {
+                    $failure = $this->tlsFailure($error);
+                    $loop->stop();
+                }
+            );
+            $loop->run();
+        } catch (Throwable $error) {
+            return $this->tlsFailure($error);
+        }
+
+        return $failure;
+    }
+
+    private function tlsFailure(#[\SensitiveParameter] Throwable $error): string
+    {
+        // 底层错误可能含连接地址，仅返回固定类别，禁止将原文写入输出、日志或心跳。
+        $message = $error->getMessage();
+        return match (true) {
+            (bool) preg_match('/disabled for security reasons|undefined function .*stream_socket_client/i', $message) => self::SOCKET_DISABLED,
+            (bool) preg_match('/certificate|ssl|verify/i', $message) => '钉钉 Stream TLS 证书校验失败，请检查服务器 CA 根证书或 OSS_CAINFO 配置。',
+            (bool) preg_match('/timed out|timeout/i', $message) => '钉钉 Stream WSS 端口（443）连接超时，请检查服务器出网防火墙或安全组。',
+            (bool) preg_match('/dns|resolve|getaddrinfo/i', $message) => '钉钉 Stream 网关域名解析失败，请检查服务器 DNS 配置。',
+            default => '钉钉 Stream TLS 连接失败。',
+        };
     }
 
     /** 仅将本地生成的状态文案用于命令、缓存和日志，禁止透传响应正文或含 ticket 的地址。 */
-    private function open(#[\SensitiveParameter] array $credentials): array
+    private function open(#[\SensitiveParameter] array $credentials, ?string $caFile): array
     {
         try {
             $response = Http::asJson()->acceptJson()->withoutRedirecting()
-                ->withOptions(['verify' => config('filesystems.disks.oss.ca_cert') ?: true, 'proxy' => ''])
+                ->withOptions(['verify' => $caFile ?? true, 'proxy' => ''])
                 ->timeout($credentials['timeout'])->post(self::OPEN, [
                     'clientId' => $credentials['client_id'], 'clientSecret' => $credentials['client_secret'],
                     'subscriptions' => [['type' => 'EVENT', 'topic' => '*']],
@@ -123,18 +200,20 @@ final class DingTalkStreamService
 
     private function connect(#[\SensitiveParameter] array $credentials): void
     {
-        [$endpoint, $message] = $this->open($credentials);
+        $caFile = $this->resolveCaFile();
+        [$endpoint, $message] = $this->open($credentials, $caFile);
         if (!$endpoint) {
             $this->reconnect($message);
+            return;
+        }
+        if (!function_exists('stream_socket_client')) {
+            $this->reconnect(self::SOCKET_DISABLED);
             return;
         }
         $this->version = $credentials['connection_version'];
         $generation = ++$this->generation;
         $timeout = $credentials['timeout'];
-        $tls = ['verify_peer' => true, 'verify_peer_name' => true, 'peer_name' => $endpoint->getHost()];
-        if ($ca = config('filesystems.disks.oss.ca_cert')) $tls['cafile'] = $ca;
-        $connector = new Connector(['tls' => $tls, 'timeout' => $timeout]);
-        $connector->connect('tls://'.$endpoint->getHost().':'.($endpoint->getPort() ?? 443))->then(
+        $this->connectTls($endpoint, $caFile, $timeout)->then(
             function (ConnectionInterface $socket) use ($generation, $endpoint, $timeout): void {
                 if ($generation !== $this->generation) {
                     $socket->close();
@@ -146,8 +225,8 @@ final class DingTalkStreamService
                     $this->reconnect('钉钉 Stream 升级请求失败。');
                 }
             },
-            function () use ($generation): void {
-                if ($generation === $this->generation) $this->reconnect('钉钉 Stream TLS 连接失败。');
+            function (Throwable $error) use ($generation): void {
+                if ($generation === $this->generation) $this->reconnect($this->tlsFailure($error));
             }
         );
     }

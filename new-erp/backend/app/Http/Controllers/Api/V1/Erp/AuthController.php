@@ -67,6 +67,7 @@ class AuthController extends Controller
             'menus' => $auth->menuTree($user),
             'is_super_admin' => $auth->isSuperAdmin($user),
             'is_department_principal' => $auth->isDepartmentPrincipal($user),
+            'realtime' => $this->realtimeConfig(),
         ]);
     }
 
@@ -120,6 +121,20 @@ class AuthController extends Controller
         app(RbacUserRoleOwnershipService::class)->syncSsoRole($legacyId, $roleCode);
     }
 
+    private function realtimeConfig(): array
+    {
+        $key = trim((string) config('reverb.apps.apps.0.key', ''));
+        if ($key === '') {
+            $key = trim((string) config('broadcasting.connections.reverb.key', ''));
+        }
+        $path = trim((string) config('reverb.servers.reverb.path', ''));
+
+        return [
+            'key' => $key,
+            'path' => $path === '' ? '' : '/'.trim($path, '/'),
+        ];
+    }
+
     private function issueSession(int $legacyId, AuthContextService $authContext)
     {
         $user = DB::table('erp_legacy_admin_users')->where('legacy_id', $legacyId)->first();
@@ -151,6 +166,7 @@ class AuthController extends Controller
             'menus' => $authContext->menuTree($user),
             'is_super_admin' => $authContext->isSuperAdmin($user),
             'is_department_principal' => $authContext->isDepartmentPrincipal($user),
+            'realtime' => $this->realtimeConfig(),
         ]);
     }
 }

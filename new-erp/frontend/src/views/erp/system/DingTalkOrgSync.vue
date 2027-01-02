@@ -72,13 +72,10 @@
     <div v-if="!connectionChanged && !streamOnline && (createEnabled || disableEnabled)" class="notice amber" role="status">
       {{ enabled ? '' : '请先启用钉钉企业应用。' }}请确认 Stream 守护进程在线，且钉钉开放平台已订阅 user_add_org 和 user_leave_org。
     </div>
-    <div class="inline spread block-foot">
+    <div class="block-foot">
       <span v-if="error" class="error-text" role="alert">{{ error }}</span>
       <span v-else-if="!canManage" class="sub-text">当前仅可查看。保存需具备系统配置编辑权限，以及管理员新增和启停权限。</span>
       <span v-else class="sub-text">仅处理实时事件，修改初始密码不影响已有账号。</span>
-      <button v-if="canManage" type="button" class="btn btn-primary" :disabled="locked || !dirty" @click="save">
-        {{ saving ? '保存中…' : '保存通讯录同步设置' }}
-      </button>
     </div>
   </section>
 </template>
@@ -102,7 +99,7 @@ export default {
     return {
       baseline: this.settings, draftVersion: this.version,
       createEnabled: this.settings.auto_create_enabled, disableEnabled: this.settings.auto_disable_enabled,
-      password: '', confirmation: '', clearPassword: false, error: '', conflict: false, saving: false
+      password: '', confirmation: '', clearPassword: false, error: '', conflict: false
     }
   },
   computed: {
@@ -114,7 +111,7 @@ export default {
       return this.conflict || this.version !== this.draftVersion
     },
     locked() {
-      return !this.canManage || this.busy || this.saving || this.connectionChanged || this.stale
+      return !this.canManage || this.busy || this.connectionChanged || this.stale
     }
   },
   watch: {
@@ -145,6 +142,7 @@ export default {
           type: 'warning', confirmButtonText: '重新读取', cancelButtonText: '取消'
         })
       } catch { return }
+      if (this.busy) return
       this.$emit('saving', true)
       try {
         const { data } = await getDingTalkConfig()
@@ -157,9 +155,11 @@ export default {
         this.$emit('saving', false)
       }
     },
-    async save() {
-      if (this.locked || !this.dirty) return
+    prepareSave() {
       this.error = ''
+      if (this.connectionChanged) return { error: '应用连接已更新，请先刷新系统配置并核对企业应用。' }
+      if (this.stale) return { error: '应用或通讯录设置已变更，请重新读取后核对设置。' }
+      if (this.locked) return { error: '当前无法保存通讯录同步设置，请核对权限或稍后重试。' }
       const payload = {
         expected_version: this.draftVersion,
         auto_create_enabled: this.createEnabled,
@@ -167,33 +167,35 @@ export default {
         clear_default_password: this.clearPassword
       }
       if (this.password || this.confirmation) {
-        if (this.password !== this.confirmation) {
-          this.error = '两次输入的初始密码不一致'
-          return
-        }
+        if (this.password !== this.confirmation) return { error: '两次输入的初始密码不一致' }
         const length = Array.from(this.password).length
         if (!this.password.trim() || length < 8 || length > 128) {
-          this.error = '初始密码须为 8～128 位，不能全为空格'
-          return
+          return { error: '初始密码须为 8～128 位，不能全为空格' }
         }
+        if (this.password.includes('\0')) return { error: '初始密码不能含空字符' }
         payload.default_password = this.password
         payload.default_password_confirmation = this.confirmation
       }
-      this.saving = true
-      this.$emit('saving', true)
+      return { payload }
+    },
+    acceptInitialConnection(payload) {
+      // 首次录入凭据时服务端会同时清空通讯录设置并递增一次版本。只接续本次写入，
+      // 不借用其他管理员的版本，后续若提交失败，保留草稿和接续后的锁供重试。
+      if (this.version !== payload.expected_version + 1 || this.draftVersion !== payload.expected_version) return
+      this.draftVersion = this.version
+      payload.expected_version = this.draftVersion
+    },
+    async save(payload) {
       try {
         const { data } = await saveDingTalkOrgSync(payload)
         this.$emit('updated', data.data)
         await this.$nextTick()
         this.reset()
-        this.$message.success(data.message || '通讯录同步设置已保存')
+        return data.message
       } catch (err) {
-        if (err.response?.status === 403) return this.$emit('denied')
+        if (err.response?.status === 403) this.$emit('denied')
         this.conflict = err.response?.status === 409
-        if (!this.conflict) this.error = err.userMessage || '通讯录同步设置保存失败，请重试'
-      } finally {
-        this.saving = false
-        this.$emit('saving', false)
+        throw err
       }
     }
   }

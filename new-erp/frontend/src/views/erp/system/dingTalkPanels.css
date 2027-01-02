@@ -226,18 +226,6 @@ a.btn:hover {
   color: #b45309;
 }
 
-.org-sync .block-foot > span {
-  flex: 1 1 300px;
-}
-
-.org-sync .block-foot .btn {
-  margin-left: auto;
-  max-width: 100%;
-  min-height: 34px;
-  height: auto;
-  white-space: normal;
-}
-
 @container org-sync (max-width: 560px) {
   .block.org-sync .form-grid {
     grid-template-columns: minmax(0, 1fr);

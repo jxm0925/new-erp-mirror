@@ -12,6 +12,7 @@
         <div>
           <div class="inline">
             <h2>钉钉企业应用</h2>
+            <span v-if="hasUnsavedChanges" class="badge amber">未保存</span>
             <span class="badge status" :class="saved.enabled ? 'green' : 'slate'">{{ saved.enabled ? '已启用' : '未启用' }}</span>
             <span class="badge slate">考勤底座</span>
             <span v-if="orgSyncEnabled" class="badge slate">通讯录同步</span>
@@ -23,16 +24,19 @@
             <span>更新人：{{ saved.updated_by_name || '—' }}</span>
           </div>
         </div>
-        <div v-if="canManage" class="inline actions">
-          <label class="inline">
+        <div class="inline actions">
+          <label v-if="canManage" class="inline">
             {{ enabled ? '已启用' : '未启用' }}{{ enabled !== saved.enabled ? '（待保存）' : '' }}
             <span class="switch">
               <input v-model="enabled" type="checkbox" role="switch" aria-label="启用钉钉企业应用" :aria-checked="String(enabled)" :disabled="!!busy" @change="switchTab('connection')">
               <span class="slider"></span>
             </span>
           </label>
-          <button class="btn" :disabled="!!busy" @click="checkConnection">
+          <button v-if="canManage" class="btn" :disabled="!!busy" @click="checkConnection">
             {{ busy === 'check' ? '检测中…' : '连通性检测' }}
+          </button>
+          <button v-if="canSaveAny" type="button" class="btn btn-primary" :disabled="!!busy" @click="saveAll">
+            {{ busy === 'save' ? '保存中…' : '保存配置' }}
           </button>
         </div>
       </header>
@@ -56,7 +60,7 @@
             <span class="tab-count" :class="{ warn: item.warn }">{{ item.status }}</span>
           </button>
         </div>
-        <span class="sub-text">各页签按模块权限独立保存，互不覆盖</span>
+        <span v-if="canSaveAny" class="sub-text">修改后点击右上角「保存配置」，仅提交有变动的模块</span>
       </div>
       <div v-if="notice" class="inline spread notice config-notice mcp-reveal" :class="{ failure: !notice.ok }" role="status">
         <span><i :class="notice.ok ? 'el-icon-circle-check' : 'el-icon-warning-outline'"></i> {{ notice.message }}</span>
@@ -96,7 +100,7 @@
             </label>
           </div>
           <span v-else class="sub-text">尚未配置应用凭证</span>
-          <div class="inline spread block-foot">
+          <div class="inline block-foot">
             <label class="inline parameter">接口请求超时
               <input v-model.trim="timeout" class="input" type="number" min="5" max="30" step="1" :disabled="locked">
               秒（5～30）
@@ -104,9 +108,6 @@
             <label v-if="canManage && !hasCredentials" class="inline parameter">
               <input v-model="verifyInitial" type="checkbox" :disabled="locked"> 保存前先检测连通性
             </label>
-            <button v-if="canManage" type="button" class="btn btn-primary" :disabled="locked" @click="saveConnection">
-              {{ busy === 'save' ? '保存中…' : '保存连接设置' }}
-            </button>
           </div>
         </section>
 
@@ -153,13 +154,13 @@
         :active="active && tab === 'attendance'"
         :saved-codes="saved.config.attendance_process_codes" :enabled="saved.enabled" :can-manage="canManage"
         :connection-version="saved.versions.connection"
-        :busy="!!busy" @calendar="$emit('select-service', 'attendance_calendar')" @save="saveAttendance"
+        :busy="!!busy" @calendar="$emit('select-service', 'attendance_calendar')"
         @dirty="attendanceDirty = $event" @templates-loaded="refreshCheck" />
       <ding-talk-payment-sync v-if="canFinance && paymentOpened" v-show="tab === 'payment'" ref="payment"
         :active="active && tab === 'payment'" :enabled="saved.enabled" :version="saved.versions.payment"
         :connection-version="saved.versions.connection"
         :status="saved.stream_status" :busy="!!busy" @updated="paymentUpdated" @denied="saved.payment_summary = null"
-        @saving="busy = $event ? 'payment' : ''" @templates-loaded="refreshCheck" />
+        @dirty="paymentDirty = $event" @templates-loaded="refreshCheck" />
 
       <ding-talk-binding-dialog ref="bindings" :can-manage="canManage" :enabled="saved.enabled"
         :summary="summary" @changed="refreshSummary" />
@@ -221,7 +222,7 @@ export default {
   props: { canManage: Boolean, active: Boolean },
   data() {
     return {
-      tab: 'connection', paymentOpened: false, attendanceDirty: false, orgSyncDirty: false, appRevision: 0,
+      tab: 'connection', paymentOpened: false, paymentDirty: false, attendanceDirty: false, orgSyncDirty: false, appRevision: 0,
       orgConnectionChanged: false,
       saved: null, enabled: false, timeout: '', busy: '', loadError: '', notice: null, summaryRequest: 0,
       credentialFields, secretFields, initial: emptySecret(), verifyInitial: true, rotation: emptySecret(),
@@ -266,6 +267,12 @@ export default {
     canManageOrgSync() {
       return this.canManage && !!this.saved?.can_manage_org_sync
     },
+    canSaveAny() {
+      return this.canManage || this.canManageOrgSync || this.canFinance
+    },
+    hasUnsavedChanges() {
+      return this.connectionDirty || this.orgSyncDirty || this.attendanceDirty || this.paymentDirty
+    },
     orgSyncEnabled() {
       const settings = this.saved?.config.org_sync
       return !!(settings?.auto_create_enabled || settings?.auto_disable_enabled)
@@ -274,7 +281,7 @@ export default {
       return !!this.saved.stream_status?.connected
     },
     connectionDirty() {
-      return !!this.saved && (this.enabled !== this.saved.enabled || String(this.timeout) !== String(this.saved.config.timeout) ||
+      return !!this.saved && (this.enabled !== this.saved.enabled || Number(this.timeout) !== Number(this.saved.config.timeout) ||
         Object.values(this.initial).some(Boolean))
     },
     attendanceCount() {
@@ -309,8 +316,8 @@ export default {
       ]
       if (this.canFinance) {
         const payment = this.saved.payment_summary
-        tabs.push({ key: 'payment', label: '报销与付款同步', warn: !payment.ready,
-          status: payment.enabled ? payment.template_count + ' 模板' : '未启用' })
+        tabs.push({ key: 'payment', label: '报销与付款同步', warn: this.paymentDirty || !payment.ready,
+          status: this.paymentDirty ? '待保存' : payment.enabled ? payment.template_count + ' 模板' : '未启用' })
       }
       return tabs
     }
@@ -335,11 +342,12 @@ export default {
       if (this.tab === 'payment') this.tab = 'connection'
       this.paymentOpened = false
     },
+    paymentOpened(value) {
+      if (!value) this.paymentDirty = false
+    },
     canManage(allowed) {
       if (allowed) return
-      this.hideSecrets()
-      this.initial = emptySecret()
-      this.verifyInitial = true
+      if (this.saved) this.resetConnection()
       this.rotateVisible = false
       this.resetRotation()
     }
@@ -352,7 +360,11 @@ export default {
       }
       if (tab !== 'connection') this.hideSecrets()
       this.tab = tab
-      if (anchor) this.$nextTick(() => this.$refs[anchor]?.scrollIntoView({ block: 'nearest' }))
+      if (anchor) this.$nextTick(() => {
+        const target = this.$refs[anchor]
+        const element = target?.$el || target
+        element?.scrollIntoView({ block: 'nearest' })
+      })
     },
     watchStream() {
       clearInterval(this._heartbeat)
@@ -365,11 +377,10 @@ export default {
       }, 30000)
     },
     hasDraft() {
-      return this.connectionDirty || this.orgSyncDirty || this.attendanceDirty || this.$refs.payment?.hasDraft() ||
-        (this.rotateVisible && Object.values(this.rotation).some(Boolean))
+      return this.hasUnsavedChanges || (this.rotateVisible && Object.values(this.rotation).some(Boolean))
     },
     async confirmLeave() {
-      if (['save', 'attendance', 'rotate', 'payment', 'org_sync'].includes(this.busy)) {
+      if (['save', 'rotate', 'org_sync'].includes(this.busy)) {
         this.$message.info('正在保存钉钉配置，请稍后再离开')
         return false
       }
@@ -403,7 +414,8 @@ export default {
       this.hideSecrets()
     },
     applyConfig(data, domain = 'load') {
-      // 连接、考勤可能同时有本地编辑。跨域响应只能刷新状态，不能让草稿借用其他人刚保存的版本。
+      // 连接和考勤的原版本由父组件保留。通讯录和付款各自持有草稿版本，
+      // 需要收到最新版本才能显示冲突，但不能用它替换提交时的子版本。
       const old = this.saved
       const preserveConnection = !['load', 'connection'].includes(domain) && this.connectionDirty
       const connectionChanged = preserveConnection && data.versions.connection !== old.versions.connection
@@ -433,6 +445,7 @@ export default {
     async load() {
       if (this.busy) return
       this.busy = 'load'
+      this.paymentDirty = false
       this.summaryRequest++
       this.notice = null
       this.hideSecrets()
@@ -523,41 +536,92 @@ export default {
         this.busy = ''
       }
     },
-    async saveConnection() {
-      if (this.locked) return
+    prepareConnection() {
       const error = (!this.hasCredentials && this.validateSecret(this.initial, true)) || this.validateTimeout()
-      if (error) return this.fail(error)
-      this.busy = 'save'
+      if (error) return { error }
+      const payload = { enabled: this.enabled, expected_version: this.saved.versions.connection, timeout: Number(this.timeout) }
+      if (!this.hasCredentials) {
+        Object.assign(payload, this.newCredentials(this.initial), { verify_before_save: this.verifyInitial })
+      }
+      return { payload }
+    },
+    showSaveError(domain, message) {
+      if (domain === 'org_sync' && this.canManageOrgSync) {
+        this.$refs.orgSync.error = message
+        this.switchTab('connection', 'orgSync')
+        return
+      }
+      const tab = domain === 'org_sync' || (domain === 'payment' && !this.canFinance) ? 'connection' : domain
+      this.switchTab(tab)
+      if (tab !== 'payment' || !this.$refs.payment?.failure) this.fail(message)
+    },
+    reportSaveFailure({ domain, label }, completed, message) {
+      this.showSaveError(domain, message)
+      const prefix = completed.length ? '已保存' + completed.join('、') + '，但' : ''
+      this.$message.error(prefix + label + '保存失败：' + message)
+    },
+    async saveAll() {
+      if (this.busy || !this.canSaveAny) return
+      if (!this.hasUnsavedChanges) return this.$message.info('当前配置没有改动')
       this.notice = null
+      // 每个草稿先完成校验并固定自己的子版本。后续全量响应只更新基线，不重新从页面取提交值。
+      const jobs = []
+      if (this.connectionDirty && this.canManage) {
+        const { payload, error } = this.prepareConnection()
+        if (error) return this.showSaveError('connection', error)
+        jobs.push({ domain: 'connection', label: '连接设置', payload })
+      }
+      if (this.orgSyncDirty && this.canManageOrgSync) {
+        const { payload, error } = this.$refs.orgSync.prepareSave()
+        if (error) return this.showSaveError('org_sync', error)
+        jobs.push({ domain: 'org_sync', label: '通讯录同步', payload })
+      }
+      if (this.attendanceDirty && this.canManage) {
+        const { payload, error } = this.$refs.attendance.prepareSave()
+        if (error) return this.showSaveError('attendance', error)
+        payload.expected_version = this.saved.versions.attendance
+        jobs.push({ domain: 'attendance', label: '考勤同步', payload })
+      }
+      if (this.paymentDirty && this.canFinance) {
+        const { payload, error } = this.$refs.payment.prepareSave()
+        if (error) return this.showSaveError('payment', error)
+        jobs.push({ domain: 'payment', label: '付款同步', payload })
+      }
+      if (!jobs.length) return this.$message.warning('当前没有权限保存这些修改')
+
+      this.busy = 'save'
+      const completed = []
+      let message
       try {
-        const payload = { enabled: this.enabled, expected_version: this.saved.versions.connection, timeout: Number(this.timeout) }
-        if (!this.hasCredentials) {
-          Object.assign(payload, this.newCredentials(this.initial), { verify_before_save: this.verifyInitial })
+        for (const job of jobs) {
+          // 上一步响应可能收回后续模块权限。已完成的独立写入不可回滚，也不能自动重试。
+          const { domain, label, payload } = job
+          const allowed = domain === 'org_sync' ? this.canManageOrgSync : domain === 'payment' ? this.canFinance : this.canManage
+          if (!allowed) return this.reportSaveFailure(job, completed, '权限已变更，请刷新后重试。')
+          try {
+            message = await this.saveDomain(domain, payload)
+          } catch (err) {
+            return this.reportSaveFailure(job, completed, err.userMessage || '请求失败，请稍后重试')
+          }
+          completed.push(label)
+          if (domain === 'connection' && payload.client_id && this.saved.versions.connection === payload.expected_version + 1) {
+            const org = jobs.find(item => item.domain === 'org_sync')
+            if (org && this.canManageOrgSync) this.$refs.orgSync.acceptInitialConnection(org.payload)
+          }
         }
-        const { data } = await saveDingTalkConnection(payload)
-        this.applyConfig(data.data, 'connection')
-        this.$message.success(data.message)
-      } catch (err) {
-        this.fail(err.userMessage || '连接设置保存失败，请重试')
+        this.$message.success(completed.length === 1 ? message || completed[0] + '已保存' : '已保存 ' + completed.length + ' 项钉钉配置')
       } finally {
         this.busy = ''
       }
     },
-    async saveAttendance(attendance_process_codes) {
-      if (this.locked) return
-      this.busy = 'attendance'
-      this.notice = null
-      try {
-        const { data } = await saveDingTalkAttendance({
-          expected_version: this.saved.versions.attendance, attendance_process_codes
-        })
-        this.applyConfig(data.data, 'attendance')
-        this.$message.success(data.message)
-      } catch (err) {
-        this.fail(err.userMessage || '考勤同步配置保存失败，请重试')
-      } finally {
-        this.busy = ''
-      }
+    async saveDomain(domain, payload) {
+      if (domain === 'org_sync') return this.$refs.orgSync.save(payload)
+      if (domain === 'payment') return this.$refs.payment.save(payload)
+      const save = domain === 'connection' ? saveDingTalkConnection : saveDingTalkAttendance
+      const { data } = await save(payload)
+      this.applyConfig(data.data, domain)
+      await this.$nextTick()
+      return data.message
     },
     newCredentials({ client_id, client_secret, encryption_password }) {
       return { client_id, client_secret, encryption_password }
@@ -632,6 +696,10 @@ export default {
 <style scoped src="../ai/aiMcpDialog.css"></style>
 <style scoped src="./dingTalkPanels.css"></style>
 <style scoped>
+.workspace-head .actions {
+  justify-content: flex-end;
+}
+
 .readiness-bar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
